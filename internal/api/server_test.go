@@ -23,6 +23,7 @@ import (
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
 	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -1778,6 +1779,36 @@ func TestHomeEnabledHidesManagementEndpointsAndControlPanel(t *testing.T) {
 			t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusNotFound, rr.Body.String())
 		}
 	})
+}
+
+func TestManagementControlPanelRestoresCompatibleAsset(t *testing.T) {
+	t.Setenv("MANAGEMENT_STATIC_PATH", "")
+	t.Setenv("WRITABLE_PATH", "")
+	t.Setenv("writable_path", "")
+
+	server := newTestServer(t)
+	server.cfg.RemoteManagement.PanelGitHubRepository = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
+	server.cfg.RemoteManagement.DisableAutoUpdatePanel = true
+
+	staticDir := filepath.Join(filepath.Dir(server.configFilePath), "static")
+	if err := os.MkdirAll(staticDir, 0o755); err != nil {
+		t.Fatalf("failed to create static directory: %v", err)
+	}
+	localPath := filepath.Join(staticDir, "management.html")
+	if err := os.WriteFile(localPath, []byte("<html>incompatible panel</html>"), 0o600); err != nil {
+		t.Fatalf("failed to write incompatible panel: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/management.html?safe-mode=configure", nil)
+	rr := httptest.NewRecorder()
+	server.engine.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	if !managementasset.IsPinnedManagementHTML(localPath) {
+		t.Fatal("management panel was not restored to the compatible release")
+	}
 }
 
 func TestExampleAPIKeySafeModeShowsWarningAndKeepsManagement(t *testing.T) {

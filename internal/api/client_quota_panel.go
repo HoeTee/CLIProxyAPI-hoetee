@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 )
 
 //go:embed client_quota_panel.js
@@ -25,8 +26,7 @@ func serveClientQuotaPanel(c *gin.Context, path string) bool {
 		return false
 	}
 	// shortcut: The quota adapter targets the pinned CPAMC v1.24.2 bundle; update the adapter before upgrading the panel.
-	const panelSHA256 = "51b24db8170a5414875602c2f4e35017185b1c1dd7e9a6b1c0de69905a81e997"
-	if fmt.Sprintf("%x", sha256.Sum256(panel)) != panelSHA256 {
+	if fmt.Sprintf("%x", sha256.Sum256(panel)) != managementasset.PinnedManagementSHA256 {
 		return false
 	}
 	patches := []struct{ marker, replacement string }{

@@ -327,17 +327,22 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	staticDir := managementasset.StaticDir(s.configFilePath)
 	filePath := managementasset.FilePath(s.configFilePath)
-	if strings.TrimSpace(filePath) == "" {
+	if strings.TrimSpace(filePath) == "" || strings.TrimSpace(staticDir) == "" {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	usePinnedPanel := managementasset.ShouldUsePinnedManagementHTML(cfg.RemoteManagement.PanelGitHubRepository)
 
 	if _, err := os.Stat(filePath); err != nil {
 		if os.IsNotExist(err) {
-			// Synchronously ensure management.html is available with a detached context.
-			// Control panel bootstrap should not be canceled by client disconnects.
-			if !managementasset.EnsureLatestManagementHTML(context.Background(), managementasset.StaticDir(s.configFilePath), cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository) {
+			if usePinnedPanel {
+				if !managementasset.EnsurePinnedManagementHTML(staticDir) {
+					c.AbortWithStatus(http.StatusNotFound)
+					return
+				}
+			} else if !managementasset.EnsureLatestManagementHTML(context.Background(), staticDir, cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository) {
 				c.AbortWithStatus(http.StatusNotFound)
 				return
 			}
@@ -346,6 +351,9 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 			c.AbortWithStatus(http.StatusInternalServerError)
 			return
 		}
+	} else if usePinnedPanel && !managementasset.EnsurePinnedManagementHTML(staticDir) {
+		c.String(http.StatusServiceUnavailable, "management control panel is incompatible with this server and could not be restored")
+		return
 	}
 
 	if !serveClientQuotaPanel(c, filePath) {
