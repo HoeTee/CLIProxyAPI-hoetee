@@ -262,7 +262,7 @@ func compareAuthFileListOrder(left, right *coreauth.Auth) int {
 }
 
 func isAuthFileListable(auth *coreauth.Auth) bool {
-	if auth == nil {
+	if auth == nil || coreauth.IsProtectedPlanAuth(auth) {
 		return false
 	}
 	runtimeOnly := isRuntimeOnlyAuth(auth)
@@ -310,11 +310,14 @@ func (h *Handler) lookupAuthFile(name string, authIndex string) (*coreauth.Auth,
 	}
 	if authIndex == "" {
 		if auth, ok := h.authManager.GetByID(name); ok {
+			if coreauth.IsProtectedPlanAuth(auth) {
+				return nil, false
+			}
 			return auth, true
 		}
 		auths := h.authManager.List()
 		for _, auth := range auths {
-			if auth != nil && strings.TrimSpace(auth.FileName) == name {
+			if auth != nil && !coreauth.IsProtectedPlanAuth(auth) && strings.TrimSpace(auth.FileName) == name {
 				return auth, true
 			}
 		}
@@ -322,7 +325,7 @@ func (h *Handler) lookupAuthFile(name string, authIndex string) (*coreauth.Auth,
 	}
 	auths := h.authManager.List()
 	for _, auth := range auths {
-		if matchesAuthFileLookup(auth, name, authIndex) {
+		if !coreauth.IsProtectedPlanAuth(auth) && matchesAuthFileLookup(auth, name, authIndex) {
 			return auth, true
 		}
 	}
@@ -403,6 +406,9 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 		if !strings.HasSuffix(strings.ToLower(name), ".json") {
 			continue
 		}
+		if protectedPlanAuthFile(filepath.Join(h.cfg.AuthDir, name), nil) {
+			continue
+		}
 		if info, errInfo := e.Info(); errInfo == nil {
 			matching = append(matching, diskAuthFileCandidate{entry: e, info: info})
 		}
@@ -479,6 +485,9 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 }
 
 func (h *Handler) buildAuthFileEntry(auth *coreauth.Auth, quotaSupported ...map[string]struct{}) gin.H {
+	if coreauth.IsProtectedPlanAuth(auth) {
+		return nil
+	}
 	authFileEntryMu.Lock()
 	defer authFileEntryMu.Unlock()
 	return h.buildAuthFileEntryLocked(auth, quotaSupported...)

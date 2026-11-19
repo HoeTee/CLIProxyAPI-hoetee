@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -76,6 +77,9 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	if auth == nil {
 		return "", fmt.Errorf("auth filestore: auth is nil")
 	}
+	if cliproxyauth.IsProtectedPlanAuth(auth) {
+		return "", fmt.Errorf("official Plan credentials use a separate protected store")
+	}
 	cliproxyauth.NormalizeCredentialMetadata(auth.Metadata)
 	if errWeight := cliproxyauth.ValidateAuthWeight(auth); errWeight != nil {
 		return "", fmt.Errorf("auth filestore: %w", errWeight)
@@ -87,6 +91,9 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	}
 	if path == "" {
 		return "", fmt.Errorf("auth filestore: missing file path attribute for %s", auth.ID)
+	}
+	if baseauth.IsProtectedPlanPath(path) {
+		return "", fmt.Errorf("official Plan store is unavailable to legacy token persistence")
 	}
 
 	// Runtime updates must not recreate a disabled credential whose source file
@@ -180,6 +187,9 @@ func (s *FileTokenStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error)
 			return walkErr
 		}
 		if d.IsDir() {
+			if baseauth.IsProtectedPlanPath(path) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
@@ -210,6 +220,9 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if baseauth.IsProtectedPlanPath(path) {
+		return fmt.Errorf("official Plan store is unavailable to legacy token deletion")
+	}
 	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("auth filestore: delete failed: %w", err)
 	}
@@ -228,6 +241,9 @@ func (s *FileTokenStore) resolveDeletePath(id string) (string, error) {
 }
 
 func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Auth, error) {
+	if baseauth.IsProtectedPlanPath(path) {
+		return nil, fmt.Errorf("official Plan credentials cannot be imported through the legacy token store")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read file: %w", err)
@@ -238,6 +254,9 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 	metadata := make(map[string]any)
 	if err = json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("unmarshal auth json: %w", err)
+	}
+	if baseauth.IsProtectedPlanMetadata(metadata) {
+		return nil, fmt.Errorf("official Plan credentials cannot be imported through the legacy token store")
 	}
 	cliproxyauth.NormalizeCredentialMetadata(metadata)
 	if errWeight := cliproxyauth.ValidateAuthWeight(&cliproxyauth.Auth{Metadata: metadata}); errWeight != nil {

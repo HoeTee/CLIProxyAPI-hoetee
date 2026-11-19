@@ -134,13 +134,72 @@ PackyCode provides special discounts for our software users: register using <a h
 
 CLIProxyAPI Guides: [https://help.router-for.me/](https://help.router-for.me/)
 
+## Start a migration bundle on a server
+
+See [the deploy instructions](deploy/README.md) for startup, browser addresses and routine commands. With an existing migration bundle, run inside the server's `deploy` directory:
+
+```bash
+docker load -i image.tar
+docker compose -f docker-compose.yaml up -d
+docker compose -f docker-compose.yaml ps
+```
+
+The management page path is `/management.html`; the API base path is `/v1`. Use the server IP when connecting from your computer, not `localhost`. The deployment instructions include the current server's full address.
+
+## Build and run from local source
+
+Run these commands from the repository root in WSL/Linux Bash. On Windows, start Docker Desktop with Linux containers.
+
+Keep your existing `config.yaml`. Copy the template only if the file does not exist:
+
+```bash
+test -f config.yaml || cp config.example.yaml config.yaml
+```
+
+Before starting, use an empty `host` or `0.0.0.0` inside the container and port `8317`. The management page requires a nonempty `remote-management.secret-key`. Docker port forwarding normally reaches the container from a non-loopback address, so set `remote-management.allow-remote: true` for that access. Retain your existing management key.
+
+```bash
+export CLI_PROXY_IMAGE=cli-proxy-api:v0.0.0
+
+docker compose build cli-proxy-api
+docker compose up -d --no-build --pull never cli-proxy-api
+
+docker compose ps
+docker compose logs -f --tail 100 cli-proxy-api
+```
+
+`cli-proxy-api` is the Compose service name. `cli-proxy-api:v0.0.0` is the image name and tag. Set the version through `CLI_PROXY_IMAGE`; do not use `cli-proxy-api-v0.0.0` as a service name. Set the same image variable again when opening a new terminal.
+
+In PowerShell, replace the `export` line with `$env:CLI_PROXY_IMAGE = 'cli-proxy-api:v0.0.0'`. The Docker commands remain the same.
+
+Open the [management page](http://localhost:8317/management.html) and sign in with your existing management key. Pressing `Ctrl+C` while viewing logs leaves the service running in the background.
+
+After updating the source, repeat `build` and `up`. To stop the service:
+
+```bash
+docker compose stop cli-proxy-api
+```
+
+Compose persists configuration, authentication, logs, plugins and usage history. `docker compose down -v` deletes the history volume; do not use it for a routine update. Matching quota libraries are built into `/CLIProxyAPI/bundled-plugins` and do not automatically replace mounted plugins. Read [Managed quotas and migration](docs/managed-quotas.md) before enabling managed quotas.
+
 ## Management API
+
+The management quota workflow selects an existing upstream connection, reads its
+verified package capacity and reset time, optionally sets a lower local ceiling,
+and allocates user budgets through tenant-filtered tables. Internal IDs, journal
+paths, reservations and cache lifetimes are managed by the server. Historical
+rankings remain under Usage History. See [Managed quotas and migration](docs/managed-quotas.md)
+for unavailable-adapter states and existing-journal protections.
 
 see [MANAGEMENT_API.md](https://help.router-for.me/management/api)
 
 ## Usage Statistics
 
-Since v6.10.0, CLIProxyAPI and [CPAMC](https://github.com/router-for-me/Cli-Proxy-API-Management-Center) no longer ship built-in usage statistics. If you need usage statistics, use:
+This build includes persistent Usage History with tenant/user attribution,
+provider comparisons, request counts, token metrics and historical filters.
+Quota allocation is a separate management workflow. Upstream CLIProxyAPI and
+[CPAMC](https://github.com/router-for-me/Cli-Proxy-API-Management-Center) removed
+their original built-in statistics in v6.10.0; these are other available tools:
 
 ### [CPA Usage Keeper](https://github.com/Willxup/cpa-usage-keeper)
 

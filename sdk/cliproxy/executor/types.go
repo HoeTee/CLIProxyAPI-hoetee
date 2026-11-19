@@ -250,6 +250,10 @@ func ResponseFormatOrSource(opts Options) sdktranslator.Format {
 
 // Response wraps either a full provider response or metadata for streaming flows.
 type Response struct {
+	// NativeChat bypasses response translation for the managed native Chat contract.
+	NativeChat bool
+	// StatusCode preserves the upstream success status for native Chat responses.
+	StatusCode int
 	// Payload is the provider response in the executor format.
 	Payload []byte
 	// Metadata exposes optional structured data for translators.
@@ -269,6 +273,10 @@ type StreamChunk struct {
 // StreamResult wraps the streaming response, providing both the chunk channel
 // and the upstream HTTP response headers captured before streaming begins.
 type StreamResult struct {
+	// StatusCode preserves the initial upstream success status for native streams.
+	StatusCode int
+	// NativeChat reports that Chunks already contain complete, unmodified SSE bytes.
+	NativeChat bool
 	// Headers carries upstream HTTP response headers from the initial connection.
 	Headers http.Header
 	// Chunks is the channel of streaming payload units.

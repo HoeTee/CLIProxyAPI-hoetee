@@ -1,4 +1,4 @@
-package test
+package executor_test
 
 import (
 	"context"
@@ -73,9 +73,9 @@ func TestCodexTerminalQuotaCoolsAccountAcrossModels(t *testing.T) {
 			manager.SetRetryConfig(0, 0, 0)
 			cfg := &config.Config{}
 			if transport == "sse" {
-				manager.RegisterExecutor(runtimeexecutor.NewCodexExecutor(cfg))
+				manager.RegisterExecutor(runtimeexecutor.NewLegacyTestCodexExecutor(cfg))
 			} else {
-				manager.RegisterExecutor(runtimeexecutor.NewCodexWebsocketsExecutor(cfg))
+				manager.RegisterExecutor(runtimeexecutor.NewLegacyTestCodexWebsocketsExecutor(cfg))
 			}
 			highID, lowID := "quota-high-"+transport, "quota-low-"+transport
 			for i, id := range []string{highID, lowID} {
@@ -97,7 +97,7 @@ func TestCodexTerminalQuotaCoolsAccountAcrossModels(t *testing.T) {
 				t.Helper()
 				result, errStream := manager.ExecuteStream(context.Background(), []string{"codex"}, cliproxyexecutor.Request{
 					Model: requestModel, Payload: []byte(fmt.Sprintf(`{"model":%q,"input":"hello"}`, requestModel)),
-				}, cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FromString("openai-response")})
+				}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "legacy-integration-fixture"}, Stream: true, SourceFormat: sdktranslator.FromString("openai-response")})
 				if errStream != nil {
 					t.Fatalf("stream must start before the terminal quota error: %v", errStream)
 				}
@@ -210,9 +210,9 @@ func TestCodexModelLevelCoolingPreservesSiblingModel(t *testing.T) {
 				t.Fatalf("parse config: %v", errParse)
 			}
 			if transport == "sse" {
-				manager.RegisterExecutor(runtimeexecutor.NewCodexExecutor(cfg))
+				manager.RegisterExecutor(runtimeexecutor.NewLegacyTestCodexExecutor(cfg))
 			} else {
-				manager.RegisterExecutor(runtimeexecutor.NewCodexWebsocketsExecutor(cfg))
+				manager.RegisterExecutor(runtimeexecutor.NewLegacyTestCodexWebsocketsExecutor(cfg))
 			}
 			highID, lowID := "quota-high-"+transport, "quota-low-"+transport
 			for i, id := range []string{highID, lowID} {
@@ -234,7 +234,7 @@ func TestCodexModelLevelCoolingPreservesSiblingModel(t *testing.T) {
 				t.Helper()
 				result, errStream := manager.ExecuteStream(context.Background(), []string{"codex"}, cliproxyexecutor.Request{
 					Model: requestModel, Payload: []byte(fmt.Sprintf(`{"model":%q,"input":"hello"}`, requestModel)),
-				}, cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FromString("openai-response")})
+				}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "legacy-integration-fixture"}, Stream: true, SourceFormat: sdktranslator.FromString("openai-response")})
 				if errStream != nil {
 					t.Fatalf("stream must start before the terminal quota error: %v", errStream)
 				}

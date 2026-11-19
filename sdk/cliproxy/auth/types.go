@@ -105,6 +105,22 @@ type Auth struct {
 	indexAssigned  bool              `json:"-"`
 }
 
+// IsProtectedPlanAuth identifies records that must never enter legacy token-file APIs.
+func IsProtectedPlanAuth(auth *Auth) bool {
+	if auth == nil {
+		return false
+	}
+	if strings.EqualFold(auth.Provider, baseauth.OfficialPlanConnectionType) || baseauth.IsProtectedPlanMetadata(auth.Metadata) || strings.EqualFold(auth.Attributes["connection_type"], baseauth.OfficialPlanConnectionType) {
+		return true
+	}
+	for _, path := range []string{auth.ID, auth.FileName, auth.Attributes["path"], auth.Attributes["source"]} {
+		if path != "" && baseauth.IsProtectedPlanPath(path) {
+			return true
+		}
+	}
+	return false
+}
+
 const (
 	AttributeAuthIndexSeed   = "auth_index_seed"
 	AttributePluginVirtual   = "plugin_virtual"

@@ -9,6 +9,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
@@ -181,6 +182,9 @@ func (s *Service) registerAvailableExecutors(ctx context.Context, opts executorR
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if s.pluginHost != nil {
+		helps.SetManagedQuotaPluginLookup(s.pluginHost.ClientQuotaPlugin)
 	}
 	s.executorRegistrationMu.Lock()
 	defer s.executorRegistrationMu.Unlock()

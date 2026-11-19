@@ -100,11 +100,11 @@ func TestManagerSessionAffinityAliasCooldownPreservesSelection(t *testing.T) {
 							}
 							return auth.ID, nil
 						case "execute":
-							response, errExecute := manager.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, opts)
+							response, errExecute := manager.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, managedQuotaFixtureOptions(opts))
 							return string(response.Payload), errExecute
 						default:
 							opts.Stream = true
-							result, errStream := manager.ExecuteStream(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, opts)
+							result, errStream := manager.ExecuteStream(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, managedQuotaFixtureOptions(opts))
 							if errStream != nil {
 								return "", errStream
 							}

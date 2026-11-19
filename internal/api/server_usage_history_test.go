@@ -20,6 +20,10 @@ import (
 
 type usageHistoryTestExecutor struct{ codexSearchCaptureExecutor }
 
+// This in-process fixture exercises history delivery; financial admission is
+// covered by the native-executor and journal integration tests.
+func (e *usageHistoryTestExecutor) ManagedQuotaContractVersion() int { return 2 }
+
 func (e *usageHistoryTestExecutor) Execute(ctx context.Context, a *auth.Auth, req coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
 	if strings.Contains(string(req.Payload), "blocked-prompt") {
 		return coreexecutor.Response{}, &coreexecutor.RequestTerminatedError{HTTPStatus: http.StatusTooManyRequests, Body: []byte(`{"error":"quota exceeded"}`)}

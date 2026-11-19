@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
@@ -113,6 +114,17 @@ func (s *Service) commitConfigUpdate(newCfg *config.Config) configCommit {
 		log.WithError(errValidate).Warn("rejected config update with invalid credential weights")
 		return configCommit{}
 	}
+	if errValidate := newCfg.CloneForRuntime().ValidateClients(); errValidate != nil {
+		log.WithError(errValidate).Warn("rejected config update with invalid managed quota policy")
+		return configCommit{}
+	}
+	s.cfgMu.RLock()
+	previous := s.cfg
+	s.cfgMu.RUnlock()
+	if errTransition := internalconfig.ValidateQuotaPolicyTransition(previous, newCfg); errTransition != nil {
+		log.WithError(errTransition).Warn("rejected config update requiring quota migration")
+		return configCommit{}
+	}
 
 	s.cfgMu.Lock()
 	s.cfg = newCfg
@@ -169,6 +181,7 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 	}
 
 	registrationCtx := coreauth.WithSkipPersist(ctx)
+	s.reconcilePlanRuntime(registrationCtx)
 	s.syncPluginRuntimeConfigForConfig(registrationCtx, cfg)
 	if errContext := ctx.Err(); errContext != nil {
 		return false

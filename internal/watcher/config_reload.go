@@ -108,6 +108,11 @@ func (w *Watcher) reloadConfig() bool {
 	w.clientsMutex.Lock()
 	var oldConfig *config.Config
 	_ = yaml.Unmarshal(w.oldConfigYaml, &oldConfig)
+	if errTransition := config.ValidateQuotaPolicyTransition(oldConfig, newConfig); errTransition != nil {
+		w.clientsMutex.Unlock()
+		log.WithError(errTransition).Warn("rejected config reload requiring quota migration")
+		return false
+	}
 	w.oldConfigYaml, _ = yaml.Marshal(newConfig)
 	w.config = newConfig
 	w.clientsMutex.Unlock()

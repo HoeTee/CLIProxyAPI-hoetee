@@ -387,16 +387,18 @@ type BaseAPIHandler struct {
 	// AuthManager manages auth lifecycle and execution in the new architecture.
 	AuthManager *coreauth.Manager
 
-	// Cfg holds the current application configuration.
-	Cfg *config.SDKConfig
+	// Cfg is retained for SDK compatibility; concurrent readers use ConfigSnapshot.
+	Cfg      *config.SDKConfig
+	configMu sync.RWMutex
 
 	// PluginHost optionally applies plugin interceptors around upstream execution.
 	PluginHost PluginInterceptorHost
 
 	// ModelRouterHost optionally routes matching requests to a plugin executor, the router's own
 	// executor, or a built-in provider before model-to-provider resolution and auth selection.
-	ModelRouterHost PluginModelRouterHost
-	usageHistory    coreusage.HistoryRecorder
+	ModelRouterHost  PluginModelRouterHost
+	usageHistory     coreusage.HistoryRecorder
+	clientIdentities clientIdentityIndex
 }
 
 // NewBaseAPIHandlers creates a new API handlers instance.
@@ -409,10 +411,12 @@ type BaseAPIHandler struct {
 // Returns:
 //   - *BaseAPIHandler: A new API handlers instance
 func NewBaseAPIHandlers(cfg *config.SDKConfig, authManager *coreauth.Manager) *BaseAPIHandler {
-	return &BaseAPIHandler{
+	h := &BaseAPIHandler{
 		Cfg:         cfg,
 		AuthManager: authManager,
 	}
+	h.clientIdentities.publish(cfg)
+	return h
 }
 
 // UpdateClients updates the handlers' client list and configuration.
@@ -421,7 +425,23 @@ func NewBaseAPIHandlers(cfg *config.SDKConfig, authManager *coreauth.Manager) *B
 // Parameters:
 //   - clients: The new slice of AI service clients
 //   - cfg: The new application configuration
-func (h *BaseAPIHandler) UpdateClients(cfg *config.SDKConfig) { h.Cfg = cfg }
+func (h *BaseAPIHandler) UpdateClients(cfg *config.SDKConfig) {
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
+	h.clientIdentities.publish(cfg)
+	h.Cfg = cfg
+}
+
+// ConfigSnapshot reads the current immutable runtime config under the update lock.
+// Call UpdateClients rather than assigning Cfg while requests are running.
+func (h *BaseAPIHandler) ConfigSnapshot() *config.SDKConfig {
+	if h == nil {
+		return nil
+	}
+	h.configMu.RLock()
+	defer h.configMu.RUnlock()
+	return h.Cfg
+}
 
 // SetPluginHost configures the optional plugin interceptor host.
 func (h *BaseAPIHandler) SetPluginHost(host PluginInterceptorHost) {
@@ -503,6 +523,8 @@ func (h *BaseAPIHandler) GetAlt(c *gin.Context) string {
 //   - context.Context: The new context with cancellation and embedded values.
 //   - APIHandlerCancelFunc: A function to cancel the context and log the response.
 func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *gin.Context, ctx context.Context) (context.Context, APIHandlerCancelFunc) {
+	cfg := h.ConfigSnapshot()
+	requestLogEnabled := cfg != nil && cfg.RequestLog
 	parentCtx := ctx
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -569,7 +591,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 		if c != nil {
 			logging.SetResponseStatus(cancelCtx, c.Writer.Status())
 		}
-		if h.Cfg.RequestLog && len(params) == 1 {
+		if requestLogEnabled && c != nil && len(params) == 1 {
 			if captured, exists := c.Get(logging.APIResponseCapturedContextKey); exists {
 				if capturedBool, ok := captured.(bool); ok && capturedBool {
 					cancel()
@@ -621,7 +643,7 @@ func (h *BaseAPIHandler) StartNonStreamingKeepAlive(c *gin.Context, ctx context.
 	if h == nil || c == nil {
 		return func() {}
 	}
-	interval := NonStreamingKeepAliveInterval(h.Cfg)
+	interval := NonStreamingKeepAliveInterval(h.ConfigSnapshot())
 	if interval <= 0 {
 		return func() {}
 	}

@@ -61,18 +61,40 @@ func TestClientCreationWaitsForRunningConfigWatcher(t *testing.T) {
 
 	call := func(method, route, key, body string, want int) string {
 		t.Helper()
+		if method == http.MethodPost && route == "/v0/management/clients" {
+			read := httptest.NewRequest(http.MethodGet, route, nil)
+			read.Header.Set("Authorization", "Bearer "+key)
+			response := httptest.NewRecorder()
+			service.server.Handler().ServeHTTP(response, read)
+			var inventory struct {
+				Revision string `json:"revision"`
+			}
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &inventory) != nil || inventory.Revision == "" {
+				t.Fatal("missing client revision")
+			}
+			var change map[string]any
+			if json.Unmarshal([]byte(body), &change) != nil {
+				t.Fatal("invalid fixture policy")
+			}
+			change["expected_revision"] = inventory.Revision
+			encoded, errEncode := json.Marshal(change)
+			if errEncode != nil {
+				t.Fatal(errEncode)
+			}
+			body = string(encoded)
+		}
 		req := httptest.NewRequest(method, route, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		service.server.Handler().ServeHTTP(rec, req)
 		if rec.Code != want {
-			t.Fatalf("%s %s status %d, want %d", method, route, rec.Code, want)
+			t.Fatalf("%s %s status %d, want %d: %s", method, route, rec.Code, want, rec.Body.String())
 		}
 		return rec.Body.String()
 	}
 	const route = "/v0/management/clients"
-	const policy = `{"id":"startup-client","allowed_providers":["glm-coding-plan"],"quotas":{"glm":{"five_hour_tokens":null,"weekly_tokens":null}}}`
+	const policy = `{"id":"startup-client","allowed_providers":["glm-coding-plan"],"quotas":{"glm":{"five-hour-points":"0","weekly-points":"0"}}}`
 	call(http.MethodGet, "/", "", "", http.StatusOK)
 	call(http.MethodPost, route, "fixture-management-secret", policy, http.StatusServiceUnavailable)
 	if disk, errRead := os.ReadFile(path); errRead != nil || string(disk) != initial {
@@ -100,7 +122,7 @@ func TestClientCreationWaitsForRunningConfigWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(saved.Clients) != 1 || saved.Clients[0].Quotas.GLM == nil || saved.Clients[0].Quotas.GLM.FiveHourTokens != nil || saved.Clients[0].Quotas.GLM.WeeklyTokens != nil {
-		t.Fatal("unlimited GLM quota did not survive the disk round trip")
+	if len(saved.Clients) != 1 || saved.Clients[0].Quotas.GLM == nil || saved.Clients[0].Quotas.GLM.FiveHourPoints == nil || *saved.Clients[0].Quotas.GLM.FiveHourPoints != 0 || saved.Clients[0].Quotas.GLM.WeeklyPoints == nil || *saved.Clients[0].Quotas.GLM.WeeklyPoints != 0 {
+		t.Fatal("zero GLM allowance did not survive the disk round trip")
 	}
 }

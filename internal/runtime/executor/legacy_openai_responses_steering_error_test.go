@@ -1,4 +1,4 @@
-package openai
+package executor_test
 
 import (
 	"bytes"
@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/openai"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
 )
@@ -88,7 +88,7 @@ func TestResponsesSteeringErrorRecoveryIntegration(t *testing.T) {
 			cfg.CodexResponseSteering = tc.enabled
 			manager := coreauth.NewManager(nil, nil, nil)
 			manager.SetConfig(cfg)
-			manager.RegisterExecutor(runtimeexecutor.NewCodexAutoExecutor(cfg))
+			manager.RegisterExecutor(runtimeexecutor.NewLegacyTestCodexAutoExecutor(cfg))
 			authID := "steering-error-" + tc.name
 			model := "steering-error-model"
 			if _, err := manager.Register(context.Background(), &coreauth.Auth{ID: authID, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"api_key": "test-key", "base_url": upstream.URL, "websockets": "true"}}); err != nil {
@@ -96,8 +96,8 @@ func TestResponsesSteeringErrorRecoveryIntegration(t *testing.T) {
 			}
 			registry.GetGlobalRegistry().RegisterClient(authID, "codex", []*registry.ModelInfo{{ID: model}})
 			defer registry.GetGlobalRegistry().UnregisterClient(authID)
-			h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager))
-			router := gin.New()
+			h := openai.NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager))
+			router := newAttributedLegacyProtocolRouter()
 			router.GET("/v1/responses", h.ResponsesWebsocket)
 			downstream := httptest.NewServer(router)
 			defer downstream.Close()

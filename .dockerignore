@@ -42,3 +42,9 @@ bin
 .bmad
 _bmad
 _bmad-output
+
+# Deployment bundles contain private runtime data and image archives.
+/deploy
+/deploy_dir
+/deploy*.tar.gz
+/plugins

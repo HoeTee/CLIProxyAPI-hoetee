@@ -13,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 	"gopkg.in/yaml.v3"
 )
 
@@ -69,6 +70,14 @@ func configure(raw []byte) error {
 }
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
+	if method == pluginabi.MethodPluginRegister || method == pluginabi.MethodPluginReconfigure {
+		if registration, managed, err := quotameter.ManagedRegistration(raw, "glm-key-quota"); managed || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return okEnvelope(registration)
+		}
+	}
 	if method == pluginabi.MethodPluginRegister || method == pluginabi.MethodPluginReconfigure {
 		if err := configure(raw); err != nil {
 			return nil, err

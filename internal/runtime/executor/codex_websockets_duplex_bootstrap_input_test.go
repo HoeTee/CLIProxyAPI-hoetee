@@ -84,7 +84,7 @@ func TestCodexDuplexBootstrapPreservesFollowup(t *testing.T) {
 			cfg := &config.Config{}
 			cfg.Codex.ResponseSteering = true
 			cfg.CodexResponseSteering = true
-			executor := NewCodexWebsocketsExecutor(cfg)
+			executor := newLegacyCodexWebsocketProtocolFixture(cfg)
 			executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 			manager := auth.NewManager(nil, &auth.FillFirstSelector{}, nil)
 			manager.SetConfig(cfg)
@@ -102,7 +102,7 @@ func TestCodexDuplexBootstrapPreservesFollowup(t *testing.T) {
 				}
 			}
 			result, err := manager.ExecuteStream(ctx, []string{"codex"}, core.Request{Model: model, Payload: []byte(fmt.Sprintf(`{"model":%q,"input":[]}`, model))}, core.Options{
-				SourceFormat: translator.FromString("codex"), Metadata: map[string]any{core.ExecutionSessionMetadataKey: t.Name()},
+				SourceFormat: translator.FromString("codex"), Metadata: map[string]any{"client_id": "legacy-protocol-fixture", core.ExecutionSessionMetadataKey: t.Name()},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -162,11 +162,11 @@ func TestCodexDuplexBootstrapCancellationPreservesInput(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Codex.ResponseSteering = true
 	cfg.CodexResponseSteering = true
-	executor := NewCodexWebsocketsExecutor(cfg)
+	executor := newLegacyCodexWebsocketProtocolFixture(cfg)
 	executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	candidate := &auth.Auth{ID: t.Name(), Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{"api_key": "test-key", "base_url": upstream.URL, "websockets": "true"}}
 	result, err := executor.ExecuteStream(ctx, candidate, core.Request{Model: "bootstrap-cancel-model", Payload: []byte(`{"model":"bootstrap-cancel-model","input":[]}`)}, core.Options{
-		SourceFormat: translator.FromString("codex"), Metadata: map[string]any{core.ExecutionSessionMetadataKey: t.Name()},
+		SourceFormat: translator.FromString("codex"), Metadata: map[string]any{"client_id": "legacy-protocol-fixture", core.ExecutionSessionMetadataKey: t.Name()},
 	})
 	if err != nil {
 		t.Fatal(err)

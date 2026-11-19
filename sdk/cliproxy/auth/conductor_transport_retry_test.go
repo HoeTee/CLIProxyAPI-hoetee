@@ -140,7 +140,7 @@ func TestExecuteRetriesPreHTTPTransportFailureWithoutCooling(t *testing.T) {
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	resp, errExecute := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("Execute() error = %v, want success after transport retry", errExecute)
 	}
@@ -175,14 +175,14 @@ func TestExecuteDoesNotPoisonCredentialOnPreHTTPTransportFailure(t *testing.T) {
 	}
 
 	req := cliproxyexecutor.Request{Model: model}
-	if _, errExecute := manager.Execute(context.Background(), []string{"codex"}, req, cliproxyexecutor.Options{}); errExecute == nil {
+	if _, errExecute := manager.Execute(context.Background(), []string{"codex"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{})); errExecute == nil {
 		t.Fatal("first Execute() error = nil, want transport failure")
 	} else if shouldRetrySchedulerPick(errExecute) {
 		t.Fatalf("first Execute() = %v, want raw transport error rather than auth_unavailable", errExecute)
 	}
 	assertNoCooldown(t, manager, authID, model)
 
-	resp, errExecute := manager.Execute(context.Background(), []string{"codex"}, req, cliproxyexecutor.Options{})
+	resp, errExecute := manager.Execute(context.Background(), []string{"codex"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("second Execute() error = %v, want success on the still-available credential", errExecute)
 	}
@@ -206,7 +206,7 @@ func TestHomeExecuteRetriesPreHTTPTransportFailure(t *testing.T) {
 	manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
 	manager.RegisterExecutor(executor)
 
-	resp, errExecute := manager.Execute(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, cliproxyexecutor.Options{})
+	resp, errExecute := manager.Execute(context.Background(), []string{"home-retry-contract"}, cliproxyexecutor.Request{Model: "gpt"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("Execute() error = %v, want success after Home transport retry", errExecute)
 	}

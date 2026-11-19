@@ -34,6 +34,10 @@ func (h *Handler) DownloadAuthFile(c *gin.Context) {
 		return
 	}
 	full := filepath.Join(h.cfg.AuthDir, name)
+	if protectedPlanAuthFile(full, nil) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "official Plan credentials are unavailable through legacy auth-file APIs"})
+		return
+	}
 	data, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -41,6 +45,10 @@ func (h *Handler) DownloadAuthFile(c *gin.Context) {
 		} else {
 			c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read file: %v", err)})
 		}
+		return
+	}
+	if protectedPlanAuthFile(full, data) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "official Plan credentials are unavailable through legacy auth-file APIs"})
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", name))
@@ -151,6 +159,9 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 				continue
 			}
 			full := filepath.Join(h.cfg.AuthDir, name)
+			if protectedPlanAuthFile(full, nil) {
+				continue
+			}
 			if !filepath.IsAbs(full) {
 				if abs, errAbs := filepath.Abs(full); errAbs == nil {
 					full = abs
@@ -260,6 +271,9 @@ func (h *Handler) storeUploadedAuthFile(ctx context.Context, file *multipart.Fil
 
 func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) error {
 	dst := filepath.Join(h.cfg.AuthDir, filepath.Base(name))
+	if protectedPlanAuthFile(dst, data) {
+		return fmt.Errorf("official Plan credentials cannot be uploaded through legacy auth-file APIs")
+	}
 	if !filepath.IsAbs(dst) {
 		if abs, errAbs := filepath.Abs(dst); errAbs == nil {
 			dst = abs
@@ -353,6 +367,9 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	targetPath := filepath.Join(h.cfg.AuthDir, filepath.Base(name))
 	targetID := ""
 	if targetAuth := h.findAuthForDelete(name); targetAuth != nil {
+		if coreauth.IsProtectedPlanAuth(targetAuth) {
+			return "", http.StatusForbidden, fmt.Errorf("official Plan connections require their separate management API")
+		}
 		if !isPluginVirtualSourceDelete(name, targetAuth) {
 			return filepath.Base(name), http.StatusConflict, errPluginVirtualAuth
 		}
@@ -365,6 +382,9 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 		if abs, errAbs := filepath.Abs(targetPath); errAbs == nil {
 			targetPath = abs
 		}
+	}
+	if protectedPlanAuthFile(targetPath, nil) {
+		return "", http.StatusForbidden, fmt.Errorf("official Plan credentials are unavailable through legacy auth-file APIs")
 	}
 	if errRemove := os.Remove(targetPath); errRemove != nil {
 		if os.IsNotExist(errRemove) {
@@ -469,6 +489,9 @@ func (h *Handler) registerAuthFromFile(ctx context.Context, path string, data []
 func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Auth, error) {
 	if path == "" {
 		return nil, fmt.Errorf("auth path is empty")
+	}
+	if protectedPlanAuthFile(path, data) {
+		return nil, fmt.Errorf("official Plan credentials cannot be imported through legacy auth-file APIs")
 	}
 	if data == nil {
 		var err error

@@ -1,4 +1,4 @@
-package test
+package executor_test
 
 import (
 	"context"
@@ -54,7 +54,7 @@ func TestCodexIncompleteStreamIsNotTypedAsInvalidRequest(t *testing.T) {
 	manager := cliproxyauth.NewManager(nil, &cliproxyauth.RoundRobinSelector{}, nil)
 	manager.SetRetryConfig(0, 0, 0)
 	cfg := &config.Config{}
-	manager.RegisterExecutor(runtimeexecutor.NewCodexExecutor(cfg))
+	manager.RegisterExecutor(runtimeexecutor.NewLegacyTestCodexExecutor(cfg))
 
 	const authID = "codex-incomplete-stream"
 	registry.GetGlobalRegistry().RegisterClient(authID, "codex", []*registry.ModelInfo{{ID: model}})
@@ -74,6 +74,7 @@ func TestCodexIncompleteStreamIsNotTypedAsInvalidRequest(t *testing.T) {
 		strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"hello","stream":true}`, model)))
 	c.Request.Header.Set("Content-Type", "application/json")
 
+	c.Set("accessMetadata", map[string]string{"client_id": "legacy-integration-fixture"})
 	base := handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager)
 	openaihandlers.NewOpenAIResponsesAPIHandler(base).Responses(c)
 

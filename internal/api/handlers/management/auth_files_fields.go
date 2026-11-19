@@ -206,6 +206,9 @@ func (h *Handler) invokePostAuthPersistHooks(ctx context.Context, auths []*corea
 }
 
 func setSourceAuthFileDisabled(path string, disabled bool) error {
+	if protectedPlanAuthFile(path, nil) {
+		return fmt.Errorf("official Plan credentials are unavailable through legacy auth-file APIs")
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return fmt.Errorf("source auth path is empty")
@@ -318,7 +321,7 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		}
 	}
 
-	if targetAuth == nil {
+	if targetAuth == nil || coreauth.IsProtectedPlanAuth(targetAuth) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
@@ -391,6 +394,10 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 
 	if !changed {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no fields to update"})
+		return
+	}
+	if coreauth.IsProtectedPlanAuth(targetAuth) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "official Plan credentials cannot be created or edited through legacy auth-file APIs"})
 		return
 	}
 

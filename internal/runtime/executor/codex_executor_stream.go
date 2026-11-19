@@ -22,6 +22,13 @@ import (
 )
 
 func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	if officialPlanAuth(auth) {
+		return e.executeOfficialPlanStream(ctx, auth, req, opts)
+	}
+	return nil, statusErr{code: http.StatusForbidden, msg: "managed Codex Plan requires the separately verified official Plan connection; legacy CLI token imports do not grant Plan authorization"}
+}
+
+func (e *CodexExecutor) executeLegacyCodexStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if opts.Alt == "responses/compact" {
 		return nil, statusErr{code: http.StatusBadRequest, msg: "streaming not supported for /responses/compact"}

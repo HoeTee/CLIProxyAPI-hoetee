@@ -201,6 +201,30 @@ func (m *Manager) ResolveExecutionModel(auth *Auth, routeModel string) string {
 	return routeModel
 }
 
+// ResolveExecutionModelNames inspects all credential-aware upstream candidates
+// without choosing or rotating an alias pool. It does not change routing state.
+func (m *Manager) ResolveExecutionModelNames(auth *Auth, routeModel string) []string {
+	routeModel = strings.TrimSpace(routeModel)
+	if m == nil {
+		return []string{routeModel}
+	}
+	if auth != nil && auth.Attributes != nil {
+		if homeModel := strings.TrimSpace(auth.Attributes[homeUpstreamModelAttributeKey]); homeModel != "" {
+			return []string{homeModel}
+		}
+	}
+	requestedModel := rewriteModelForAuth(routeModel, auth)
+	requestedModel = m.applyOAuthModelAlias(auth, requestedModel)
+	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel); len(pool) > 0 {
+		return pool
+	}
+	resolved := m.applyAPIKeyModelAlias(auth, requestedModel)
+	if strings.TrimSpace(resolved) == "" {
+		resolved = requestedModel
+	}
+	return []string{resolved}
+}
+
 func (m *Manager) selectionModelForAuth(auth *Auth, routeModel string) string {
 	requestedModel := rewriteModelForAuth(routeModel, auth)
 	if strings.TrimSpace(requestedModel) == "" {
@@ -534,6 +558,9 @@ func (m *Manager) prepareExecutionModels(auth *Auth, routeModel string) []string
 }
 
 func rewriteForceMappedResponse(resp *cliproxyexecutor.Response, aliasResult OAuthModelAliasResult) {
+	if resp != nil && resp.NativeChat {
+		return
+	}
 	if resp == nil || !aliasResult.ForceMapping || strings.TrimSpace(aliasResult.OriginalAlias) == "" {
 		return
 	}

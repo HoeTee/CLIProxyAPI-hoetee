@@ -26,6 +26,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/usagehistory"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
@@ -192,6 +193,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		} else {
 			s.usageHistory = store
 			s.handlers.SetUsageHistoryRecorder(store)
+			helps.SetManagedBillingRecorder(store)
 			s.importUsageHistory(cfg)
 		}
 	}
@@ -215,6 +217,10 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Initialize management handler
 	s.mgmt = managementHandlers.NewHandler(cfg, configFilePath, authManager)
 	s.mgmt.SetPluginHost(optionState.pluginHost)
+	s.mgmt.SetQuotaPolicyState(func(_ context.Context, provider string, cfg *config.Config) (managementHandlers.QuotaRuntimeState, error) {
+		state, err := helps.ReadManagedQuotaState(provider, cfg)
+		return managementHandlers.QuotaRuntimeState{Applied: state.Applied, Active: state.Active, Reason: state.Reason, Summary: state.Summary, Clients: state.Clients, Upstream: state.Upstream}, err
+	})
 	s.mgmt.SetConfigReloadHook(optionState.configReloadHook, optionState.configReloadReady)
 	if optionState.localPassword != "" {
 		s.mgmt.SetLocalPassword(optionState.localPassword)
@@ -410,13 +416,18 @@ func (s *Server) Stop(ctx context.Context) error {
 	if s.codexLiveHandler != nil {
 		s.codexLiveHandler.Close()
 	}
+	if errShutdown != nil {
+		return fmt.Errorf("failed to shutdown HTTP server: %v", errShutdown)
+	}
+	errQuotaClose := helps.CloseManagedQuotaLedgers()
+	helps.SetManagedBillingRecorder(nil)
 	if s.usageHistory != nil {
 		if errClose := s.usageHistory.Close(); errClose != nil {
 			log.WithError(errClose).Warn("usage history: could not close database")
 		}
 	}
-	if errShutdown != nil {
-		return fmt.Errorf("failed to shutdown HTTP server: %v", errShutdown)
+	if errQuotaClose != nil {
+		return fmt.Errorf("failed to close durable quota ledgers: %w", errQuotaClose)
 	}
 
 	log.Debug("API server stopped")

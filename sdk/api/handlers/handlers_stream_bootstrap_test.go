@@ -340,7 +340,7 @@ func TestExecuteStreamWithAuthManager_RetriesBeforeFirstByte(t *testing.T) {
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -350,7 +350,7 @@ func TestExecuteStreamWithAuthManager_RetriesBeforeFirstByte(t *testing.T) {
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test2@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 
@@ -367,7 +367,7 @@ func TestExecuteStreamWithAuthManager_RetriesBeforeFirstByte(t *testing.T) {
 			BootstrapRetries: 1,
 		},
 	}, manager)
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
 	}
@@ -403,11 +403,11 @@ func TestExecuteStreamWithAuthManager_ResolvesBootstrapRetryHeadersBeforeReturn(
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(executor)
 	auth1 := &coreauth.Auth{ID: "auth1", Provider: "codex", Status: coreauth.StatusActive, Metadata: map[string]any{"email": "test1@example.com"}}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 	auth2 := &coreauth.Auth{ID: "auth2", Provider: "codex", Status: coreauth.StatusActive, Metadata: map[string]any{"email": "test2@example.com"}}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 	registry.GetGlobalRegistry().RegisterClient(auth1.ID, auth1.Provider, []*registry.ModelInfo{{ID: "test-model"}})
@@ -425,7 +425,7 @@ func TestExecuteStreamWithAuthManager_ResolvesBootstrapRetryHeadersBeforeReturn(
 	}
 	resultChan := make(chan streamResult, 1)
 	go func() {
-		dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
+		dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
 		resultChan <- streamResult{dataChan: dataChan, upstreamHeaders: upstreamHeaders, errChan: errChan}
 	}()
 
@@ -497,12 +497,12 @@ func registerBootstrapExecutor(t *testing.T, executor *bootstrapStreamExecutor) 
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(executor)
 	auth := &coreauth.Auth{ID: "bootstrap-auth", Provider: executor.Identifier(), Status: coreauth.StatusActive, Metadata: map[string]any{"email": "bootstrap@example.com"}}
-	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+	if _, errRegister := manager.Register(interceptorFixtureContext(), auth); errRegister != nil {
 		t.Fatalf("manager.Register(): %v", errRegister)
 	}
 	registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: "bootstrap-model"}})
 	authRetry := &coreauth.Auth{ID: "bootstrap-auth-retry", Provider: executor.Identifier(), Status: coreauth.StatusActive, Metadata: map[string]any{"email": "bootstrap-retry@example.com"}}
-	if _, errRegister := manager.Register(context.Background(), authRetry); errRegister != nil {
+	if _, errRegister := manager.Register(interceptorFixtureContext(), authRetry); errRegister != nil {
 		t.Fatalf("manager.Register(retry): %v", errRegister)
 	}
 	registry.GetGlobalRegistry().RegisterClient(authRetry.ID, authRetry.Provider, []*registry.ModelInfo{{ID: "bootstrap-model"}})
@@ -534,7 +534,7 @@ func TestExecuteStreamWithAuthManager_RetriesAfterDroppedBootstrapPayload(t *tes
 		return pluginapi.StreamChunkInterceptResponse{Body: cloneBytes(req.Body), DropChunk: string(req.Body) == "drop"}
 	}})
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
 	var got []byte
 	for chunk := range dataChan {
 		got = append(got, chunk...)
@@ -569,7 +569,7 @@ func TestExecuteStreamWithAuthManager_ResetsResponsesValidatorOnBootstrapRetry(t
 	}}
 	handler, _ := registerBootstrapExecutor(t, executor)
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai-response", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai-response", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
 	var got []byte
 	for chunk := range dataChan {
 		got = append(got, chunk...)
@@ -591,7 +591,7 @@ func TestExecuteStreamWithAuthManager_CancelDuringSynchronousBootstrap(t *testin
 		return &coreexecutor.StreamResult{Chunks: make(chan coreexecutor.StreamChunk)}, nil
 	}}
 	handler, _ := registerBootstrapExecutor(t, executor)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(interceptorFixtureContext())
 	defer cancel()
 	type result struct {
 		data <-chan []byte
@@ -627,7 +627,7 @@ func TestExecuteStreamWithAuthManager_EmptyClosedStream(t *testing.T) {
 		return &coreexecutor.StreamResult{Chunks: chunks}, nil
 	}}
 	handler, _ := registerBootstrapExecutor(t, executor)
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
 	if _, ok := <-dataChan; ok {
 		t.Fatal("empty stream produced data")
 	}
@@ -710,7 +710,7 @@ func TestExecuteStreamWithAuthManager_HomeBootstrapFailureDoesNotRedispatch(t *t
 		return pluginapi.StreamChunkInterceptResponse{Body: cloneBytes(req.Body), DropChunk: string(req.Body) == "drop"}
 	}})
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "home-model", []byte(`{"model":"home-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "home-model", []byte(`{"model":"home-model"}`), "")
 	for range dataChan {
 		t.Fatal("Home bootstrap failure produced data")
 	}
@@ -738,7 +738,7 @@ func TestExecuteStreamWithAuthManager_HomeBootstrapFailureDoesNotRedispatch(t *t
 	if got := releaseSink.Notifications(); len(got) != 1 || got[0] != wantRelease {
 		t.Fatalf("release notifications = %#v, want [%#v]", got, wantRelease)
 	}
-	if errDrain := registry.Drain(context.Background()); errDrain != nil {
+	if errDrain := registry.Drain(interceptorFixtureContext()); errDrain != nil {
 		t.Fatalf("registry.Drain(): %v", errDrain)
 	}
 	if got := releaseSink.Notifications(); len(got) != 1 || got[0] != wantRelease {
@@ -757,7 +757,7 @@ func TestExecuteStreamWithAuthManager_HeaderPassthroughDisabledByDefault(t *test
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -767,7 +767,7 @@ func TestExecuteStreamWithAuthManager_HeaderPassthroughDisabledByDefault(t *test
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test2@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 
@@ -783,7 +783,7 @@ func TestExecuteStreamWithAuthManager_HeaderPassthroughDisabledByDefault(t *test
 			BootstrapRetries: 1,
 		},
 	}, manager)
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
 	}
@@ -817,7 +817,7 @@ func TestExecuteStreamWithAuthManager_DoesNotRetryAfterFirstByte(t *testing.T) {
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -827,7 +827,7 @@ func TestExecuteStreamWithAuthManager_DoesNotRetryAfterFirstByte(t *testing.T) {
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test2@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 
@@ -843,7 +843,7 @@ func TestExecuteStreamWithAuthManager_DoesNotRetryAfterFirstByte(t *testing.T) {
 			BootstrapRetries: 1,
 		},
 	}, manager)
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
 	}
@@ -887,7 +887,7 @@ func TestExecuteStreamWithAuthManager_EnrichesBootstrapRetryAuthUnavailableError
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -901,7 +901,7 @@ func TestExecuteStreamWithAuthManager_EnrichesBootstrapRetryAuthUnavailableError
 			BootstrapRetries: 1,
 		},
 	}, manager)
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
 	}
@@ -998,10 +998,10 @@ func TestExecuteStreamWithAuthManager_ForwardsOverloadErrorWhenAllAuthsOverloade
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test2@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 
@@ -1015,7 +1015,7 @@ func TestExecuteStreamWithAuthManager_ForwardsOverloadErrorWhenAllAuthsOverloade
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 
 	// First request tries all accounts, fails with overload, cooling both credentials down.
-	_, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "gpt-5.6-sol", []byte(`{"model":"gpt-5.6-sol"}`), "")
+	_, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "gpt-5.6-sol", []byte(`{"model":"gpt-5.6-sol"}`), "")
 	var gotErr *interfaces.ErrorMessage
 	for msg := range errChan {
 		if msg != nil {
@@ -1030,7 +1030,7 @@ func TestExecuteStreamWithAuthManager_ForwardsOverloadErrorWhenAllAuthsOverloade
 	}
 
 	// Subsequent request (e.g. client reconnect) while credentials are in cooldown should still report the upstream error reason.
-	_, _, errChan2 := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "gpt-5.6-sol", []byte(`{"model":"gpt-5.6-sol"}`), "")
+	_, _, errChan2 := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", "gpt-5.6-sol", []byte(`{"model":"gpt-5.6-sol"}`), "")
 	var gotErr2 *interfaces.ErrorMessage
 	for msg := range errChan2 {
 		if msg != nil {
@@ -1056,7 +1056,7 @@ func TestExecuteStreamWithAuthManager_PinnedAuthKeepsSameUpstream(t *testing.T) 
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -1066,7 +1066,7 @@ func TestExecuteStreamWithAuthManager_PinnedAuthKeepsSameUpstream(t *testing.T) 
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test2@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 
@@ -1082,7 +1082,7 @@ func TestExecuteStreamWithAuthManager_PinnedAuthKeepsSameUpstream(t *testing.T) 
 			BootstrapRetries: 1,
 		},
 	}, manager)
-	ctx := WithPinnedAuthID(context.Background(), "auth1")
+	ctx := WithPinnedAuthID(interceptorFixtureContext(), "auth1")
 	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(ctx, "openai", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
@@ -1128,7 +1128,7 @@ func TestExecuteStreamWithAuthManager_SelectedAuthCallbackReceivesAuthID(t *test
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test2@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth2); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth2); err != nil {
 		t.Fatalf("manager.Register(auth2): %v", err)
 	}
 
@@ -1146,11 +1146,12 @@ func TestExecuteStreamWithAuthManager_SelectedAuthCallbackReceivesAuthID(t *test
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	ginCtx, _ := gin.CreateTestContext(recorder)
+	ginCtx.Set("accessMetadata", map[string]string{"client_id": "interceptor-fixture"})
 	ginCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	logging.SetGinRequestID(ginCtx, "1234abcd")
 
 	selectedAuthID := ""
-	ctx := context.WithValue(context.Background(), "gin", ginCtx)
+	ctx := context.WithValue(interceptorFixtureContext(), "gin", ginCtx)
 	ctx = WithSelectedAuthIDCallback(ctx, func(authID string) {
 		selectedAuthID = authID
 	})
@@ -1196,7 +1197,7 @@ func TestExecuteStreamWithAuthManager_ValidatesOpenAIResponsesStreamDataJSON(t *
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -1206,7 +1207,7 @@ func TestExecuteStreamWithAuthManager_ValidatesOpenAIResponsesStreamDataJSON(t *
 	})
 
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai-response", "test-model", []byte(`{"model":"test-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai-response", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
 	}
@@ -1248,7 +1249,7 @@ func TestExecuteStreamWithAuthManager_AllowsSplitOpenAIResponsesSSEEventLines(t 
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": "test1@example.com"},
 	}
-	if _, err := manager.Register(context.Background(), auth1); err != nil {
+	if _, err := manager.Register(interceptorFixtureContext(), auth1); err != nil {
 		t.Fatalf("manager.Register(auth1): %v", err)
 	}
 
@@ -1258,7 +1259,7 @@ func TestExecuteStreamWithAuthManager_AllowsSplitOpenAIResponsesSSEEventLines(t 
 	})
 
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai-response", "test-model", []byte(`{"model":"test-model"}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai-response", "test-model", []byte(`{"model":"test-model"}`), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("expected non-nil channels")
 	}

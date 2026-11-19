@@ -14,6 +14,9 @@ func (c *SDKConfig) ValidateClients() error {
 	if c == nil {
 		return nil
 	}
+	if err := c.ValidateTenants(); err != nil {
+		return err
+	}
 	ids := make(map[string]struct{}, len(c.Clients))
 	keys := make(map[string]struct{}, len(c.Clients))
 	for i := range c.Clients {
@@ -21,6 +24,9 @@ func (c *SDKConfig) ValidateClients() error {
 		client.ID = strings.TrimSpace(client.ID)
 		client.APIKey = strings.TrimSpace(client.APIKey)
 		client.APIKeySHA256 = strings.ToLower(strings.TrimSpace(client.APIKeySHA256))
+		if err := c.ValidateClientIdentity(*client); err != nil {
+			return fmt.Errorf("clients[%d]: %w", i, err)
+		}
 		if client.ID == "" || (client.APIKey == "") == (client.APIKeySHA256 == "") {
 			return fmt.Errorf("clients[%d] requires id and exactly one of api-key or api-key-sha256", i)
 		}
@@ -51,10 +57,10 @@ func (c *SDKConfig) ValidateClients() error {
 		}
 		slices.Sort(client.AllowedProviders)
 		client.AllowedProviders = slices.Compact(client.AllowedProviders)
-		if client.Quotas.Codex != nil && !positiveFinite(client.Quotas.Codex.WeeklyUSD) {
+		if client.Quotas.Codex != nil && (client.Quotas.Codex.WeeklyCredits < 0 || (client.Quotas.Codex.WeeklyCredits == 0 && client.Quotas.Codex.WeeklyUSD != 0 && !positiveFinite(client.Quotas.Codex.WeeklyUSD))) {
 			return fmt.Errorf("client %q codex.weekly-usd must be positive", client.ID)
 		}
-		if client.Quotas.DeepSeek != nil && !positiveFinite(client.Quotas.DeepSeek.LimitCNY) {
+		if client.Quotas.DeepSeek != nil && (client.Quotas.DeepSeek.LimitCNY < 0 || math.IsNaN(client.Quotas.DeepSeek.LimitCNY) || math.IsInf(client.Quotas.DeepSeek.LimitCNY, 0)) {
 			return fmt.Errorf("client %q deepseek.limit-cny must be positive", client.ID)
 		}
 		if client.Quotas.GLM != nil && !client.Quotas.GLM.Valid() {

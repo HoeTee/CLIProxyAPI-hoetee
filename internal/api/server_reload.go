@@ -57,6 +57,14 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 	if len(s.oldConfigYaml) > 0 {
 		_ = yaml.Unmarshal(s.oldConfigYaml, &oldCfg)
 	}
+	if errValidate := cfg.CloneForRuntime().ValidateClients(); errValidate != nil {
+		log.WithError(errValidate).Warn("rejected invalid managed quota configuration")
+		return false
+	}
+	if errTransition := config.ValidateQuotaPolicyTransition(oldCfg, cfg); errTransition != nil {
+		log.WithError(errTransition).Warn("rejected quota ledger binding change")
+		return false
+	}
 
 	// Update request logger enabled state if it has changed
 	previousRequestLog := false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,9 @@ func (s *FileSynthesizer) Synthesize(ctx *SynthesisContext) ([]*coreauth.Auth, e
 			continue
 		}
 		full := filepath.Join(ctx.AuthDir, name)
+		if baseauth.IsProtectedPlanPath(full) {
+			continue
+		}
 		data, errRead := os.ReadFile(full)
 		if errRead != nil || len(data) == 0 {
 			continue
@@ -73,6 +77,9 @@ func SynthesizeAuthFile(ctx *SynthesisContext, fullPath string, data []byte) ([]
 }
 
 func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([]*coreauth.Auth, error) {
+	if baseauth.IsProtectedPlanPath(fullPath) {
+		return nil, nil
+	}
 	if ctx == nil || len(data) == 0 {
 		return nil, nil
 	}
@@ -80,6 +87,9 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 	cfg := ctx.Config
 	var metadata map[string]any
 	if errUnmarshal := json.Unmarshal(data, &metadata); errUnmarshal != nil {
+		return nil, nil
+	}
+	if baseauth.IsProtectedPlanMetadata(metadata) {
 		return nil, nil
 	}
 	coreauth.NormalizeCredentialMetadata(metadata)

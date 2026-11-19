@@ -40,6 +40,9 @@ type Service struct {
 	configRuntimeMu        sync.Mutex
 	executorRegistrationMu sync.Mutex
 	authUpdateMu           sync.Mutex
+	planConnectionMu       sync.Mutex
+	planCatalogMu          sync.RWMutex
+	planCatalogs           map[string][]*ModelInfo
 	authRevisions          map[string]uint64
 	authRegWaitMu          sync.Mutex
 	authRegWaiters         map[string]chan struct{}

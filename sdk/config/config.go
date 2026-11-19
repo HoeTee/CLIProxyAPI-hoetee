@@ -13,6 +13,7 @@ type Config = internalconfig.Config
 type StreamingConfig = internalconfig.StreamingConfig
 type ClaudeCodeConfig = internalconfig.ClaudeCodeConfig
 type ClientConfig = internalconfig.ClientConfig
+type TenantConfig = internalconfig.TenantConfig
 type ClientQuotas = internalconfig.ClientQuotas
 type CodexClientQuota = internalconfig.CodexClientQuota
 type DeepSeekClientQuota = internalconfig.DeepSeekClientQuota

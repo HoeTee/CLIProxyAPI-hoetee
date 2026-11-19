@@ -47,7 +47,7 @@ func TestCodexStreamChunksRemainOwnedAfterScannerAdvances(t *testing.T) {
 			t.Run(fmt.Sprintf("buffered=%t/%s", buffered, format), func(t *testing.T) {
 				cfg := &config.Config{}
 				cfg.Codex.StreamBootstrapBuffering = buffered
-				executor := NewCodexExecutor(cfg)
+				executor := newLegacyCodexProtocolFixture(cfg)
 				ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", codexAllocationTransport{stream: codexAllocationStream(deltas, deltaSize)})
 				auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test"}}
 				result, err := executor.ExecuteStream(ctx, auth, cliproxyexecutor.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)}, cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FormatOpenAIResponse, ResponseFormat: format})
@@ -103,7 +103,7 @@ func BenchmarkCodexExecuteStreamAllocations(b *testing.B) {
 				stream := codexAllocationStream(256, 1024)
 				cfg := &config.Config{}
 				cfg.Codex.StreamBootstrapBuffering = buffered
-				executor := NewCodexExecutor(cfg)
+				executor := newLegacyCodexProtocolFixture(cfg)
 				ctx := context.WithValue(b.Context(), "cliproxy.roundtripper", codexAllocationTransport{stream: stream})
 				auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test"}}
 				request := cliproxyexecutor.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)}

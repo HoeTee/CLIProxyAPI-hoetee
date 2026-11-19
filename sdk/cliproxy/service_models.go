@@ -42,6 +42,9 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 			return
 		}
 	}
+	if s.retainVerifiedPlanModels(a) {
+		return
+	}
 	authKind := a.AuthKind()
 	// Unregister legacy client ID (if present) to avoid double counting
 	if a.Runtime != nil {
