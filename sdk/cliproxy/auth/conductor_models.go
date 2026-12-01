@@ -201,6 +201,30 @@ func (m *Manager) ResolveExecutionModel(auth *Auth, routeModel string) string {
 	return routeModel
 }
 
+// ResolveExecutionModelNames inspects all credential-aware upstream candidates
+// without choosing or rotating an alias pool. It does not change routing state.
+func (m *Manager) ResolveExecutionModelNames(auth *Auth, routeModel string) []string {
+	routeModel = strings.TrimSpace(routeModel)
+	if m == nil {
+		return []string{routeModel}
+	}
+	if auth != nil && auth.Attributes != nil {
+		if homeModel := strings.TrimSpace(auth.Attributes[homeUpstreamModelAttributeKey]); homeModel != "" {
+			return []string{homeModel}
+		}
+	}
+	requestedModel := rewriteModelForAuth(routeModel, auth)
+	requestedModel = m.applyOAuthModelAlias(auth, requestedModel)
+	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel); len(pool) > 0 {
+		return pool
+	}
+	resolved := m.applyAPIKeyModelAlias(auth, requestedModel)
+	if strings.TrimSpace(resolved) == "" {
+		resolved = requestedModel
+	}
+	return []string{resolved}
+}
+
 func (m *Manager) selectionModelForAuth(auth *Auth, routeModel string) string {
 	requestedModel := rewriteModelForAuth(routeModel, auth)
 	if strings.TrimSpace(requestedModel) == "" {
@@ -332,6 +356,10 @@ func (m *Manager) executionModelCandidatesWithAlias(auth *Auth, routeModel strin
 	routing := m.loadAPIKeyModelRouting()
 	requestedModel := rewriteModelForAuth(routeModel, auth)
 	aliasResult := m.resolveExecutionAliasResultForRequestedWithRouting(routing, auth, requestedModel)
+	if requestedModel != routeModel {
+		aliasResult.ForceMapping = true
+		aliasResult.OriginalAlias = strings.TrimSpace(routeModel)
+	}
 	if aliasResult.ForceMapping && auth != nil && auth.Attributes != nil && strings.EqualFold(strings.TrimSpace(auth.Attributes[homeForceMappingAttributeKey]), "true") {
 		aliasResult.OriginalAlias = strings.TrimSpace(routeModel)
 	}
@@ -522,7 +550,8 @@ func resolveAttemptAliasResult(routing *apiKeyModelRoutingSnapshot, auth *Auth, 
 	if strings.TrimSpace(result.UpstreamModel) == "" {
 		return fallback
 	}
-	if result.ForceMapping && fallback.ForceMapping && strings.TrimSpace(fallback.OriginalAlias) != "" {
+	if fallback.ForceMapping && strings.TrimSpace(fallback.OriginalAlias) != "" && (result.ForceMapping || rewriteModelForAuth(routeModel, auth) != routeModel) {
+		result.ForceMapping = true
 		result.OriginalAlias = fallback.OriginalAlias
 	}
 	return result
@@ -701,11 +730,20 @@ func rewriteModelForAuth(model string, auth *Auth) string {
 	if auth == nil || model == "" {
 		return model
 	}
+	if route := registry.GetGlobalRegistry().ClientRouteModel(auth.ID, model); route != "" {
+		return route
+	}
+	parsed := thinking.ParseSuffix(model)
+	if parsed.ModelName != model {
+		if route := registry.GetGlobalRegistry().ClientRouteModel(auth.ID, parsed.ModelName); route != "" {
+			return preserveRequestedModelSuffix(model, route)
+		}
+	}
 	prefix := strings.TrimSpace(auth.Prefix)
 	if prefix == "" {
 		return model
 	}
-	needle := prefix + "/"
+	needle := prefix + "-"
 	if !strings.HasPrefix(model, needle) {
 		return model
 	}
@@ -983,7 +1021,7 @@ func resolveOpenAICompatConfig(cfg *internalconfig.Config, providerKey, compatNa
 			continue
 		}
 		for _, candidate := range candidates {
-			if candidate != "" && strings.EqualFold(strings.TrimSpace(candidate), compat.Name) {
+			if candidate != "" && (strings.EqualFold(strings.TrimSpace(candidate), compat.Name) || strings.EqualFold(strings.TrimSpace(candidate), compat.ProviderKey())) {
 				return compat
 			}
 		}

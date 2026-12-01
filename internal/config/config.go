@@ -4,9 +4,21 @@
 // debug settings, proxy configuration, and API keys.
 package config
 
+import (
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+)
+
 // Config represents the application's configuration, loaded from a YAML file.
 type Config struct {
 	SDKConfig `yaml:",inline"`
+	// GLMRateSource supplies a per-instance rate snapshot without persisting runtime state.
+	GLMRateSource func(time.Time) (quotameter.Rates, error) `yaml:"-" json:"-"`
+	// OfficialRateSource selects a verified rate snapshot for the dispatch time.
+	OfficialRateSource func(string, quotameter.Rates) (quotameter.Rates, bool) `yaml:"-" json:"-"`
+	// LocalModelCatalog disables remote catalog discovery for the current process.
+	LocalModelCatalog bool `yaml:"-" json:"-"`
 	// Host is the network host/interface on which the API server will bind.
 	// Default is empty ("") to bind all interfaces (IPv4 + IPv6). Use "127.0.0.1" or "localhost" for local-only access.
 	Host string `yaml:"host" json:"-"`
@@ -30,6 +42,9 @@ type Config struct {
 
 	// Plugins configures dynamic plugin discovery and per-plugin settings.
 	Plugins PluginsConfig `yaml:"plugins" json:"plugins"`
+	// CodexPoolProjectionIDs retains registry validation in a detached accounting view.
+	CodexPoolProjectionIDs        []string `yaml:"-" json:"-"`
+	CompatibilityPoolProjectionID string   `yaml:"-" json:"-"`
 
 	// AuthDir is the directory where authentication token files are stored.
 	AuthDir string `yaml:"auth-dir" json:"-"`
@@ -59,6 +74,9 @@ type Config struct {
 
 	// UsageStatisticsEnabled toggles in-memory usage aggregation; when false, usage data is discarded.
 	UsageStatisticsEnabled bool `yaml:"usage-statistics-enabled" json:"usage-statistics-enabled"`
+
+	// UsageBoard records which providers the external read-only board may query.
+	UsageBoard *UsageBoardConfig `yaml:"usage-board,omitempty" json:"usage-board,omitempty"`
 
 	// RedisUsageQueueRetentionSeconds controls how long usage queue items are retained
 	// in memory for Management API consumers.

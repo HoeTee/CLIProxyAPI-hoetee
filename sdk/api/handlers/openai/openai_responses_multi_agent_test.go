@@ -59,7 +59,7 @@ func TestResponsesPreparesCodexMultiAgentV2ToolsForHTTPAndSSE(t *testing.T) {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			executor := &responsesMultiAgentCaptureExecutor{}
 			handler, modelID := newResponsesMultiAgentTestHandler(t, executor)
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.POST("/v1/responses", handler.Responses)
 
 			payload := fmt.Sprintf(`{"model":%q,"stream":%t,"tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent","description":"Spawns an agent.","parameters":{"properties":{"message":{"encrypted":true}}}}]}]}`, modelID, stream)
@@ -144,7 +144,7 @@ func TestResponsesWebsocketPreparesCodexMultiAgentV2Tools(t *testing.T) {
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{CodexOptimizeMultiAgentV2: true}, manager)
 	handler := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses", handler.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -224,7 +224,7 @@ func TestResponsesOrphanCodexDelegationCompatibility(t *testing.T) {
 	executor := &responsesMultiAgentCaptureExecutor{}
 	handler, modelID := newResponsesOrphanDelegationTestHandler(t, executor)
 
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.POST("/v1/responses", handler.Responses)
 
 	payload := fmt.Sprintf(`{

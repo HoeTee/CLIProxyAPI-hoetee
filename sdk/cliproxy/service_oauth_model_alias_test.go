@@ -270,8 +270,8 @@ func TestApplyModelPrefixes_PreservesMetadataModelID(t *testing.T) {
 	}
 
 	out := applyModelPrefixes(models, "1", false)
-	if len(out) != 4 {
-		t.Fatalf("expected 4 models (2 unprefixed + 2 prefixed), got %d", len(out))
+	if len(out) != 2 {
+		t.Fatalf("expected 2 prefixed models, got %d", len(out))
 	}
 
 	entryMap := make(map[string]*ModelInfo, len(out))
@@ -279,21 +279,21 @@ func TestApplyModelPrefixes_PreservesMetadataModelID(t *testing.T) {
 		entryMap[m.ID] = m
 	}
 
-	if m := entryMap["1/gpt-6-astra"]; m == nil {
-		t.Fatal("missing 1/gpt-6-astra")
+	if m := entryMap["1-gpt-6-astra"]; m == nil {
+		t.Fatal("missing 1-gpt-6-astra")
 	} else if m.MetadataModelID != "gpt-6-astra" {
 		t.Fatalf("1/gpt-6-astra MetadataModelID = %q, want gpt-6-astra", m.MetadataModelID)
 	}
 
-	if m := entryMap["1/codex-main"]; m == nil {
-		t.Fatal("missing 1/codex-main")
+	if m := entryMap["1-codex-main"]; m == nil {
+		t.Fatal("missing 1-codex-main")
 	} else if m.MetadataModelID != "gpt-6-astra" {
 		t.Fatalf("1/codex-main MetadataModelID = %q, want gpt-6-astra", m.MetadataModelID)
 	} else if m.NativeCapabilities == nil || m.NativeCapabilities.WebSearch == nil || !*m.NativeCapabilities.WebSearch {
 		t.Fatalf("1/codex-main did not inherit native capabilities: %+v", m)
 	} else {
 		*m.NativeCapabilities.WebSearch = false
-		if !*entryMap["codex-main"].NativeCapabilities.WebSearch {
+		if !*models[1].NativeCapabilities.WebSearch {
 			t.Fatal("prefixed capability metadata aliases the source model")
 		}
 	}

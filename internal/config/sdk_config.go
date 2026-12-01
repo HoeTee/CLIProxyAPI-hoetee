@@ -4,6 +4,8 @@
 // debug settings, proxy configuration, and API keys.
 package config
 
+import "github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+
 // SDKConfig represents the application's configuration, loaded from a YAML file.
 type SDKConfig struct {
 	// CodexResponseSteering mirrors the provider-wide runtime setting for API handlers.
@@ -37,9 +39,8 @@ type SDKConfig struct {
 	// Empty or invalid values use the default 3h.
 	VideoResultAuthCacheTTL string `yaml:"video-result-auth-cache-ttl,omitempty" json:"video-result-auth-cache-ttl,omitempty"`
 
-	// ForceModelPrefix requires explicit model prefixes (e.g., "teamA/gemini-3-pro-preview")
-	// to target prefixed credentials. When false, unprefixed model requests may use prefixed
-	// credentials as well.
+	// ForceModelPrefix is retained for configuration compatibility. Configured prefixes
+	// always publish only full names such as "teamA-gemini-3-pro-preview".
 	ForceModelPrefix bool `yaml:"force-model-prefix" json:"force-model-prefix"`
 
 	// RequestLog enables or disables detailed request logging functionality.
@@ -56,9 +57,14 @@ type SDKConfig struct {
 
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
+	// RequireAPIKey keeps the authenticated listener closed when its last client is removed.
+	RequireAPIKey bool `yaml:"require-api-key,omitempty" json:"-"`
 
 	// Clients defines named downstream credentials and their provider quotas.
 	Clients []ClientConfig `yaml:"clients" json:"clients"`
+
+	// Tenants groups named downstream clients without changing their credentials.
+	Tenants []TenantConfig `yaml:"tenants,omitempty" json:"tenants,omitempty"`
 
 	// PassthroughHeaders controls whether upstream response headers are forwarded to downstream clients.
 	// Default is false (disabled).
@@ -75,6 +81,9 @@ type SDKConfig struct {
 // ClientConfig defines one downstream caller. ID remains stable when APIKey is rotated.
 type ClientConfig struct {
 	ID               string       `yaml:"id" json:"id"`
+	DisplayName      string       `yaml:"display-name,omitempty" json:"display_name,omitempty"`
+	TenantID         string       `yaml:"tenant-id,omitempty" json:"tenant_id,omitempty"`
+	Note             string       `yaml:"note,omitempty" json:"note,omitempty"`
 	APIKey           string       `yaml:"api-key,omitempty" json:"api-key,omitempty"`
 	APIKeySHA256     string       `yaml:"api-key-sha256,omitempty" json:"-"`
 	Disabled         bool         `yaml:"disabled,omitempty" json:"disabled"`
@@ -84,30 +93,39 @@ type ClientConfig struct {
 
 // ClientQuotas contains optional provider-specific spending limits.
 type ClientQuotas struct {
-	Codex    *CodexClientQuota    `yaml:"codex,omitempty" json:"codex,omitempty"`
-	DeepSeek *DeepSeekClientQuota `yaml:"deepseek,omitempty" json:"deepseek,omitempty"`
-	GLM      *GLMClientQuota      `yaml:"glm,omitempty" json:"glm,omitempty"`
+	Codex      *CodexClientQuota            `yaml:"codex,omitempty" json:"codex,omitempty"`
+	CodexPools map[string]*CodexClientQuota `yaml:"codex-pools,omitempty" json:"codex-pools,omitempty"`
+	DeepSeek   *DeepSeekClientQuota         `yaml:"deepseek,omitempty" json:"deepseek,omitempty"`
+	GLM        *GLMClientQuota              `yaml:"glm,omitempty" json:"glm,omitempty"`
 }
 
 // GLMClientQuota meters each window independently. A nil limit is unlimited.
 type GLMClientQuota struct {
-	FiveHourTokens *int64 `yaml:"five-hour-tokens" json:"five_hour_tokens"`
-	WeeklyTokens   *int64 `yaml:"weekly-tokens" json:"weekly_tokens"`
+	FiveHourPoints *quotameter.Amount `yaml:"five-hour-points,omitempty" json:"five-hour-points,omitempty"`
+	WeeklyPoints   *quotameter.Amount `yaml:"weekly-points,omitempty" json:"weekly-points,omitempty"`
+	FiveHourTokens *int64             `yaml:"five-hour-tokens" json:"five_hour_tokens"`
+	WeeklyTokens   *int64             `yaml:"weekly-tokens" json:"weekly_tokens"`
 }
 
 func (q GLMClientQuota) Valid() bool {
+	if q.FiveHourPoints != nil || q.WeeklyPoints != nil {
+		return (q.FiveHourPoints == nil || *q.FiveHourPoints >= 0) && (q.WeeklyPoints == nil || *q.WeeklyPoints >= 0) && q.FiveHourTokens == nil && q.WeeklyTokens == nil
+	}
 	return (q.FiveHourTokens == nil || *q.FiveHourTokens > 0) &&
 		(q.WeeklyTokens == nil || *q.WeeklyTokens > 0)
 }
 
 // CodexClientQuota is a recurring local API-equivalent weekly USD allowance.
 type CodexClientQuota struct {
-	WeeklyUSD float64 `yaml:"weekly-usd" json:"weekly-usd"`
+	WeeklyCredits quotameter.Amount `yaml:"weekly-credits,omitempty" json:"weekly-credits"`
+	WeeklyUSD     float64           `yaml:"weekly-usd" json:"weekly-usd"`
 }
 
 // DeepSeekClientQuota is a lifetime cumulative CNY allowance.
 type DeepSeekClientQuota struct {
 	LimitCNY float64 `yaml:"limit-cny" json:"limit-cny"`
+	// ExactLimitCNY is authoritative for parsed configuration; LimitCNY is legacy metadata only.
+	ExactLimitCNY *quotameter.Amount `yaml:"-" json:"-"`
 }
 
 // ClaudeCodeConfig configures Claude Code compatibility behavior.

@@ -60,6 +60,12 @@ func (e *OpenAICompatExecutor) SetGLMQuotaPlugin(lookup func() pluginapi.ClientQ
 // Identifier implements cliproxyauth.ProviderExecutor.
 func (e *OpenAICompatExecutor) Identifier() string { return e.provider }
 
+func (e *OpenAICompatExecutor) UsesConfig(cfg *config.Config) bool {
+	return e != nil && e.cfg == cfg
+}
+
+func (e *OpenAICompatExecutor) ManagedQuotaContractVersion() int { return 2 }
+
 // PrepareRequest injects OpenAI-compatible credentials into the outgoing HTTP request.
 func (e *OpenAICompatExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
 	if req == nil {
@@ -82,6 +88,16 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
 	if req == nil {
 		return nil, fmt.Errorf("openai compat executor: request is nil")
 	}
+	if e.nativeChatProvider() {
+		if req.URL == nil {
+			return nil, statusErr{code: http.StatusBadRequest, msg: "upstream request URL is missing"}
+		}
+		path := strings.TrimSuffix(req.URL.Path, "/")
+		readOnly := req.Method == http.MethodGet && (strings.HasSuffix(path, "/models") || path == "/user/balance" || path == "/api/monitor/usage/quota/limit")
+		if !readOnly {
+			return nil, statusErr{code: http.StatusForbidden, msg: "managed native calls require client-aware Chat execution and durable quota admission"}
+		}
+	}
 	if ctx == nil {
 		ctx = req.Context()
 	}
@@ -94,6 +110,9 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
 }
 
 func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	if e.nativeChatProvider() {
+		return e.executeNativeChat(ctx, auth, req, opts)
+	}
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if endpointPath := openAICompatImageEndpointPath(opts); endpointPath != "" {
 		if e.provider == glmquota.ProviderKey {
@@ -334,6 +353,9 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
 }
 
 func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	if e.nativeChatProvider() {
+		return e.executeNativeChatStream(ctx, auth, req, opts)
+	}
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if endpointPath := openAICompatImageEndpointPath(opts); endpointPath != "" {
 		if e.provider == glmquota.ProviderKey {
@@ -737,6 +759,9 @@ func (e *OpenAICompatExecutor) executeImagesStream(ctx context.Context, auth *cl
 }
 
 func (e *OpenAICompatExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	if e.nativeChatProvider() {
+		return cliproxyexecutor.Response{}, statusErr{code: http.StatusBadRequest, msg: "managed native providers expose Chat Completions only"}
+	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
 	from := opts.SourceFormat

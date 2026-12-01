@@ -26,7 +26,7 @@ remote-management:
   disable-control-panel: false
 
   # Disable automatic periodic background updates of the management panel from GitHub (default: false).
-  # When enabled, the panel is only downloaded on first access if missing, and never auto-updated afterward.
+  # The official panel remains pinned to the bundled release compatible with this server; custom panel repositories still update.
   # disable-auto-update-panel: false
 
   # GitHub repository for the management control panel. Accepts a repository URL or releases API URL.
@@ -41,22 +41,33 @@ api-keys:
   - "your-api-key-2"
   - "your-api-key-3"
 
-# Named clients are an alternative to api-keys for per-provider quotas.
+# Named clients are required for managed GLM, Codex Plan and DeepSeek routes.
 # Configure a managed key here only; do not repeat it under api-keys or plugin settings.
 # The management page writes api-key-sha256 instead of api-key for keys it generates.
+# Tenant metadata is maintained by administrators, never supplied in model requests.
+# An omitted tenant-id uses the built-in default tenant for new requests.
+# tenants:
+#   - id: "engineering"
+#     name: "Engineering"
 # clients:
 #   - id: "user-a"
+#     display-name: "Alice"
+#     tenant-id: "engineering"
+#     note: "Development team"
 #     api-key: "client-key-a"
 #     disabled: false
 #     allowed-providers: [codex, deepseek, glm-coding-plan] # Omit for unrestricted access.
 #     quotas:
 #       codex:
-#         weekly-usd: 50.00
+#         weekly-credits: "50" # Administrator-selected local credits, not inferred from subscription price.
 #       deepseek:
-#         limit-cny: 100.00
+#         limit-cny: "100" # Lifetime allowance; never automatically resets.
 #       glm:
-#         five-hour-tokens: 20000 # null means unlimited; usage is still recorded
-#         weekly-tokens: 100000 # resets Monday at 00:00 Asia/Shanghai
+#         five-hour-points: "5000" # Share the global rolling five-hour window.
+#         weekly-points: "25000" # Share the verified package-order weekly boundary.
+# Zero or missing client allocations deny the corresponding managed service.
+# All allocations, including disabled clients, must fit within the shared GLM/Codex capacities.
+# Amounts use decimal strings with at most nine fractional digits.
 
 # Enable debug logging
 debug: false
@@ -138,8 +149,36 @@ plugins:
   configs:
     # glm-key-quota:
     #   enabled: true
-    #   storage:
-    #     path: "logs/glm-coding-plan/usage.ndjson"
+    #   five-hour-points: "28000" # Example only; enter the actual configured capacity.
+    #   weekly-points: "140000"
+    #   allowed-models: [glm-5.3, glm-5.3-flash]
+    #   account-id: "verified-upstream-account-id"
+    #   pool-id: "verified-package-pool-id"
+    #   weekly-anchor: "2026-11-16T02:15:00Z" # Example only; use the verified upstream boundary.
+    #   ledger-path: "logs/quota-v2/glm.ndjson"
+    #   reservation: "1"
+    #   account-protection: {state-ttl-seconds: 60}
+    # codex-key-quota:
+    #   enabled: true
+    #   weekly-credits: "200" # Local policy only; Pro $100 has no fixed documented weekly credit total.
+    #   account-id: "verified-plan-account-id"
+    #   pool-id: "verified-plan-pool-id"
+    #   weekly-anchor: "2026-11-16T02:15:00Z"
+    #   ledger-path: "logs/quota-v2/codex.ndjson"
+    #   reservation: "1"
+    #   account-protection: {stop-used-percent: 90, state-ttl-seconds: 60}
+    # deepseek-key-quota:
+    #   enabled: true
+    #   account-id: "verified-deepseek-account-id"
+    #   pool-id: "verified-deepseek-pool-id"
+    #   ledger-path: "logs/quota-v2/deepseek.ndjson"
+    #   reservation: "0.01"
+    #   calendar-version: "verified-cn-holidays-2026"
+    #   calendar-source: "verified-official-holiday-announcement-url"
+    #   calendar-valid-from: "2025-12-31T16:00:00Z" # Inclusive; example Beijing 2026 calendar coverage.
+    #   calendar-valid-until: "2026-12-31T16:00:00Z" # Exclusive; pause outside verified coverage.
+    #   holidays: [] # Populate verified statutory holidays before enabling billing.
+    #   account-protection: {state-ttl-seconds: 60}
     example:
       enabled: true
       priority: 1
@@ -174,7 +213,7 @@ redis-usage-queue-retention-seconds: 60
 # Per-entry proxy-url also supports "direct" or "none" to bypass both the global proxy-url and environment proxies explicitly.
 proxy-url: ""
 
-# When true, unprefixed model requests only use credentials without a prefix (except when prefix == model name).
+# Retained for compatibility. A configured prefix always publishes only prefix-model names.
 force-model-prefix: false
 
 # When true, forward filtered upstream response headers to downstream clients.

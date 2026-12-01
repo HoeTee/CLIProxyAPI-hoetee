@@ -1,0 +1,224 @@
+package management
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/providerrates"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+)
+
+var errGLMRateCatalogUnavailable = errors.New("GLM rate catalog is unavailable")
+
+func (h *Handler) SetGLMRateStore(store *glmrates.Store) {
+	h.mu.Lock()
+	h.glmRateStore = store
+	h.mu.Unlock()
+}
+
+func (h *Handler) GetGLMRates(c *gin.Context) {
+	h.mu.Lock()
+	store, cfg := h.glmRateStore, h.cfg.CloneForRuntime()
+	h.mu.Unlock()
+	if store == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "GLM rate catalog is unavailable"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, glmRateResponse(store.Snapshot(), cfg, false))
+}
+
+func (h *Handler) SyncGLMRates(c *gin.Context) {
+	h.mu.Lock()
+	cfg := h.cfg.CloneForRuntime()
+	h.mu.Unlock()
+	snapshot, errSync := h.refreshGLMRates(c.Request.Context(), cfg)
+	if errors.Is(errSync, errGLMRateCatalogUnavailable) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errSync.Error()})
+		return
+	}
+	result := glmRateResponse(snapshot, cfg, errSync == nil)
+	if errSync != nil {
+		result["error"] = "Official rate synchronization failed; previously verified rates remain active"
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, result)
+}
+
+func (h *Handler) refreshGLMRates(ctx context.Context, cfg *config.Config) (glmrates.Snapshot, error) {
+	h.mu.Lock()
+	store, client := h.glmRateStore, h.glmRateHTTPClient
+	h.mu.Unlock()
+	if store == nil {
+		return glmrates.Snapshot{}, errGLMRateCatalogUnavailable
+	}
+	if client == nil {
+		client = helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
+	}
+	return store.Sync(ctx, client)
+}
+
+func glmOfficialSnapshot(snapshot glmrates.Snapshot) providerrates.Snapshot {
+	return providerrates.Snapshot{
+		Profile: glmquota.ProviderName, Source: snapshot.Catalog.Source, Version: snapshot.Catalog.Version,
+		UpdatedAt: snapshot.Catalog.UpdatedAt, LastCheckedAt: snapshot.LastCheckedAt,
+		LastSuccessAt: snapshot.LastSuccessAt, LastError: snapshot.LastError,
+	}
+}
+
+func glmOfficialRateStatus(store *glmrates.Store, cfg *config.Config) *officialRateStatus {
+	status := &officialRateStatus{Profile: glmquota.ProviderName}
+	if store == nil {
+		return status
+	}
+	snapshot := store.Snapshot()
+	view := glmOfficialSnapshot(snapshot)
+	status.Snapshot = &view
+	status.Bootstrap = snapshot.Bootstrap
+	status.CanSync = !cfg.Home.Enabled
+	policy, errPolicy := cfg.QuotaPolicy(glmquota.ProviderName)
+	status.Models = glmModelReadiness(snapshot, cfg, policy, errPolicy == nil)
+	return status
+}
+
+func glmRateResponse(snapshot glmrates.Snapshot, cfg *config.Config, synced bool) gin.H {
+	names := make([]string, 0, len(snapshot.Catalog.Models))
+	for name := range snapshot.Catalog.Models {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	policy, errPolicy := cfg.QuotaPolicy(glmquota.ProviderName)
+	configured := errPolicy == nil
+	models := glmModelReadiness(snapshot, cfg, policy, configured)
+	return gin.H{"snapshot": snapshot, "synced": synced, "available_models": names, "models": models,
+		"policy_configured": configured, "revision": quotaConfigRevision(cfg), "enabled_models": append([]string{}, policy.AllowedModels...)}
+}
+
+type glmModelStatus struct {
+	Name              string `json:"name"`
+	Alias             string `json:"alias"`
+	Configured        bool   `json:"configured"`
+	Enabled           bool   `json:"enabled"`
+	Priced            bool   `json:"priced"`
+	Callable          bool   `json:"callable"`
+	UnavailableReason string `json:"unavailable_reason"`
+}
+
+func glmModelReadiness(snapshot glmrates.Snapshot, cfg *config.Config, policy config.ProviderQuotaPolicy, policyConfigured bool) []glmModelStatus {
+	allowed := map[string]bool{}
+	for _, name := range policy.AllowedModels {
+		allowed[name] = true
+	}
+	type configuredModel struct {
+		name, alias       string
+		providerEnabled   bool
+		credentialEnabled bool
+	}
+	configured := []configuredModel{}
+	seen := map[string]int{}
+	if cfg != nil {
+		for _, provider := range cfg.OpenAICompatibility {
+			if provider.BillingProvider() != glmquota.ProviderName ||
+				(cfg.CompatibilityPoolProjectionID != "" && provider.ProviderKey() != cfg.CompatibilityPoolProjectionID) {
+				continue
+			}
+			credentialEnabled := false
+			for _, credential := range provider.APIKeyEntries {
+				if strings.TrimSpace(credential.APIKey) != "" && (credential.Weight == nil || *credential.Weight > 0) {
+					credentialEnabled = true
+					break
+				}
+			}
+			for _, model := range provider.Models {
+				name := strings.TrimSpace(model.Name)
+				if name == "" {
+					continue
+				}
+				index, exists := seen[name]
+				if !exists {
+					index = len(configured)
+					seen[name] = index
+					configured = append(configured, configuredModel{name: name, alias: model.Alias})
+				}
+				configured[index].providerEnabled = configured[index].providerEnabled || !provider.Disabled
+				configured[index].credentialEnabled = configured[index].credentialEnabled || !provider.Disabled && credentialEnabled
+			}
+		}
+	}
+	models := make([]glmModelStatus, 0, len(configured))
+	for _, model := range configured {
+		_, priced := snapshot.Catalog.Models[model.name]
+		enabled := !policyConfigured || allowed[model.name]
+		reason := ""
+		switch {
+		case !priced:
+			reason = "rate_unverified"
+		case !policyConfigured:
+			reason = "policy_unconfigured"
+		case !policy.Enabled:
+			reason = "policy_disabled"
+		case !enabled:
+			reason = "model_disabled"
+		case !model.providerEnabled:
+			reason = "provider_disabled"
+		case !model.credentialEnabled:
+			reason = "credential_unavailable"
+		}
+		models = append(models, glmModelStatus{Name: model.name, Alias: model.alias, Configured: true,
+			Enabled: enabled, Priced: priced, Callable: reason == "", UnavailableReason: reason})
+	}
+	return models
+}
+
+// reconcileGLMModelIntent updates the existing enable intent in the same save as inventory.
+func reconcileGLMModelIntent(previous, next *config.Config) error {
+	policy, errPolicy := previous.QuotaPolicy("glm-coding-plan")
+	if errPolicy != nil {
+		return nil
+	}
+	modelSet := func(cfg *config.Config) map[string]bool {
+		out := map[string]bool{}
+		for _, provider := range cfg.OpenAICompatibility {
+			if strings.EqualFold(strings.TrimSpace(provider.Name), glmquota.ProviderName) && glmquota.IsOfficialEndpoint(provider.BaseURL) {
+				for _, model := range provider.Models {
+					if name := strings.TrimSpace(model.Name); name != "" {
+						out[name] = true
+					}
+				}
+			}
+		}
+		return out
+	}
+	before, after := modelSet(previous), modelSet(next)
+	unchanged := len(before) == len(after)
+	for name := range before {
+		unchanged = unchanged && after[name]
+	}
+	if unchanged || len(after) == 0 {
+		return nil
+	}
+	enabled := map[string]bool{}
+	for _, name := range policy.AllowedModels {
+		if after[name] {
+			enabled[name] = true
+		}
+	}
+	for name := range after {
+		if !before[name] {
+			enabled[name] = true
+		}
+	}
+	policy.AllowedModels = make([]string, 0, len(enabled))
+	for name := range enabled {
+		policy.AllowedModels = append(policy.AllowedModels, name)
+	}
+	sort.Strings(policy.AllowedModels)
+	return quotaSetupSetPolicy(next, "glm-key-quota", policy)
+}

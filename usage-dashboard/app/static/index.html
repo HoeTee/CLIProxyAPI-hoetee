@@ -1,0 +1,2176 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="only light" />
+  <meta name="supported-color-schemes" content="light" />
+  <title>用量统计（日 / 周 / 月）</title>
+  <!-- usage-dashboard-ui: v9-live-init-period-cache -->
+  <!-- 沿用已确认的原生离线样式：无 CDN。本文件自带离线快照，直接打开不是实时。实时仅同源 /api/usage?period=today|week|month。 -->
+  <style>
+    :root {
+      --bg: #f3effa;
+      --paper: #fdfbff;
+      --ink: #252039;
+      --muted: #625a77;
+      --line: #e2dbea;
+      --fill: #f0ebf8;
+      --bar: #826bb8;
+      --bar-quiet: #ddd4ea;
+      --accent: #59458e;
+      --accent-ink: #fffaff;
+      --detail: #f5f0fa;
+      --warn: #7b4460;
+      --blush: #faeaf0;
+      --violet-tint: #eee8fa;
+      --font: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo,
+        "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", ui-monospace, monospace;
+      --name-col: clamp(5.5rem, 25%, 8.5rem);
+      --value-col: clamp(5.25rem, 21%, 7.5rem);
+      --row-gap: 12px;
+      --outer: 12px;
+      --safe-t: env(safe-area-inset-top, 0px);
+      --safe-r: env(safe-area-inset-right, 0px);
+      --safe-b: env(safe-area-inset-bottom, 0px);
+      --safe-l: env(safe-area-inset-left, 0px);
+    }
+    * { box-sizing: border-box; }
+    html { color-scheme: only light; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+      scrollbar-gutter: stable; overflow-y: scroll; overflow-x: hidden; }
+    html, body {
+      margin: 0; width: 100%; max-width: 100%; overflow-x: hidden;
+      background: var(--bg); color: var(--ink);
+      font-family: var(--font);
+      font-variant-numeric: tabular-nums lining-nums;
+    }
+    body {
+      background: radial-gradient(ellipse at top right, var(--blush), transparent 36rem), var(--bg);
+      padding: max(var(--outer), var(--safe-t)) max(var(--outer), var(--safe-r))
+        max(var(--outer), var(--safe-b)) max(var(--outer), var(--safe-l));
+    }
+    .sheet {
+      width: 100%; max-width: 680px; min-width: 0; margin: 0 auto;
+      background: var(--paper); border: 1px solid var(--line); border-radius: 18px;
+      padding: clamp(14px, 4vw, 26px); box-shadow: 0 12px 40px rgb(48 27 72 / 6%);
+      overflow-x: hidden;
+    }
+    h1 { margin: 0; font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+    .sub, .hint, .total, .coverage { margin: 6px 0 0; color: var(--muted); font-size: 0.8125rem; line-height: 1.45; text-wrap: pretty; }
+    .total { margin-top: 10px; }
+    .total strong { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+    .identity {
+      display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+    }
+    .brand-logo { width: 48px; height: 48px; object-fit: contain; }
+    .language-toggle {
+      display: grid; place-items: center; align-self: start; width: 44px; height: 44px;
+      padding: 0; border: 1px solid var(--line); border-radius: 8px;
+      background: var(--fill); color: var(--accent); cursor: pointer;
+    }
+    .language-toggle:hover { background: var(--violet-tint); }
+    .language-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .language-icon {
+      position: relative; width: 28px; height: 28px;
+      font: 700 1.25rem/1 var(--font);
+    }
+    .language-icon > span { position: absolute; inset: 0; display: grid; place-items: center; }
+    .language-icon .leading-glyph {
+      clip-path: polygon(0 0, 90% 0, 0 90%);
+      padding-inline-end: 7px; padding-block-end: 7px;
+    }
+    .language-icon .trailing-glyph {
+      clip-path: polygon(100% 10%, 100% 100%, 10% 100%);
+      padding-inline-start: 7px; padding-block-start: 7px;
+    }
+    .language-icon::after {
+      content: ""; position: absolute; left: 50%; top: 50%; width: 28px; height: 1.5px;
+      background: currentColor; border-radius: 2px;
+      transform: translate(-50%, -50%) rotate(-45deg);
+    }
+    .brand {
+      margin: 0 0 6px; font-size: 12px; font-weight: 600; line-height: 1.35;
+      letter-spacing: 0.04em; color: var(--muted);
+    }
+    .build-mark {
+      display: inline-block; margin-left: 6px; padding: 0 5px;
+      border: 1px solid var(--line); border-radius: 4px;
+      font-size: 10px; font-weight: 650; letter-spacing: 0.06em;
+      color: var(--muted); vertical-align: 1px;
+    }
+    .build-mark:empty { display: none; }
+    .sect { margin: 0; padding: 0; border: 0; background: transparent; min-width: 0; }
+    .sect + .sect {
+      margin-top: 12px; padding-top: 12px;
+      border-top: 1px solid var(--line);
+    }
+    h2.sect-label {
+      margin: 0 0 8px; padding: 0 0 7px;
+      border-bottom: 1px solid var(--line);
+      font-size: 1rem; font-weight: 700; line-height: 1.35;
+      letter-spacing: 0.015em; color: var(--ink);
+    }
+    .status-grid {
+      display: grid; grid-template-columns: minmax(0, 1fr);
+      row-gap: 6px; width: 100%; min-width: 0;
+    }
+    .status-row {
+      display: grid; grid-template-columns: 4em minmax(0, 1fr);
+      column-gap: 8px; align-items: center; margin: 0; min-width: 0;
+      min-height: 30px; padding: 0 10px; border: 1px solid transparent;
+      font-size: .8125rem;
+    }
+    .status-lab {
+      margin: 0; color: var(--muted); font-size: 0.75rem; font-weight: 600;
+      letter-spacing: 0.04em; line-height: 1.3;
+    }
+    .status-slot {
+      margin: 0; font-size: 0.8125rem; font-weight: 650; line-height: 1.45;
+      font-variant-numeric: tabular-nums lining-nums;
+      min-width: 0; overflow: visible; text-overflow: clip; white-space: nowrap;
+    }
+    .status-slot.time {
+      text-align: left; font-variant-numeric: tabular-nums lining-nums;
+      letter-spacing: 0;
+    }
+    #sub .status-slot { white-space: normal; }
+    #range-dates span { display: inline-block; white-space: nowrap; }
+    .banner.fail .status-slot, .banner.unconfigured .status-slot { color: var(--warn); }
+    .help-slots {
+      display: grid; grid-template-rows: repeat(5, 1.5em);
+      margin: 0 0 8px; min-height: calc(5 * 1.5em); height: calc(5 * 1.5em);
+      overflow: hidden;
+    }
+    .help-row {
+      display: grid; grid-template-columns: 4.5em minmax(0, 1fr);
+      column-gap: 8px; align-items: center; height: 1.5em; margin: 0; min-width: 0;
+    }
+    .help-row .help-lab { color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+    .help-row .slot {
+      font-variant-numeric: tabular-nums lining-nums; white-space: nowrap;
+      overflow: visible; text-overflow: clip; font-size: 0.8125rem;
+    }
+    .help { margin: 0; }
+    .help summary {
+      list-style: none; cursor: pointer; min-height: 44px; display: flex; align-items: center;
+      font-size: 0.8125rem; font-weight: 650; color: var(--ink);
+      -webkit-tap-highlight-color: transparent;
+    }
+    .help summary::-webkit-details-marker { display: none; }
+    .help summary::before { content: "› "; color: var(--muted); }
+    .help[open] summary::before { content: "˅ "; }
+    .help-body { color: var(--muted); font-size: 0.8125rem; line-height: 1.5; }
+    .help-body p { margin: 0 0 8px; }
+    .hour.is-miss b { font-weight: 600; color: var(--warn); }
+    .toolbar {
+      position: sticky; top: var(--safe-t); z-index: 8;
+      background: var(--paper);
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    /* sticky 底边即分隔线，避免与下一节顶边叠成双线 */
+    .toolbar + .sect { border-top: 0; margin-top: 0; padding-top: 12px; }
+    .toolbar .lab { margin: 0 0 4px; color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+    .overview .total { margin-top: 0; }
+    .person:has(#detail[hidden]) { display: none; }
+    .scope-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0 0 14px; }
+    .scope-controls[hidden], .switch button[hidden] { display: none; }
+    .scope-controls label { display: grid; grid-template-rows: auto 1fr; gap: 5px; min-width: 0; color: var(--muted); font-size: .75rem; font-weight: 600; }
+    .picker-field { display: grid; position: relative; min-width: 0; }
+    .scope-controls select {
+      appearance: none; width: 100%; min-width: 0; min-height: 44px; padding: 6px 30px 6px 11px;
+      background: var(--fill); color: var(--ink); border: 1px solid var(--line); border-radius: 12px;
+      font: 600 .82rem/1.4 var(--font); cursor: pointer; text-overflow: ellipsis;
+    }
+    .scope-controls select:enabled:hover { background: var(--violet-tint); border-color: #cabbe1; }
+    .scope-controls select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .scope-controls select:disabled { opacity: .65; cursor: default; }
+    .picker-field::after {
+      content: ""; position: absolute; inset-inline-end: 14px; inset-block-start: 50%; width: 7px; height: 7px;
+      border: solid var(--accent); border-width: 0 2px 2px 0; transform: translateY(-65%) rotate(45deg); pointer-events: none;
+    }
+    @supports (appearance: base-select) {
+      .scope-controls select, .scope-controls select::picker(select) { appearance: base-select; }
+      .scope-controls select { display: flex; align-items: stretch; padding-inline-end: 28px; }
+      .scope-controls .picker-trigger {
+        display: flex; align-items: center; flex: 1; min-width: 0;
+        padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start;
+      }
+      .scope-controls selectedcontent { min-width: 0; overflow-wrap: anywhere; }
+      .scope-controls select::picker-icon { display: none; }
+      .scope-controls select::picker(select) {
+        margin-top: 5px; padding: 5px; border: 1px solid var(--line); border-radius: 13px;
+        background: var(--paper); color: var(--ink); box-shadow: 0 8px 28px rgb(48 27 72 / 14%);
+      }
+      .scope-controls option {
+        display: flex; align-items: center; min-height: 40px; padding: 8px 9px; border-radius: 8px;
+        font: 600 .82rem/1.4 var(--font); overflow-wrap: anywhere;
+      }
+      .scope-controls option:disabled { display: none; }
+      .scope-controls option:checked { background: var(--violet-tint); color: var(--accent); }
+      .scope-controls option:hover, .scope-controls option:focus-visible { background: var(--fill); }
+      .scope-controls option::checkmark { order: 1; margin-inline-start: auto; color: var(--accent); }
+    }
+    .scope-controls p { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: .8rem; }
+    .scope-controls p:empty { display: none; }
+    .notes .hint { margin-top: 0; }
+    .toolbar .lab + .switch { margin-bottom: 8px; }
+    .switch { display: flex; width: 100%; gap: 2px; padding: 2px; background: var(--fill); border-radius: 12px; }
+    .switch button {
+      appearance: none; flex: 1 1 0; min-width: 0; min-height: 44px; margin: 0; border: 0;
+      border-radius: 10px; background: transparent; color: var(--muted); font: inherit;
+      font-size: .875rem; font-weight: 600; line-height: 1.3; padding: 8px 4px; cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .switch button[aria-pressed="true"] { background: var(--accent-ink); color: var(--accent); box-shadow: 0 1px 3px rgb(48 27 72 / 13%); }
+    .switch button:active { filter: brightness(0.96); }
+    .switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (max-width: 480px) {
+      .switch button { font-size: clamp(.75rem, 3.25vw, .9375rem); white-space: nowrap; }
+      :root { --row-gap: 8px; }
+    }
+    .chart { margin-top: 8px; width: 100%; max-width: 100%; }
+    .axis, .row {
+      display: grid; grid-template-columns: var(--name-col) minmax(0, 1fr) var(--value-col);
+      column-gap: var(--row-gap); width: 100%; align-items: center; padding-inline: 8px;
+    }
+    .axis { height: 20px; margin: 0 0 2px; color: var(--muted); font-size: 10px; line-height: 1; }
+    .axis .ticks { position: relative; width: 100%; height: 20px; border-bottom: 1px solid var(--line); }
+    .axis .tick {
+      position: absolute; top: 0; white-space: nowrap;
+      transform: translateX(-50%);
+    }
+    .axis .tick[data-edge="start"] { transform: translateX(0); }
+    .axis .tick[data-edge="end"] { transform: translateX(-100%); }
+    .axis .tick::after {
+      content: ""; position: absolute; bottom: 0; width: 1px; height: 5px;
+      background: var(--line);
+    }
+    .axis .tick[data-edge="start"]::after { left: 0; }
+    .axis .tick[data-edge="mid"]::after { left: 50%; transform: translateX(-50%); }
+    .axis .tick[data-edge="end"]::after { right: 0; left: auto; }
+    .rows { display: flex; flex-direction: column; }
+    .row {
+      min-height: 46px; margin: 0; padding-block: 8px; border: 0; border-radius: 8px;
+      background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .row:active, .row.is-open { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+    .row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .name {
+      min-width: 0; font-size: clamp(.875rem, 2.4vw, .9375rem); font-weight: 600;
+      line-height: 1.35; text-align: left; white-space: normal; overflow-wrap: anywhere;
+    }
+    .name[data-short-han] { display: flex; justify-content: space-between; width: 4em; }
+    .track { display: block; width: 100%; height: 10px; border-radius: 999px; background: transparent; }
+    .bar {
+      display: block; height: 10px; width: 0; border-radius: 5px; background: var(--bar);
+    }
+    .row.is-moving { will-change: transform; }
+    .row.is-quiet .name, .row.is-quiet .value { color: var(--muted); font-weight: 500; }
+    .row.is-quiet .bar { background: var(--bar-quiet); }
+    .value {
+      min-width: 0; font-size: clamp(.8125rem, 2.4vw, .9375rem); font-weight: 600;
+      line-height: 1.35; text-align: right; white-space: normal; overflow-wrap: anywhere;
+    }
+    .detail {
+      margin-top: 8px; padding: 12px 12px 10px; border-radius: 12px; background: var(--detail);
+    }
+    .detail h2 { margin: 0 0 8px; font-size: 0.9375rem; font-weight: 650; line-height: 1.3; }
+    .detail .item {
+      display: flex; justify-content: space-between; gap: 12px; min-height: 28px;
+      align-items: baseline; color: var(--muted); font-size: 0.8125rem; line-height: 1.45;
+    }
+    .detail .item span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .detail .item.on { color: var(--ink); font-weight: 700; }
+    .detail .note { margin: 8px 0 0; color: var(--muted); font-size: 0.75rem; line-height: 1.4; text-wrap: pretty; }
+    .hours { margin-top: 10px; }
+    .hours h3 { margin: 0 0 6px; font-size: 0.8125rem; font-weight: 650; }
+    .hour {
+      display: grid; grid-template-columns: 4.6em minmax(0, 1fr) minmax(6.75em, 8.5em);
+      gap: 8px; align-items: center; min-height: 22px; margin: 3px 0;
+      font-size: 0.75rem; color: var(--muted); min-width: 0;
+    }
+    .hour > span {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .hour b {
+      min-width: 0; overflow: visible; text-overflow: clip; white-space: nowrap;
+      font-weight: 650; font-variant-numeric: tabular-nums lining-nums; text-align: right;
+    }
+    .hour.is-on { color: var(--ink); font-weight: 650; }
+    .hour.is-gap { color: var(--muted); }
+    .hour .hb { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+    .hour .hb > span { display: block; height: 100%; background: var(--bar); width: 0; }
+    .hour.is-gap .hb > span { background: transparent; }
+    @media (max-width: 359px) {
+      :root { --row-gap: 7px; }
+      body {
+        padding-left: max(8px, var(--safe-l));
+        padding-right: max(8px, var(--safe-r));
+      }
+      .sheet { padding-left: 10px; padding-right: 10px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bar, .hour .hb > span, .row { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="sheet">
+    <header class="sect identity">
+      <img class="brand-logo" src="./brand-cow.png" width="48" height="48" alt="" />
+      <div>
+        <p class="brand"><span data-en="AI Lab · API Gateway">科技创新实验室 · api 中转站</span> <span class="build-mark">V9</span></p>
+        <h1 data-en="Usage dashboard">用量统计</h1>
+      </div>
+      <button type="button" class="language-toggle" id="language-toggle" aria-label="切换到英文">
+        <span class="language-icon" aria-hidden="true"><span class="leading-glyph">文</span><span class="trailing-glyph">A</span></span>
+      </button>
+    </header>
+    <section class="sect status" aria-labelledby="status-lab">
+      <h2 class="sect-label" id="status-lab" data-en="Status">数据状态</h2>
+      <div class="status-grid" id="status-grid">
+        <div class="status-row" id="sub">
+          <span class="status-lab" data-en="Range">范围</span>
+          <span class="status-slot"><span id="range-period">今天</span> <span id="range-dates">2026年11月20日</span></span>
+        </div>
+        <div class="status-row">
+          <span class="status-lab" data-en="Cutoff">截止</span>
+          <span class="status-slot time" id="range-cut">13:21</span>
+        </div>
+        <div class="status-row banner snapshot" id="banner" data-kind="snapshot">
+          <span class="status-lab" data-en="Status">状态</span>
+          <span class="status-slot kind" id="status-kind">离线快照</span>
+        </div>
+        <div class="status-row">
+          <span class="status-lab" data-en="Updated">更新</span>
+          <span class="status-slot time" id="status-updated">13:21</span>
+        </div>
+      </div>
+    </section>
+    <section class="sect toolbar" aria-labelledby="controls-lab">
+      <h2 class="sect-label" id="controls-lab" data-en="Period &amp; Metrics">周期与指标</h2>
+      <div id="usage-scope" class="scope-controls" hidden>
+        <label><span data-en="Provider">提供商</span><span class="picker-field"><select id="usage-provider" disabled><button type="button" class="picker-trigger"><selectedcontent></selectedcontent></button></select></span></label>
+        <label><span data-en="Tenant">租户</span><span class="picker-field"><select id="usage-tenant" disabled><button type="button" class="picker-trigger"><selectedcontent></selectedcontent></button></select></span></label>
+        <p id="scope-status" role="status"></p>
+      </div>
+      <p class="lab" id="period-lab" data-en="Period">统计周期</p>
+      <div class="switch" role="tablist" aria-labelledby="period-lab">
+        <button type="button" role="tab" data-period="today" aria-pressed="true" data-en="Today">当日</button>
+        <button type="button" role="tab" data-period="week" aria-pressed="false" data-en="This week">本周</button>
+        <button type="button" role="tab" data-period="month" aria-pressed="false" data-en="This month">本月</button>
+      </div>
+      <p class="lab" id="metric-lab" data-en="Metric">指标</p>
+      <div class="switch" role="tablist" aria-labelledby="metric-lab">
+        <button type="button" role="tab" data-metric="calls" aria-pressed="true" data-en="Requests">调用次数</button>
+        <button type="button" role="tab" data-metric="points" aria-pressed="false">已扣积分</button>
+        <button type="button" role="tab" data-metric="tokens" aria-pressed="false" data-en="Tokens">总 Token</button>
+      </div>
+    </section>
+    <section class="sect overview" aria-labelledby="overview-lab">
+      <h2 class="sect-label" id="overview-lab" data-en="Overview">总览</h2>
+      <p class="total" id="total"></p>
+      <div class="chart" id="chart">
+        <div class="axis" aria-hidden="true"><div></div><div class="ticks" id="ticks"></div><div></div></div>
+        <div class="rows" id="rows"></div>
+      </div>
+    </section>
+    <section class="sect person" aria-labelledby="person-lab">
+      <h2 class="sect-label" id="person-lab" data-en="User details">个人详情</h2>
+      <div class="detail" id="detail" hidden></div>
+    </section>
+    <footer class="sect notes" aria-labelledby="notes-lab">
+      <h2 class="sect-label" id="notes-lab" data-en="Notes">说明</h2>
+      <details class="help" id="help">
+        <summary data-en="Show details">展开详细说明</summary>
+        <div class="help-body" id="help-body">
+          <p data-en="Opening this file directly shows synthetic demo data. The live dashboard refreshes every 10 seconds when served by the usage service.">这是离线快照，不是实时数据。页面展示合成示例，打开本文件后不会自动更新。每 10 秒刷新仅在本页由用量服务同源提供时有效。</p>
+          <p data-en="Total tokens are input plus output. Cached tokens are counted once. Today is grouped by hour; weeks and months are grouped by day. Select a name to view details.">总 Token = 输入 + 输出，缓存不重复计入。当日看逐小时，本周／本月按日分段。点姓名查看明细。</p>
+          <p data-en="Charges use the billing unit configured for the selected provider.">扣费按中转站为所选提供商配置的单位汇总。</p>
+          <p data-en="No requests means there were no calls in that interval.">无调用表示该时段没有请求。</p>
+          <p data-en="Time zone: Asia/Shanghai.">时区为 Asia/Shanghai。</p>
+          <div id="help-extra" class="help-slots">
+            <div class="help-row"><span class="help-lab" data-en="Start">精确起</span><span class="slot" id="help-from">2026-11-20 00:00</span></div>
+            <div class="help-row"><span class="help-lab" data-en="End">精确止</span><span class="slot" id="help-to">2026-11-20 13:21</span></div>
+            <div class="help-row"><span class="help-lab" data-en="Fetch">取数</span><span class="slot" id="help-fetch">—</span></div>
+            <div class="help-row"><span class="help-lab" data-en="Cache">缓存</span><span class="slot" id="help-cache">—</span></div>
+            <div class="help-row"><span class="help-lab" data-en="Check">校验</span><span class="slot" id="help-consist">—</span></div>
+          </div>
+        </div>
+      </details>
+    <noscript><p>这是合成的离线示例。启用 JavaScript 后可查看用量图表。</p></noscript>
+    </footer>
+  </main>
+  <script type="application/json" id="snapshot">{"today":{"ok":true,"live":false,"period":"today","bucket":"hour","timezone":"Asia/Shanghai","from":"2026-01-16T00:00:00+08:00","to":"2026-01-16T12:17:30+08:00","fetched_at":"2026-01-16T12:17:30+08:00","tenant":"union_staff","coverage_start":"2026-01-11T14:00:00+08:00","coverage_complete":true,"recorded_from":"2026-01-16T00:00:00+08:00","recorded_to":"2026-01-16T12:17:30+08:00","unknown_before_coverage":false,"unknown_usage":false,"users":[{"id":"example_1","name":"示例用户 1","calls":3,"succeeded":3,"failed":0,"canceled":0,"rejected":0,"points":"2.50","tokens":40,"tokens_partial":false,"input_tokens":34,"output_tokens":6,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":1,"in_progress":false,"status":"complete","charged_points":"2.50","total_tokens":13,"input_tokens":11,"output_tokens":2,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":1,"in_progress":false,"status":"complete","charged_points":"0","total_tokens":21,"input_tokens":17,"output_tokens":4,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":1,"in_progress":true,"status":"in_progress","charged_points":"0","total_tokens":6,"input_tokens":6,"output_tokens":0,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"hours_sum":3,"hours_match_calls":true,"hours_sum_tokens":40,"hours_match_tokens":true,"hours_sum_points":"2.50","hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_2","name":"示例用户 2","calls":2,"succeeded":2,"failed":0,"canceled":0,"rejected":0,"points":"1.75","tokens":72,"tokens_partial":false,"input_tokens":54,"output_tokens":18,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":1,"in_progress":false,"status":"complete","charged_points":"1.75","total_tokens":30,"input_tokens":23,"output_tokens":7,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":1,"in_progress":false,"status":"complete","charged_points":"0","total_tokens":42,"input_tokens":31,"output_tokens":11,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":2,"hours_match_calls":true,"hours_sum_tokens":72,"hours_match_tokens":true,"hours_sum_points":"1.75","hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_3","name":"示例用户 3","calls":2,"succeeded":2,"failed":0,"canceled":0,"rejected":0,"points":"0.75","tokens":21,"tokens_partial":false,"input_tokens":16,"output_tokens":5,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":2,"in_progress":false,"status":"complete","charged_points":"0.75","total_tokens":21,"input_tokens":16,"output_tokens":5,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":2,"hours_match_calls":true,"hours_sum_tokens":21,"hours_match_tokens":true,"hours_sum_points":"0.75","hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_4","name":"示例用户 4","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":0,"hours_match_calls":true,"hours_sum_tokens":null,"hours_match_tokens":true,"hours_sum_points":null,"hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_5","name":"示例用户 5","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":0,"hours_match_calls":true,"hours_sum_tokens":null,"hours_match_tokens":true,"hours_sum_points":null,"hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_6","name":"示例用户 6","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":0,"hours_match_calls":true,"hours_sum_tokens":null,"hours_match_tokens":true,"hours_sum_points":null,"hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_7","name":"示例用户 7","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":0,"hours_match_calls":true,"hours_sum_tokens":null,"hours_match_tokens":true,"hours_sum_points":null,"hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_8","name":"示例用户 8","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":0,"hours_match_calls":true,"hours_sum_tokens":null,"hours_match_tokens":true,"hours_sum_points":null,"hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null},{"id":"example_9","name":"示例用户 9","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[{"hour":"00:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"01:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"02:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"03:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"04:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"05:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"06:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"07:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"08:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"09:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"10:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"11:00","calls":0,"in_progress":false,"status":"complete","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"hour":"12:00","calls":0,"in_progress":true,"status":"in_progress","charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"hours_sum":0,"hours_match_calls":true,"hours_sum_tokens":null,"hours_match_tokens":true,"hours_sum_points":null,"hours_match_points":true,"days":[],"days_sum":null,"days_match_calls":null}],"totals":{"calls":7,"succeeded":7,"failed":0,"canceled":0,"rejected":0,"imported":0,"points":"5.00","tokens":133,"input_tokens":104,"output_tokens":29,"token_coverage":{"observations":7,"input_reported":7,"output_reported":7,"cached_reported":0,"requests_without_observation":0}},"hours":["00:00","01:00","02:00","03:00","04:00","05:00","06:00","07:00","08:00","09:00","10:00","11:00","12:00"],"days":[],"current_hour":"12:00","current_day":"2026-01-16","consistency":{"hours_sum_equals_calls":true,"days_sum_equals_calls":null,"hours_sum_equals_tokens":true,"hours_sum_equals_points":true,"request_rows":7,"summary_calls":7},"tenant_name":"演示租户","billing_unit":"points"},"week":{"ok":true,"live":false,"period":"week","bucket":"day","timezone":"Asia/Shanghai","from":"2026-01-12T00:00:00+08:00","to":"2026-01-16T12:17:30+08:00","fetched_at":"2026-01-16T12:17:30+08:00","tenant":"union_staff","coverage_start":"2026-01-11T14:00:00+08:00","coverage_complete":true,"recorded_from":"2026-01-12T00:00:00+08:00","recorded_to":"2026-01-16T12:17:30+08:00","unknown_before_coverage":false,"unknown_usage":false,"users":[{"id":"example_1","name":"示例用户 1","calls":4,"succeeded":4,"failed":0,"canceled":0,"rejected":0,"points":"2.95","tokens":49,"tokens_partial":false,"input_tokens":41,"output_tokens":8,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":1,"charged_points":"0.45","total_tokens":9,"input_tokens":7,"output_tokens":2,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":3,"charged_points":"2.50","total_tokens":40,"input_tokens":34,"output_tokens":6,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"days_sum":4,"days_match_calls":true,"days_sum_tokens":49,"days_match_tokens":true,"days_sum_points":"2.95","days_match_points":true},{"id":"example_2","name":"示例用户 2","calls":2,"succeeded":2,"failed":0,"canceled":0,"rejected":0,"points":"1.75","tokens":72,"tokens_partial":false,"input_tokens":54,"output_tokens":18,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":2,"charged_points":"1.75","total_tokens":72,"input_tokens":54,"output_tokens":18,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"days_sum":2,"days_match_calls":true,"days_sum_tokens":72,"days_match_tokens":true,"days_sum_points":"1.75","days_match_points":true},{"id":"example_3","name":"示例用户 3","calls":3,"succeeded":3,"failed":0,"canceled":0,"rejected":0,"points":"1.45","tokens":36,"tokens_partial":false,"input_tokens":26,"output_tokens":10,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":1,"charged_points":"0.70","total_tokens":15,"input_tokens":10,"output_tokens":5,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":2,"charged_points":"0.75","total_tokens":21,"input_tokens":16,"output_tokens":5,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"days_sum":3,"days_match_calls":true,"days_sum_tokens":36,"days_match_tokens":true,"days_sum_points":"1.45","days_match_points":true},{"id":"example_4","name":"示例用户 4","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_5","name":"示例用户 5","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_6","name":"示例用户 6","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_7","name":"示例用户 7","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_8","name":"示例用户 8","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_9","name":"示例用户 9","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true}],"totals":{"calls":9,"succeeded":9,"failed":0,"canceled":0,"rejected":0,"imported":0,"points":"6.15","tokens":157,"input_tokens":121,"output_tokens":36,"token_coverage":{"observations":9,"input_reported":9,"output_reported":9,"cached_reported":0,"requests_without_observation":0}},"hours":[],"days":[{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":2,"charged_points":"1.15","total_tokens":24},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":7,"charged_points":"5.00","total_tokens":133}],"current_hour":null,"current_day":"2026-01-16","consistency":{"hours_sum_equals_calls":null,"days_sum_equals_calls":true,"days_sum_equals_tokens":true,"days_sum_equals_points":true,"request_rows":null,"summary_calls":9},"tenant_name":"演示租户","billing_unit":"points"},"month":{"ok":true,"live":false,"period":"month","bucket":"day","timezone":"Asia/Shanghai","from":"2026-01-01T00:00:00+08:00","to":"2026-01-16T12:17:30+08:00","fetched_at":"2026-01-16T12:17:30+08:00","tenant":"union_staff","coverage_start":"2026-01-11T14:00:00+08:00","coverage_complete":false,"recorded_from":"2026-01-11T14:00:00+08:00","recorded_to":"2026-01-16T12:17:30+08:00","unknown_before_coverage":true,"unknown_usage":false,"users":[{"id":"example_1","name":"示例用户 1","calls":4,"succeeded":4,"failed":0,"canceled":0,"rejected":0,"points":"2.95","tokens":49,"tokens_partial":false,"input_tokens":41,"output_tokens":8,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":1,"charged_points":"0.45","total_tokens":9,"input_tokens":7,"output_tokens":2,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":3,"charged_points":"2.50","total_tokens":40,"input_tokens":34,"output_tokens":6,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"days_sum":4,"days_match_calls":true,"days_sum_tokens":49,"days_match_tokens":true,"days_sum_points":"2.95","days_match_points":true},{"id":"example_2","name":"示例用户 2","calls":2,"succeeded":2,"failed":0,"canceled":0,"rejected":0,"points":"1.75","tokens":72,"tokens_partial":false,"input_tokens":54,"output_tokens":18,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":2,"charged_points":"1.75","total_tokens":72,"input_tokens":54,"output_tokens":18,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"days_sum":2,"days_match_calls":true,"days_sum_tokens":72,"days_match_tokens":true,"days_sum_points":"1.75","days_match_points":true},{"id":"example_3","name":"示例用户 3","calls":3,"succeeded":3,"failed":0,"canceled":0,"rejected":0,"points":"1.45","tokens":36,"tokens_partial":false,"input_tokens":26,"output_tokens":10,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":1,"charged_points":"0.70","total_tokens":15,"input_tokens":10,"output_tokens":5,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":2,"charged_points":"0.75","total_tokens":21,"input_tokens":16,"output_tokens":5,"tokens_partial":false,"tokens_recorded":true,"points_partial":false,"points_recorded":true}],"days_sum":3,"days_match_calls":true,"days_sum_tokens":36,"days_match_tokens":true,"days_sum_points":"1.45","days_match_points":true},{"id":"example_4","name":"示例用户 4","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_5","name":"示例用户 5","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_6","name":"示例用户 6","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_7","name":"示例用户 7","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_8","name":"示例用户 8","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true},{"id":"example_9","name":"示例用户 9","calls":0,"succeeded":0,"failed":0,"canceled":0,"rejected":0,"points":null,"tokens":null,"tokens_partial":false,"input_tokens":null,"output_tokens":null,"hours":[],"hours_sum":null,"hours_match_calls":null,"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":0,"charged_points":null,"total_tokens":null,"input_tokens":null,"output_tokens":null,"tokens_partial":false,"tokens_recorded":false,"points_partial":false,"points_recorded":false}],"days_sum":0,"days_match_calls":true,"days_sum_tokens":null,"days_match_tokens":true,"days_sum_points":null,"days_match_points":true}],"totals":{"calls":9,"succeeded":9,"failed":0,"canceled":0,"rejected":0,"imported":0,"points":"6.15","tokens":157,"input_tokens":121,"output_tokens":36,"token_coverage":{"observations":9,"input_reported":9,"output_reported":9,"cached_reported":0,"requests_without_observation":0}},"hours":[],"days":[{"date":"2026-01-01","label":"01/01 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-02","label":"01/02 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-03","label":"01/03 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-04","label":"01/04 周日","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-05","label":"01/05 周一","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-06","label":"01/06 周二","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-07","label":"01/07 周三","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-08","label":"01/08 周四","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-09","label":"01/09 周五","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-10","label":"01/10 周六","status":"outside_coverage","in_progress":false,"calls":null,"charged_points":null,"total_tokens":null},{"date":"2026-01-11","label":"01/11 周日","status":"partial","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-12","label":"01/12 周一","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-13","label":"01/13 周二","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-14","label":"01/14 周三","status":"complete","in_progress":false,"calls":2,"charged_points":"1.15","total_tokens":24},{"date":"2026-01-15","label":"01/15 周四","status":"complete","in_progress":false,"calls":0,"charged_points":null,"total_tokens":null},{"date":"2026-01-16","label":"01/16 周五","status":"in_progress","in_progress":true,"calls":7,"charged_points":"5.00","total_tokens":133}],"current_hour":null,"current_day":"2026-01-16","consistency":{"hours_sum_equals_calls":null,"days_sum_equals_calls":true,"days_sum_equals_tokens":true,"days_sum_equals_points":true,"request_rows":null,"summary_calls":9},"tenant_name":"演示租户","billing_unit":"points"}}</script>
+  <script>
+/* Shared time + poll + period helpers. Copied into the HTML; tested from Node. */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.UsageLiveLogic = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  var SHANGHAI_LABEL = "Asia/Shanghai";
+  var SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
+  var PERIODS = ["today", "week", "month"];
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function hasExplicitZone(s) {
+    return /Z$/i.test(s) || /[+-]\d{2}:?\d{2}$/.test(s);
+  }
+
+  function shanghaiParts(iso) {
+    if (iso == null || iso === "") return null;
+    var s = String(iso).trim();
+    var ms, date, m;
+    if (hasExplicitZone(s)) {
+      ms = Date.parse(s);
+      if (isNaN(ms)) return null;
+      date = new Date(ms + SHANGHAI_OFFSET_MS);
+      return {
+        y: date.getUTCFullYear(),
+        mo: date.getUTCMonth() + 1,
+        d: date.getUTCDate(),
+        h: date.getUTCHours(),
+        mi: date.getUTCMinutes(),
+        s: date.getUTCSeconds()
+      };
+    }
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (m) {
+      return { y: +m[1], mo: +m[2], d: +m[3], h: +m[4], mi: +m[5], s: +(m[6] || 0) };
+    }
+    ms = Date.parse(s);
+    if (isNaN(ms)) return null;
+    date = new Date(ms + SHANGHAI_OFFSET_MS);
+    return {
+      y: date.getUTCFullYear(),
+      mo: date.getUTCMonth() + 1,
+      d: date.getUTCDate(),
+      h: date.getUTCHours(),
+      mi: date.getUTCMinutes(),
+      s: date.getUTCSeconds()
+    };
+  }
+
+  function formatShanghai(iso, withSeconds) {
+    var p = shanghaiParts(iso);
+    if (!p) return iso || "";
+    var core = p.y + "-" + pad2(p.mo) + "-" + pad2(p.d) + " " + pad2(p.h) + ":" + pad2(p.mi);
+    if (withSeconds !== false) core += ":" + pad2(p.s);
+    return core;
+  }
+
+  function formatShanghaiLabel(iso, withSeconds) {
+    var t = formatShanghai(iso, withSeconds);
+    return t ? t + "（" + SHANGHAI_LABEL + "）" : "";
+  }
+
+  function formatShanghaiRange(payload) {
+    var from = (payload && payload.from) || "";
+    var to = (payload && (payload.to || payload.fetched_at)) || "";
+    var a = shanghaiParts(from);
+    var b = shanghaiParts(to);
+    if (!a || !b) {
+      return formatShanghai(from, false) + "–" + formatShanghai(to, false) + "（" + SHANGHAI_LABEL + "）";
+    }
+    return a.y + "-" + pad2(a.mo) + "-" + pad2(a.d) + " " + pad2(a.h) + ":" + pad2(a.mi) + "–" + pad2(b.h) + ":" + pad2(b.mi) + "（" + SHANGHAI_LABEL + "）";
+  }
+
+  function nextPollDelayMs(opts) {
+    opts = opts || {};
+    var interval = opts.intervalMs == null ? 10000 : opts.intervalMs;
+    if (opts.visible === false) return null;
+    if (opts.failed) return opts.backoffMs == null ? interval : opts.backoffMs;
+    var started = opts.startedAt;
+    var ended = opts.endedAt;
+    if (started == null || ended == null) return interval;
+    return Math.max(0, interval - (ended - started));
+  }
+
+  function shouldClearOpenId(prevFrom, nextFrom) {
+    if (!prevFrom || !nextFrom) return false;
+    var a = shanghaiParts(prevFrom);
+    var b = shanghaiParts(nextFrom);
+    if (!a || !b) return String(prevFrom).slice(0, 10) !== String(nextFrom).slice(0, 10);
+    return a.y !== b.y || a.mo !== b.mo || a.d !== b.d;
+  }
+
+  function formatDurationMs(ms) {
+    if (ms == null || isNaN(ms)) return "";
+    var sec = ms / 1000;
+    if (sec < 10) return sec.toFixed(1).replace(/\.0$/, "") + " 秒";
+    return sec.toFixed(1) + " 秒";
+  }
+
+  function shanghaiMs(parts) {
+    return Date.UTC(parts.y, parts.mo - 1, parts.d, parts.h - 8, parts.mi || 0, parts.s || 0);
+  }
+
+  function periodWindow(period, nowIso) {
+    var p = shanghaiParts(nowIso);
+    if (!p) return null;
+    if (PERIODS.indexOf(period) < 0) return null;
+    var start = { y: p.y, mo: p.mo, d: p.d, h: 0, mi: 0, s: 0 };
+    if (period === "week") {
+      var dow = new Date(Date.UTC(p.y, p.mo - 1, p.d)).getUTCDay();
+      var mondayOffset = (dow + 6) % 7;
+      var mon = new Date(Date.UTC(p.y, p.mo - 1, p.d - mondayOffset));
+      start = { y: mon.getUTCFullYear(), mo: mon.getUTCMonth() + 1, d: mon.getUTCDate(), h: 0, mi: 0, s: 0 };
+    } else if (period === "month") {
+      start = { y: p.y, mo: p.mo, d: 1, h: 0, mi: 0, s: 0 };
+    }
+    return {
+      from: start.y + "-" + pad2(start.mo) + "-" + pad2(start.d) + "T00:00:00+08:00",
+      to: p.y + "-" + pad2(p.mo) + "-" + pad2(p.d) + "T" + pad2(p.h) + ":" + pad2(p.mi) + ":" + pad2(p.s) + "+08:00"
+    };
+  }
+
+  function coverageInfo(periodFrom, coverageStart) {
+    var a = shanghaiParts(periodFrom);
+    var c = coverageStart ? shanghaiParts(coverageStart) : null;
+    if (!a) return { coverageComplete: false, unknownBeforeCoverage: true };
+    if (!c) return { coverageComplete: true, unknownBeforeCoverage: false, recordedFrom: periodFrom };
+    var complete = shanghaiMs(c) <= shanghaiMs({ y: a.y, mo: a.mo, d: a.d, h: a.h, mi: a.mi, s: a.s });
+    return {
+      coverageComplete: complete,
+      unknownBeforeCoverage: !complete,
+      recordedFrom: complete ? periodFrom : coverageStart
+    };
+  }
+
+  function coverageNote(payload) {
+    // Coverage metadata stays on the payload. The UI no longer renders completeness notes.
+    return "";
+  }
+
+  function shouldApplyPayload(state, incoming, seq) {
+    if (!incoming) return false;
+    if (seq != null && state.seq != null && seq !== state.seq) return false;
+    if (incoming.period && state.period && incoming.period !== state.period) return false;
+    return true;
+  }
+
+  function parsePeriodParam(value) {
+    if (value == null) return null;
+    var t = String(value).trim().toLowerCase();
+    return PERIODS.indexOf(t) >= 0 ? t : null;
+  }
+
+  function bucketSumCalls(user, key) {
+    key = key || "hours";
+    var list = (user && user[key]) || [];
+    var sum = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].status === "outside_coverage") continue;
+      if (list[i].calls == null) continue;
+      sum += list[i].calls;
+    }
+    return sum;
+  }
+
+
+  function pad2md(n) { return pad2(n); }
+
+  function shortCutoff(iso) {
+    var p = shanghaiParts(iso);
+    if (!p) return "";
+    return pad2(p.h) + ":" + pad2(p.mi);
+  }
+
+  function shortPeriodRange(payload) {
+    if (!payload) return "";
+    var period = payload.period || "today";
+    var a = shanghaiParts(payload.from);
+    var b = shanghaiParts(payload.to || payload.fetched_at);
+    if (!a || !b) return "";
+    var cut = shortCutoff(payload.to || payload.fetched_at);
+    var start = pad2(a.mo) + "/" + pad2(a.d);
+    var end = pad2(b.mo) + "/" + pad2(b.d);
+    if (period === "today") return "今天 " + start + " · 截止 " + cut;
+    if (period === "week") return "本周 " + start + "–" + end + " · 截止 " + cut;
+    return "本月 " + start + "–" + end + " · 截止 " + cut;
+  }
+
+  function shortStatusLine(kind, fetchedAt, lastOkAt) {
+    var cut = shortCutoff(fetchedAt);
+    if (kind === "live") return "实时 · " + cut;
+    if (kind === "fail") {
+      var last = shortCutoff(lastOkAt || fetchedAt);
+      return last ? "连接失败 · 上次 " + last : "连接失败";
+    }
+    return cut ? "离线快照 · " + cut : "离线快照";
+  }
+
+  function shortCoverageLine(payload) {
+    return "";
+  }
+
+  function slotTime(iso) {
+    return shortCutoff(iso) || "--:--";
+  }
+
+  function slotDash(value) {
+    return value ? value : "—";
+  }
+
+  function statusKindLabel(kind) {
+    if (kind === "live") return "实时";
+    if (kind === "fail") return "连接失败";
+    if (kind === "loading") return "加载中";
+    if (kind === "unconfigured") return "未配置";
+    return "离线快照";
+  }
+
+  function classifyUsageHttp(status, body) {
+    var err = null;
+    if (body && typeof body === "object") err = body.error;
+    else if (typeof body === "string") {
+      try { err = JSON.parse(body).error; } catch (e) { err = null; }
+    }
+    if (status === 200) return "ok";
+    if (status === 503 && err === "server_not_configured") return "unconfigured";
+    return "fail";
+  }
+
+  function resolveStatusKind(opts) {
+    opts = opts || {};
+    if (!opts.servedHere) return "snapshot";
+    if (opts.unconfigured) return "unconfigured";
+    if (opts.loading && !opts.hasLastSuccess && !opts.requestFailed) return "loading";
+    if (opts.connected && !opts.requestFailed) return "live";
+    if (opts.requestFailed) return "fail";
+    if (opts.loading) return "loading";
+    return "snapshot";
+  }
+
+  function calendarDate(parts) {
+    return parts.y + "年" + pad2(parts.mo) + "月" + pad2(parts.d) + "日";
+  }
+
+  function statusSlots(kind, payload, lastOkAt) {
+    payload = payload || {};
+    var period = payload.period || "today";
+    var periodLabel = period === "week" ? "本周" : period === "month" ? "本月" : "今天";
+    var a = shanghaiParts(payload.from);
+    var b = shanghaiParts(payload.to || payload.fetched_at);
+    var dates = "—";
+    if (a && b) {
+      var start = calendarDate(a);
+      var end = calendarDate(b);
+      dates = period === "today" ? start : start + "–" + end;
+    }
+    var cutoffIso = payload.to || payload.fetched_at;
+    var updatedIso;
+    if (kind === "live") updatedIso = payload.fetched_at || lastOkAt || cutoffIso;
+    else if (kind === "snapshot") updatedIso = payload.fetched_at || cutoffIso;
+    else updatedIso = lastOkAt || null;
+    return {
+      period: periodLabel,
+      dates: dates,
+      cutoff: slotTime(cutoffIso),
+      kind: statusKindLabel(kind),
+      updated: updatedIso ? slotTime(updatedIso) : "—"
+    };
+  }
+
+  function helpSlots(payload, opts) {
+    opts = opts || {};
+    payload = payload || {};
+    var toIso = payload.to || payload.fetched_at;
+    var consist = "—";
+    if (payload.consistency) {
+      if (payload.consistency.days_sum_equals_calls === false || payload.consistency.hours_sum_equals_calls === false) consist = "不一致";
+      else consist = "一致";
+    }
+    return {
+      from: payload.from ? formatShanghai(payload.from, false) : "—",
+      to: toIso ? formatShanghai(toIso, false) : "—",
+      fetch: slotDash(formatDurationMs(payload.upstream_ms)),
+      cache: (payload.served_from_cache && payload.cache_age_ms != null && payload.cache_age_ms >= 1000)
+        ? slotDash(formatDurationMs(payload.cache_age_ms))
+        : "—",
+      consistency: consist
+    };
+  }
+
+  function bucketNumeric(bucket, metric) {
+    if (!bucket || bucket.status === "outside_coverage") return null;
+    if (metric === "calls") {
+      return bucket.calls == null ? null : Number(bucket.calls);
+    }
+    if (metric === "points") {
+      var p = bucket.charged_points != null ? bucket.charged_points : bucket.points;
+      if (p == null || p === "") return null;
+      var n = Number(p);
+      return isNaN(n) ? null : n;
+    }
+    if (metric === "tokens") {
+      var t = bucket.total_tokens != null ? bucket.total_tokens : bucket.tokens;
+      if (t == null || t === "") return null;
+      var tn = Number(t);
+      return isNaN(tn) ? null : tn;
+    }
+    return null;
+  }
+
+  function formatBucketNumber(metric, value) {
+    if (value == null || isNaN(value)) return "";
+    if (metric === "points") return formatPoints(value, 2);
+    if (metric === "tokens") return formatTokens(value);
+    return formatInt(value);
+  }
+
+  function metricUnit(metric) {
+    if (metric === "points") return "积分";
+    if (metric === "tokens") return "Token";
+    return "次";
+  }
+
+  function formatMetricText(metric, value) {
+    if (value == null || !isFinite(Number(value))) return "无调用";
+    if (metric === "points") return formatPoints(value, 2) + " 积分";
+    if (metric === "tokens") return formatTokens(value) + " Token";
+    return formatInt(value) + " 次";
+  }
+
+  function bucketDisplay(bucket, metric) {
+    if (!bucket) return "";
+    if (bucket.status === "outside_coverage") return "—";
+    if (metric === "calls") {
+      if (bucket.calls == null) return "—";
+      if (Number(bucket.calls) === 0) return "0 次";
+      return formatInt(bucket.calls) + " 次";
+    }
+    if ((bucket.calls || 0) === 0) return "无调用";
+    var n = bucketNumeric(bucket, metric);
+    if (n == null) return "—";
+    return formatMetricText(metric, n);
+  }
+
+  function detailTitle(period, metric) {
+    var unit = metric === "points" ? "已扣积分" : metric === "tokens" ? "总 Token" : "调用次数";
+    if (period === "today") return "当日逐小时" + unit;
+    if (period === "week") return "本周按日" + unit;
+    return "本月按日" + unit;
+  }
+
+  function detailBuckets(user, period, metric) {
+    var list = period === "today" ? ((user && user.hours) || []) : ((user && user.days) || []);
+    var max = 0;
+    for (var i = 0; i < list.length; i++) {
+      var v = bucketNumeric(list[i], metric);
+      if (v != null && v > max) max = v;
+    }
+    var scale = max || 1;
+    var rows = [];
+    for (var j = 0; j < list.length; j++) {
+      var b = list[j];
+      var num = bucketNumeric(b, metric);
+      var gap = b.status === "outside_coverage";
+      var missing = !gap && metric !== "calls" && num == null;
+      rows.push({
+        key: period === "today" ? b.hour : (b.date || b.label),
+        label: period === "today" ? b.hour : b.label,
+        display: bucketDisplay(b, metric),
+        value: num,
+        width: (gap || num == null) ? 0 : Math.round(1000 * num / scale) / 10,
+        gap: gap,
+        missing: missing,
+        inProgress: !!b.in_progress,
+        partial: b.status === "partial",
+        mark: b.in_progress ? "（进行中）" : ""
+      });
+    }
+    return { title: detailTitle(period, metric), max: max, rows: rows };
+  }
+
+
+  var MOTION_MS = 750;
+  var EASE_X1 = 0.22;
+  var EASE_Y1 = 1;
+  var EASE_X2 = 0.36;
+  var EASE_Y2 = 1;
+
+  function _bezX(t, x1, x2) {
+    return 3 * x1 * (1 - t) * (1 - t) * t + 3 * x2 * (1 - t) * t * t + t * t * t;
+  }
+  function _bezY(t, y1, y2) {
+    return 3 * y1 * (1 - t) * (1 - t) * t + 3 * y2 * (1 - t) * t * t + t * t * t;
+  }
+  function _bezXd(t, x1, x2) {
+    return 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * (1 - t) * t + 3 * (1 - x2) * t * t;
+  }
+
+  function easeApple(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    var x1 = EASE_X1, x2 = EASE_X2, y1 = EASE_Y1, y2 = EASE_Y2;
+    var u = t;
+    for (var i = 0; i < 8; i++) {
+      var d = _bezXd(u, x1, x2);
+      if (Math.abs(d) < 1e-6) break;
+      u -= (_bezX(u, x1, x2) - t) / d;
+      if (u < 0) u = 0;
+      else if (u > 1) u = 1;
+    }
+    return _bezY(u, y1, y2);
+  }
+
+  function lerp(from, to, t) {
+    return from + (to - from) * t;
+  }
+
+  function almostEqual(a, b, eps) {
+    if (a === b) return true;
+    if (a == null || b == null) return false;
+    return Math.abs(Number(a) - Number(b)) <= (eps == null ? 1e-9 : eps);
+  }
+
+  function numericEqual(a, b, metric) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    var x = Number(a), y = Number(b);
+    if (!isFinite(x) || !isFinite(y)) return false;
+    if (metric === "points") return Math.round(x * 100) === Math.round(y * 100);
+    return x === y;
+  }
+
+  function canTweenNumeric(fromVal, toVal, fromMetric, toMetric) {
+    if (fromMetric && toMetric && fromMetric !== toMetric) return false;
+    if (fromVal == null || toVal == null) return false;
+    return isFinite(Number(fromVal)) && isFinite(Number(toVal));
+  }
+
+  function formatInt(n) {
+    return Math.round(Number(n)).toLocaleString("zh-CN");
+  }
+
+  function formatPoints(n, d) {
+    var x = Number(n);
+    if (!isFinite(x)) return "—";
+    var digits = d == null ? 2 : d;
+    return x.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+
+  function formatTokens(n) {
+    if (n == null) return "无调用";
+    if (n >= 10000) return (n / 10000).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) + "万";
+    return formatInt(n);
+  }
+
+  function metricValue(user, key) {
+    if (!user) return null;
+    if (key === "calls") return user.calls || 0;
+    if (key === "points") return user.points == null ? null : Number(user.points);
+    return user.tokens == null ? null : Number(user.tokens);
+  }
+
+  function displayValue(user, key) {
+    if (!user) return "";
+    if (key === "calls") return formatInt(user.calls || 0) + " 次";
+    if (user.calls === 0) return "无调用";
+    if (key === "points") {
+      if (user.points == null) return "—";
+      return formatPoints(user.points, 2) + " 积分";
+    }
+    if (user.tokens == null) return "—";
+    return formatTokens(user.tokens) + " Token";
+  }
+
+  function formatMetricNumber(metric, value) {
+    if (value == null || !isFinite(Number(value))) return "无调用";
+    if (metric === "points") return formatPoints(value, 2);
+    if (metric === "tokens") return formatTokens(value);
+    return formatInt(value);
+  }
+
+  function canonicalDisplay(metric, rawValue, meta) {
+    if (meta && meta.missingText) return meta.missingText;
+    if (rawValue == null || (meta && meta.zeroCalls)) return "无调用";
+    if (metric === "points") return formatPoints(rawValue, 2);
+    if (metric === "tokens") return formatTokens(rawValue);
+    return formatInt(rawValue);
+  }
+
+  function sortUsers(users, key) {
+    return (users || []).slice().sort(function (a, b) {
+      var av = metricValue(a, key), bv = metricValue(b, key);
+      var am = av == null, bm = bv == null;
+      if (am !== bm) return am ? 1 : -1;
+      if (!am && !bm && av !== bv) return bv - av;
+      return 0;
+    });
+  }
+
+  function niceMax(max) {
+    if (max <= 0) return 1;
+    var pow = Math.pow(10, Math.floor(Math.log10(max)));
+    var n = max / pow;
+    var nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+    return nice * pow;
+  }
+
+  function barPct(value, top) {
+    if (value == null || top == null || top <= 0) return 0;
+    var n = Number(value);
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.max(0, Math.min(100, 100 * n / top));
+  }
+
+  function formatAxisTick(metric, n) {
+    if (n == null || !isFinite(Number(n)) || Number(n) === 0) return "0";
+    if (metric === "tokens") {
+      return (Number(n) / 10000).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) + "万";
+    }
+    if (metric === "points") return formatPoints(n, 0);
+    return formatInt(n);
+  }
+
+  function axisTicks(metric, max) {
+    if (max == null || !isFinite(Number(max)) || Number(max) <= 0) {
+      return { top: 0, ticks: [{ pos: 0, label: "0" }, { pos: 100, label: "0" }] };
+    }
+    var top = niceMax(Number(max));
+    return {
+      top: top,
+      ticks: [
+        { pos: 0, label: "0" },
+        { pos: 50, label: formatAxisTick(metric, top / 2) },
+        { pos: 100, label: formatAxisTick(metric, top) }
+      ]
+    };
+  }
+
+  function planTween(fromState, toState, flags) {
+    flags = flags || {};
+    fromState = fromState || {};
+    toState = toState || {};
+    var sameMetric = !!(fromState.metric && toState.metric && fromState.metric === toState.metric);
+    var sameValue = sameMetric && numericEqual(fromState.value, toState.value, toState.metric);
+    var samePct = almostEqual(fromState.pct || 0, toState.pct || 0, 0.05);
+    var sameText = fromState.text === toState.text;
+    if (sameMetric && sameValue && samePct && sameText) {
+      return { animate: false, reason: "unchanged", tweenValue: false, tweenPct: false, snapText: false, end: toState };
+    }
+    if (flags.reducedMotion || flags.hidden) {
+      return { animate: false, reason: flags.hidden ? "hidden" : "reduced", tweenValue: false, tweenPct: false, snapText: true, end: toState };
+    }
+    var tweenValue = sameMetric && canTweenNumeric(fromState.value, toState.value, fromState.metric, toState.metric);
+    var tweenPct = sameMetric && isFinite(Number(fromState.pct)) && isFinite(Number(toState.pct));
+    var needsPct = !samePct && tweenPct;
+    var needsVal = tweenValue && !sameValue;
+    if (!needsPct && !needsVal) {
+      return { animate: false, reason: "snap", tweenValue: false, tweenPct: false, snapText: true, end: toState };
+    }
+    return {
+      animate: true,
+      reason: "tween",
+      tweenValue: needsVal,
+      tweenPct: needsPct,
+      snapText: !needsVal,
+      from: fromState,
+      end: toState,
+      durationMs: flags.durationMs == null ? MOTION_MS : flags.durationMs
+    };
+  }
+
+  function tweenFrame(plan, t) {
+    var p = t >= 1 ? 1 : easeApple(t);
+    var end = plan.end;
+    var from = plan.from || {};
+    var value = end.value;
+    var pct = end.pct;
+    var text = end.text;
+    if (t < 1 && plan.tweenValue) value = lerp(Number(from.value), Number(end.value), p);
+    if (t < 1 && plan.tweenPct) pct = lerp(Number(from.pct) || 0, Number(end.pct) || 0, p);
+    if (t >= 1) {
+      value = end.value;
+      pct = end.pct;
+      text = end.text;
+    } else if (plan.snapText) {
+      text = end.text;
+    } else if (plan.tweenValue) {
+      text = formatMetricText(end.metric, value);
+    }
+    return { value: value, pct: pct, text: text, metric: end.metric, done: t >= 1 };
+  }
+
+  function createMotionRuntime(hooks) {
+    hooks = hooks || {};
+    var gen = 0;
+    var rafId = 0;
+    var tracks = {};
+    function now() {
+      return hooks.now ? hooks.now() : (typeof performance !== "undefined" ? performance.now() : Date.now());
+    }
+    function raf(fn) {
+      return hooks.raf ? hooks.raf(fn) : requestAnimationFrame(fn);
+    }
+    function caf(id) {
+      if (hooks.caf) hooks.caf(id);
+      else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    }
+    function flags() {
+      return {
+        reducedMotion: hooks.reducedMotion ? !!hooks.reducedMotion() : false,
+        hidden: hooks.hidden ? !!hooks.hidden() : false,
+        durationMs: hooks.durationMs == null ? MOTION_MS : hooks.durationMs
+      };
+    }
+    function stopLoop() {
+      if (rafId) {
+        caf(rafId);
+        rafId = 0;
+      }
+    }
+    function applyPresented(track, presented, done) {
+      track.presented = {
+        value: presented.value,
+        pct: presented.pct,
+        text: presented.text,
+        metric: presented.metric
+      };
+      if (!track.onFrame) return;
+      try {
+        track.onFrame(track.presented, done);
+      } catch (err) {
+        // A paint callback must not abort apply() or the motion loop.
+      }
+    }
+    function snapTrack(track) {
+      if (!track || !track.to) return;
+      applyPresented(track, {
+        value: track.to.value,
+        pct: track.to.pct,
+        text: track.to.text,
+        metric: track.to.metric
+      }, true);
+      track.plan = null;
+      track.running = false;
+    }
+    function tick() {
+      rafId = 0;
+      var my = gen;
+      var tnow = now();
+      var any = false;
+      Object.keys(tracks).forEach(function (key) {
+        if (my !== gen) return;
+        var track = tracks[key];
+        if (!track.running || !track.plan) return;
+        var dur = track.plan.durationMs || MOTION_MS;
+        var t = dur <= 0 ? 1 : (tnow - track.start) / dur;
+        try {
+          if (t >= 1) {
+            snapTrack(track);
+            return;
+          }
+          any = true;
+          applyPresented(track, tweenFrame(track.plan, t), false);
+        } catch (err) {
+          try {
+            snapTrack(track);
+          } catch (err2) {
+            track.running = false;
+            track.plan = null;
+          }
+        }
+      });
+      if (my === gen && any) rafId = raf(tick);
+    }
+    function startLoop() {
+      if (!rafId) rafId = raf(tick);
+    }
+    function retarget(key, toState, onFrame) {
+      var fl = flags();
+      var track = tracks[key];
+      if (!track) {
+        track = tracks[key] = {
+          key: key,
+          presented: { value: null, pct: 0, text: "", metric: null },
+          initialized: false,
+          running: false,
+          token: 0
+        };
+      }
+      if (onFrame) track.onFrame = onFrame;
+      if (!track.initialized) {
+        track.initialized = true;
+        track.to = toState;
+        applyPresented(track, {
+          value: toState.value,
+          pct: toState.pct,
+          text: toState.text,
+          metric: toState.metric
+        }, true);
+        track.running = false;
+        track.plan = null;
+        return { animated: false, reason: "initial" };
+      }
+      var from = {
+        value: track.presented.value,
+        pct: track.presented.pct,
+        text: track.presented.text,
+        metric: track.presented.metric
+      };
+      var plan = planTween(from, toState, fl);
+      track.to = toState;
+      if (!plan.animate) {
+        snapTrack(track);
+        return { animated: false, reason: plan.reason };
+      }
+      track.token += 1;
+      track.plan = plan;
+      track.plan.from = from;
+      track.from = from;
+      track.start = now();
+      track.running = true;
+      applyPresented(track, tweenFrame(plan, 0), false);
+      startLoop();
+      return { animated: true, reason: "tween", token: track.token };
+    }
+    function presented(key) {
+      return tracks[key] ? tracks[key].presented : null;
+    }
+    function snapAll() {
+      gen += 1;
+      stopLoop();
+      Object.keys(tracks).forEach(function (key) {
+        snapTrack(tracks[key]);
+      });
+    }
+    function cancel() {
+      gen += 1;
+      stopLoop();
+      Object.keys(tracks).forEach(function (key) {
+        tracks[key].running = false;
+        tracks[key].plan = null;
+      });
+    }
+    function hasRunning() {
+      return Object.keys(tracks).some(function (key) { return tracks[key].running; });
+    }
+    return {
+      retarget: retarget,
+      presented: presented,
+      snapAll: snapAll,
+      cancel: cancel,
+      hasRunning: hasRunning,
+      generation: function () { return gen; },
+      tracks: tracks
+    };
+  }
+
+  function reconcileIds(existingOrder, nextOrder) {
+    var prev = existingOrder || [];
+    var next = nextOrder || [];
+    var prevSet = {};
+    prev.forEach(function (id) { prevSet[id] = true; });
+    var nextSet = {};
+    next.forEach(function (id) { nextSet[id] = true; });
+    var kept = next.filter(function (id) { return prevSet[id]; });
+    var inserted = next.filter(function (id) { return !prevSet[id]; });
+    var removed = prev.filter(function (id) { return !nextSet[id]; });
+    var sameOrder = prev.length === next.length && prev.every(function (id, i) { return id === next[i]; });
+    return { kept: kept, inserted: inserted, removed: removed, sameOrder: sameOrder, next: next };
+  }
+
+
+  function setPanelHidden(el, hidden) {
+    if (!el) return;
+    if (hidden) {
+      el.hidden = true;
+      if (el.setAttribute) el.setAttribute("hidden", "");
+    } else {
+      el.hidden = false;
+      if (el.removeAttribute) el.removeAttribute("hidden");
+    }
+  }
+
+  function isPanelHidden(el) {
+    if (!el) return true;
+    if (el.hidden) return true;
+    if (el.hasAttribute && el.hasAttribute("hidden")) return true;
+    return false;
+  }
+
+  // Models the page rule `.person:has(#detail[hidden]) { display: none; }`
+  function sectionVisibleForDetail(sectionEl, detailEl) {
+    if (!sectionEl || !detailEl) return false;
+    return !isPanelHidden(detailEl);
+  }
+
+  function syncBucketRowElements(host, rows, existingMap, createEl) {
+    if (!host) throw new Error("hours host missing");
+    var existing = existingMap || {};
+    if (!existingMap) {
+      var list = host.querySelectorAll ? host.querySelectorAll(".hour") : [];
+      for (var i = 0; i < list.length; i++) {
+        existing[list[i].getAttribute("data-key")] = list[i];
+      }
+    }
+    var used = {};
+    var els = [];
+    (rows || []).forEach(function (row) {
+      used[row.key] = true;
+      var el = existing[row.key];
+      if (!el) el = createEl(row);
+      els.push(el);
+    });
+    Object.keys(existing).forEach(function (key) {
+      if (used[key]) return;
+      var stale = existing[key];
+      if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+    });
+    // The note sits beside `.hours`, not inside it. Never insertBefore(note).
+    var title = host.querySelector ? host.querySelector("h3") : null;
+    els.forEach(function (el) {
+      host.appendChild(el);
+    });
+    if (title && title.parentNode === host) {
+      host.insertBefore(title, host.firstChild);
+    }
+    return els;
+  }
+
+
+  var LIVE_CACHE_TTL_MS = 10000;
+
+  function emptyPeriodEntry() {
+    return {
+      liveData: null,
+      liveFetchedAtMs: null,
+      lastLiveOkAt: null,
+      failed: false,
+      failedKind: null,
+      backoffMs: 10000,
+      backoffUntilMs: 0,
+      inflight: null,
+      token: 0
+    };
+  }
+
+  function isLiveCacheFresh(entry, now, ttlMs) {
+    if (!entry || !entry.liveData || entry.fromSnapshot) return false;
+    if (entry.liveFetchedAtMs == null || !isFinite(Number(entry.liveFetchedAtMs))) return false;
+    var ttl = ttlMs == null ? LIVE_CACHE_TTL_MS : ttlMs;
+    return (Number(now) - Number(entry.liveFetchedAtMs)) < ttl;
+  }
+
+  function shouldFetchPeriod(entry, opts) {
+    opts = opts || {};
+    var now = opts.now;
+    var ttl = opts.ttlMs == null ? LIVE_CACHE_TTL_MS : opts.ttlMs;
+    if (opts.force) return { fetch: true, reason: "force" };
+    if (!entry || !entry.liveData) return { fetch: true, reason: "missing" };
+    if (isLiveCacheFresh(entry, now, ttl)) return { fetch: false, reason: "fresh" };
+    if (entry.failed && entry.backoffUntilMs && now < entry.backoffUntilMs) {
+      return { fetch: false, reason: "backoff" };
+    }
+    if (entry.failed) return { fetch: true, reason: "retry" };
+    return { fetch: true, reason: "expired" };
+  }
+
+  function createLiveBoard(hooks) {
+    hooks = hooks || {};
+    var ttlMs = hooks.ttlMs == null ? LIVE_CACHE_TTL_MS : hooks.ttlMs;
+    var pollIntervalMs = hooks.pollIntervalMs == null ? 10000 : hooks.pollIntervalMs;
+    var abortMs = hooks.abortMs == null ? 30000 : hooks.abortMs;
+    var snapshots = hooks.snapshots || {};
+    var scope = null;
+    var latestCutoff = 0;
+    var period = hooks.period || "today";
+    var visible = hooks.visible !== false;
+    var store = {};
+    var list = PERIODS.slice();
+    list.forEach(function (p) { store[p] = emptyPeriodEntry(); });
+    var timer = 0;
+    var listeners = [];
+    var fetchLog = [];
+    var nowFn = function () { return hooks.now ? hooks.now() : Date.now(); };
+
+    function canFetch() {
+      return hooks.canFetch ? !!hooks.canFetch(scope) : true;
+    }
+    function emit() {
+      var v = view();
+      listeners.forEach(function (fn) { fn(v); });
+    }
+    function superseded(entry) {
+      return entry.liveData && Date.parse(entry.liveData.to) < latestCutoff;
+    }
+    function view() {
+      var e = store[period] || emptyPeriodEntry();
+      var live = !!e.liveData && !superseded(e);
+      var data = live ? e.liveData : ((!scope && snapshots[period]) || { users: [], totals: {}, period: period });
+      var loading = !!e.inflight;
+      var requestFailed = !!(e.failed && !e.inflight);
+      var unconfigured = !!(e.failedKind === "unconfigured");
+      var connected = live && !requestFailed;
+      var lastLiveOkAt = e.lastLiveOkAt || null;
+      var kind = resolveStatusKind({
+        servedHere: canFetch(),
+        loading: loading,
+        hasLastSuccess: !!lastLiveOkAt,
+        connected: connected,
+        requestFailed: requestFailed,
+        unconfigured: unconfigured
+      });
+      return {
+        period: period,
+        data: data,
+        live: live,
+        fromSnapshot: !live,
+        loading: loading,
+        connected: connected,
+        requestFailed: requestFailed,
+        unconfigured: unconfigured,
+        lastLiveOkAt: lastLiveOkAt,
+        kind: kind,
+        users: data.users || [],
+        order: sortUsers(data.users, "calls"),
+        fresh: live && isLiveCacheFresh(e, nowFn(), ttlMs),
+        fetchLog: fetchLog.slice(),
+        inflightPeriods: list.filter(function (p) { return !!(store[p] && store[p].inflight); })
+      };
+    }
+    function clearTimer() {
+      if (timer && hooks.clearTimeout) hooks.clearTimeout(timer);
+      timer = 0;
+    }
+    function armPoll() {
+      clearTimer();
+      if (!visible || !canFetch() || !hooks.setTimeout) return;
+      var e = store[period];
+      var delay = pollIntervalMs;
+      if (e.failed && e.backoffUntilMs) delay = Math.max(0, e.backoffUntilMs - nowFn());
+      else if (e.liveFetchedAtMs != null) delay = Math.max(0, ttlMs - (nowFn() - e.liveFetchedAtMs));
+      timer = hooks.setTimeout(function () {
+        timer = 0;
+        requestPeriod(period, { force: false, reason: "poll" });
+      }, delay);
+    }
+    function requestPeriod(p, opts) {
+      opts = opts || {};
+      if (!canFetch()) return { started: false, reason: "offline" };
+      if (list.indexOf(p) < 0) return { started: false, reason: "invalid" };
+      var e = store[p];
+      if (e.inflight) return { started: false, reason: "inflight", merged: true };
+      var decision = shouldFetchPeriod(e, { now: nowFn(), ttlMs: ttlMs, force: !!opts.force || (!!superseded(e) && !e.failed) });
+      if (!decision.fetch) {
+        if (p === period) armPoll();
+        return { started: false, reason: decision.reason };
+      }
+      var token = ++e.token;
+      var startedAt = nowFn();
+      fetchLog.push({ period: p, reason: opts.reason || decision.reason, at: startedAt });
+      var abortCtl = null;
+      if (typeof AbortController !== "undefined") abortCtl = new AbortController();
+      else if (hooks.AbortController) abortCtl = new hooks.AbortController();
+      var abortTimer = 0;
+      if (abortCtl && hooks.setTimeout) {
+        abortTimer = hooks.setTimeout(function () {
+          try { abortCtl.abort(); } catch (err) {}
+        }, abortMs);
+      }
+      e.inflight = { token: token, startedAt: startedAt, cancel: function () {
+        if (abortTimer && hooks.clearTimeout) hooks.clearTimeout(abortTimer);
+        if (abortCtl) abortCtl.abort();
+      } };
+      if (p === period) emit();
+      var req;
+      try {
+        req = Promise.resolve(hooks.fetch(p, abortCtl ? abortCtl.signal : undefined, scope));
+      } catch (err) {
+        req = Promise.reject(err);
+      }
+      req = req.then(function (payload) {
+          if (e.token !== token) return;
+          if (!payload || !payload.users) throw new Error("bad payload");
+          if (payload.period && payload.period !== p) throw new Error("period mismatch");
+          if (scope && (payload.provider !== scope.provider || payload.tenant !== scope.tenant)) throw new Error("scope mismatch");
+          var cutoff = Date.parse(payload.to);
+          if (isFinite(cutoff) && cutoff > latestCutoff) latestCutoff = cutoff;
+          e.liveData = payload;
+          e.liveFetchedAtMs = nowFn();
+          e.lastLiveOkAt = payload.fetched_at || payload.to || e.lastLiveOkAt;
+          e.failed = false;
+          e.failedKind = null;
+          e.backoffMs = 10000;
+          e.backoffUntilMs = 0;
+          e.inflight = null;
+          if (abortTimer && hooks.clearTimeout) hooks.clearTimeout(abortTimer);
+          emit();
+          if (p === period) armPoll();
+        })
+        .catch(function (err) {
+          if (e.token !== token) return;
+          e.inflight = null;
+          if (abortTimer && hooks.clearTimeout) hooks.clearTimeout(abortTimer);
+          e.failed = true;
+          e.failedKind = (err && err.usageKind) ? err.usageKind : "fail";
+          e.backoffMs = Math.min((e.backoffMs || 10000) * 2, 60000);
+          e.backoffUntilMs = nowFn() + e.backoffMs;
+          emit();
+          if (p === period) armPoll();
+        });
+      e.inflight.promise = req;
+      return { started: true, reason: opts.reason || decision.reason, promise: req };
+    }
+
+    return {
+      start: function () {
+        emit();
+        return requestPeriod(period, { force: true, reason: "init" });
+      },
+      setPeriod: function (next) {
+        if (!next || next === period) return { changed: false };
+        period = next;
+        emit();
+        requestPeriod(period, { force: false, reason: "period-switch" });
+        return { changed: true };
+      },
+      setScope: function (next) {
+        clearTimer();
+        list.forEach(function (p) {
+          var entry = store[p];
+          entry.token++;
+          if (entry.inflight) entry.inflight.cancel();
+          store[p] = emptyPeriodEntry();
+        });
+        scope = next;
+        latestCutoff = 0;
+        emit();
+        return requestPeriod(period, { force: true, reason: "scope-switch" });
+      },
+      setVisible: function (v) {
+        visible = !!v;
+        if (!visible) {
+          clearTimer();
+          return;
+        }
+        requestPeriod(period, { force: true, reason: "visible" });
+      },
+      view: view,
+      subscribe: function (fn) {
+        listeners.push(fn);
+        return function () {
+          listeners = listeners.filter(function (x) { return x !== fn; });
+        };
+      },
+      requestPeriod: requestPeriod,
+      store: store,
+      fetchLog: fetchLog,
+      shouldFetch: function (p, force) {
+        return shouldFetchPeriod(store[p], { now: nowFn(), ttlMs: ttlMs, force: !!force });
+      }
+    };
+  }
+
+
+  return {
+    SHANGHAI_LABEL: SHANGHAI_LABEL,
+    PERIODS: PERIODS,
+    shanghaiParts: shanghaiParts,
+    formatShanghai: formatShanghai,
+    formatShanghaiLabel: formatShanghaiLabel,
+    formatShanghaiRange: formatShanghaiRange,
+    nextPollDelayMs: nextPollDelayMs,
+    shouldClearOpenId: shouldClearOpenId,
+    formatDurationMs: formatDurationMs,
+    periodWindow: periodWindow,
+    coverageInfo: coverageInfo,
+    coverageNote: coverageNote,
+    shouldApplyPayload: shouldApplyPayload,
+    parsePeriodParam: parsePeriodParam,
+    LIVE_CACHE_TTL_MS: LIVE_CACHE_TTL_MS,
+    emptyPeriodEntry: emptyPeriodEntry,
+    isLiveCacheFresh: isLiveCacheFresh,
+    shouldFetchPeriod: shouldFetchPeriod,
+    createLiveBoard: createLiveBoard,
+    bucketSumCalls: bucketSumCalls,
+    shortCutoff: shortCutoff,
+    shortPeriodRange: shortPeriodRange,
+    shortStatusLine: shortStatusLine,
+    shortCoverageLine: shortCoverageLine,
+    statusKindLabel: statusKindLabel,
+    classifyUsageHttp: classifyUsageHttp,
+    resolveStatusKind: resolveStatusKind,
+    statusSlots: statusSlots,
+    helpSlots: helpSlots,
+    bucketNumeric: bucketNumeric,
+    bucketDisplay: bucketDisplay,
+    metricUnit: metricUnit,
+    formatMetricText: formatMetricText,
+    formatAxisTick: formatAxisTick,
+    axisTicks: axisTicks,
+    detailTitle: detailTitle,
+    detailBuckets: detailBuckets,
+    MOTION_MS: MOTION_MS,
+    easeApple: easeApple,
+    lerp: lerp,
+    numericEqual: numericEqual,
+    canTweenNumeric: canTweenNumeric,
+    planTween: planTween,
+    tweenFrame: tweenFrame,
+    createMotionRuntime: createMotionRuntime,
+    reconcileIds: reconcileIds,
+    formatInt: formatInt,
+    formatPoints: formatPoints,
+    formatTokens: formatTokens,
+    metricValue: metricValue,
+    displayValue: displayValue,
+    formatMetricNumber: formatMetricNumber,
+    canonicalDisplay: canonicalDisplay,
+    sortUsers: sortUsers,
+    niceMax: niceMax,
+    barPct: barPct,
+    setPanelHidden: setPanelHidden,
+    isPanelHidden: isPanelHidden,
+    sectionVisibleForDetail: sectionVisibleForDetail,
+    syncBucketRowElements: syncBucketRowElements
+  };
+});
+</script>
+  <script>
+(function () {
+  var L = UsageLiveLogic;
+  var snapshots = JSON.parse(document.getElementById("snapshot").textContent);
+  var period = "today";
+  var data = snapshots[period];
+  var metric = "calls";
+  var openId = null;
+  var connected = false;
+  var lastOkAt = null;
+  var visible = document.visibilityState !== "hidden";
+  function isServedHere() {
+    if (location.protocol !== "http:" && location.protocol !== "https:") return false;
+    var p = location.pathname || "";
+    // Real usage server only serves this page at / or /index.html.
+    // file://, chat attachments, and static copies must stay on the embedded snapshot
+    // and must not fetch some other origin path /api/usage.
+    return p === "/" || p === "/index.html";
+  }
+  function liveUrl() {
+    return isServedHere() ? (location.origin + "/api/usage?period=" + encodeURIComponent(period)) : null;
+  }
+
+  var bannerEl = document.getElementById("banner");
+  var statusLoading = false;
+  var unconfigured = false;
+  var requestFailed = false;
+  var totalEl = document.getElementById("total");
+  var ticksEl = document.getElementById("ticks");
+  var rowsEl = document.getElementById("rows");
+  var detailEl = document.getElementById("detail");
+  var periodBtns = document.querySelectorAll("[data-period]");
+  var metricBtns = document.querySelectorAll("[data-metric]");
+  var scopeControls = document.getElementById("usage-scope");
+  var providerSelect = document.getElementById("usage-provider");
+  var tenantSelect = document.getElementById("usage-tenant");
+  var scopeStatus = document.getElementById("scope-status");
+  var selectedScope = null;
+  var optionsPending = null;
+  var scopeOptions = null;
+  var scopeNotice = "";
+  var language = "zh";
+  try { if (localStorage.getItem("usage-dashboard-language") === "en") language = "en"; } catch (_) {}
+  var languageToggle = document.getElementById("language-toggle");
+  var staticLabels = Array.from(document.querySelectorAll("[data-en]")).map(function (el) {
+    return {el: el, zh: el.textContent, en: el.dataset.en};
+  });
+  var reduceMq = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+  var rowMap = {};
+  var rowOrder = [];
+  var didLayout = false;
+  var detailUserId = null;
+  var motion = L.createMotionRuntime({
+    reducedMotion: function () { return !!(reduceMq && reduceMq.matches); },
+    hidden: function () { return document.visibilityState === "hidden"; },
+    durationMs: L.MOTION_MS
+  });
+  if (reduceMq && reduceMq.addEventListener) {
+    reduceMq.addEventListener("change", function () { if (reduceMq.matches) motion.snapAll(); });
+  }
+
+  function tr(zh, en) { return language === "en" ? en : zh; }
+  function renderLanguage() {
+    document.documentElement.lang = tr("zh-Hans", "en");
+    document.title = tr("用量统计（日 / 周 / 月）", "Usage dashboard (day / week / month)");
+    staticLabels.forEach(function (label) { label.el.textContent = tr(label.zh, label.en); });
+    languageToggle.setAttribute("aria-label", tr("切换到英文", "Switch to Chinese"));
+    languageToggle.querySelector(".leading-glyph").textContent = tr("文", "A");
+    languageToggle.querySelector(".trailing-glyph").textContent = tr("A", "文");
+  }
+  function formatInt(n) { return L.formatInt(n); }
+  function metricValue(u, key) { return L.metricValue(u, key); }
+  function chartNumber(key, value, billingPrecision = 2) {
+    return Number(value).toLocaleString("en-US", {maximumFractionDigits: key === "points" ? billingPrecision : 0});
+  }
+  function chartValue(key, value) {
+    return value == null ? "—" : chartNumber(key, value);
+  }
+  function billingUnit() {
+    if (data.billing_unit === "credits") return "Credits";
+    if (data.billing_unit === "CNY") return "CNY";
+    return tr("积分", "points");
+  }
+  function metricLabel(key) {
+    if (key === "points") {
+      if (data.billing_unit === "credits") return tr("已扣 Credits", "Billed Credits");
+      if (data.billing_unit === "CNY") return tr("已扣金额（CNY）", "Billed amount (CNY)");
+      return tr("已扣积分", "Billed points");
+    }
+    return key === "calls" ? tr("调用次数", "Requests") : tr("总 Token", "Total tokens");
+  }
+  function metricText(key, value, text) {
+    if (value == null) return text === "无调用" ? tr("无调用", "No requests") : "—";
+    if (key === "points") return chartNumber(key, value, 8) + " " + billingUnit();
+    if (language === "zh") return text;
+    if (key === "tokens") return formatInt(value) + " tokens";
+    return formatInt(value) + (Number(value) === 1 ? " request" : " requests");
+  }
+  function displayValue(u, key) { return metricText(key, metricValue(u, key), L.displayValue(u, key)); }
+  function sortUsers(key) { return L.sortUsers(data.users, key); }
+  function currentMax(key) {
+    var max = 0;
+    data.users.forEach(function (u) {
+      var v = metricValue(u, key);
+      if (v != null && v > max) max = v;
+    });
+    return max;
+  }
+  function fillSlot(id, text) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    if (el.textContent !== text) el.textContent = text;
+  }
+  function setBanner(kind, slots) {
+    if (bannerEl.getAttribute("data-kind") !== kind) {
+      bannerEl.className = "status-row banner " + kind;
+      bannerEl.setAttribute("data-kind", kind);
+    }
+    var statusLabels = {live: "Live", fail: "Disconnected", loading: "Loading", unconfigured: "Not configured", snapshot: "Offline snapshot"};
+    fillSlot("status-kind", tr(slots.kind, statusLabels[kind]));
+    fillSlot("status-updated", slots.updated);
+  }
+  function updateStatus() {
+    var kind = L.resolveStatusKind({
+      servedHere: !!liveUrl(),
+      loading: statusLoading,
+      connected: connected,
+      hasLastSuccess: !!lastOkAt,
+      unconfigured: unconfigured,
+      requestFailed: requestFailed
+    });
+    var slots = L.statusSlots(kind, data, lastOkAt);
+    var englishPeriod = {today: "Today", week: "This week", month: "This month"};
+    fillSlot("range-period", tr(slots.period, englishPeriod[period]));
+    var datesEl = document.getElementById("range-dates");
+    var dateText = tr(slots.dates, slots.dates.replace(/(\d{4})年(\d{2})月(\d{2})日/g, "$1-$2-$3"));
+    if (datesEl.textContent !== dateText) {
+      var dates = dateText.split("–");
+      datesEl.replaceChildren();
+      dates.forEach(function (date, index) {
+        var label = document.createElement("span");
+        label.textContent = date + (index < dates.length - 1 ? "–" : "");
+        datesEl.append(label);
+      });
+    }
+    fillSlot("range-cut", slots.cutoff);
+    setBanner(kind, slots);
+    var help = L.helpSlots(data, { live: !!(liveUrl() && connected) });
+    fillSlot("help-from", help.from);
+    fillSlot("help-to", help.to);
+    fillSlot("help-fetch", tr(help.fetch, help.fetch.replace("秒", "s")));
+    fillSlot("help-cache", tr(help.cache, help.cache.replace("秒", "s")));
+    fillSlot("help-consist", tr(help.consistency, {"一致": "Matched", "不一致": "Mismatch"}[help.consistency] || help.consistency));
+  }
+  function setRowName(el, name) {
+    name = String(name || "");
+    var characters = Array.from(name);
+    var shortHan = /^[\p{Script=Han}]{2,4}$/u.test(name);
+    el.toggleAttribute("data-short-han", shortHan);
+    if (!shortHan) {
+      el.textContent = name;
+      return;
+    }
+    el.replaceChildren();
+    characters.forEach(function (character) {
+      var letter = document.createElement("span");
+      letter.textContent = character;
+      el.append(letter);
+    });
+  }
+  function makeRow(u) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "row";
+    btn.setAttribute("data-id", u.id);
+    var name = document.createElement("span");
+    name.className = "name";
+    setRowName(name, u.name);
+    var track = document.createElement("span");
+    track.className = "track";
+    var bar = document.createElement("span");
+    bar.className = "bar";
+    track.appendChild(bar);
+    var val = document.createElement("span");
+    val.className = "value";
+    btn.appendChild(name);
+    btn.appendChild(track);
+    btn.appendChild(val);
+    return { el: btn, bar: bar, valueEl: val, nameEl: name };
+  }
+  function flipReorder(orderedIds) {
+    var rec = L.reconcileIds(rowOrder, orderedIds);
+    var reduced = !!(reduceMq && reduceMq.matches);
+    var first = {};
+    if (didLayout && !reduced && !rec.sameOrder) {
+      rowOrder.forEach(function (id) {
+        if (!rowMap[id]) return;
+        first[id] = rowMap[id].el.getBoundingClientRect().top;
+      });
+      rowOrder.forEach(function (id) {
+        if (!rowMap[id]) return;
+        rowMap[id].el.style.transition = "none";
+        rowMap[id].el.style.transform = "none";
+        rowMap[id].el.classList.remove("is-moving");
+      });
+    }
+    rec.removed.forEach(function (id) {
+      var node = rowMap[id];
+      if (node && node.el.parentNode) node.el.parentNode.removeChild(node.el);
+      delete rowMap[id];
+    });
+    orderedIds.forEach(function (id) {
+      rowsEl.appendChild(rowMap[id].el);
+    });
+    rowOrder = orderedIds.slice();
+    if (!didLayout) {
+      didLayout = true;
+      return;
+    }
+    if (reduced || rec.sameOrder) return;
+    orderedIds.forEach(function (id) {
+      if (first[id] == null) return;
+      var el = rowMap[id].el;
+      var dy = first[id] - el.getBoundingClientRect().top;
+      if (Math.abs(dy) < 1) return;
+      el.style.transform = "translateY(" + dy + "px)";
+    });
+    requestAnimationFrame(function () {
+      if (document.visibilityState === "hidden" || (reduceMq && reduceMq.matches)) {
+        orderedIds.forEach(function (id) {
+          if (!rowMap[id]) return;
+          rowMap[id].el.style.transition = "";
+          rowMap[id].el.style.transform = "";
+          rowMap[id].el.classList.remove("is-moving");
+        });
+        return;
+      }
+      orderedIds.forEach(function (id) {
+        var node = rowMap[id];
+        if (!node) return;
+        var el = node.el;
+        el.classList.add("is-moving");
+        el.style.transition = "transform 600ms cubic-bezier(0.22, 1, 0.36, 1)";
+        el.style.transform = "none";
+        var done = function (ev) {
+          if (ev && ev.propertyName && ev.propertyName !== "transform") return;
+          el.style.transition = "";
+          el.style.transform = "";
+          el.classList.remove("is-moving");
+          el.removeEventListener("transitionend", done);
+        };
+        el.addEventListener("transitionend", done);
+      });
+    });
+  }
+  function applyRowPresentation(id, presented, user) {
+    var node = rowMap[id];
+    if (!node) return;
+    node.bar.style.width = (presented.pct || 0) + "%";
+    node.valueEl.textContent = chartValue(metric, presented.value);
+    var quiet = user.calls === 0 || metricValue(user, metric) == null;
+    node.el.classList.toggle("is-quiet", quiet);
+    node.el.classList.toggle("is-open", user.id === openId);
+    node.el.setAttribute("aria-pressed", user.id === openId ? "true" : "false");
+  }
+  function renderAxis(metricKey, max) {
+    var scale = L.axisTicks(metricKey, max);
+    var htmlTicks = scale.ticks.map(function (t) {
+      var edge = t.pos === 0 ? "start" : (t.pos === 100 ? "end" : "mid");
+      var id = edge === "end" ? " id=\"tick-end\"" : "";
+      var value = scale.top * t.pos / 100;
+      var label = metricKey === "tokens"
+        ? value.toLocaleString("en-US", {notation: "compact", maximumFractionDigits: 1})
+        : chartNumber(metricKey, value);
+      return "<span class=\"tick\" data-edge=\"" + edge + "\" data-pos=\"" + t.pos + "\"" + id + " style=\"left:" + t.pos + "%\">" + label + "</span>";
+    }).join("");
+    if (ticksEl.getAttribute("data-axis") !== htmlTicks) {
+      ticksEl.innerHTML = htmlTicks;
+      ticksEl.setAttribute("data-axis", htmlTicks);
+    }
+    return scale.top;
+  }
+  function ensureTotalStructure() {
+    if (totalEl.getAttribute("data-ready") === "1") return;
+    totalEl.innerHTML = '<strong><span id="total-value"></span></strong><span id="total-members"></span>';
+    totalEl.setAttribute("data-ready", "1");
+  }
+  function totalState() {
+    var t = data.totals || {};
+    var raw = metric === "calls" ? t.calls || 0 : t[metric];
+    var value = raw == null ? null : Number(raw);
+    return {value: value, text: totalLabel(metric, value)};
+  }
+  function totalLabel(key, value) {
+    return tr("合计 ", "Total ") + (value == null ? "—" : metricText(key, value, L.formatMetricText(key, value)));
+  }
+  function detailNote() {
+    return period === "today"
+      ? tr("按整点分组。当前小时标为进行中，未发生的小时不显示。", "Grouped by hour. The current hour is marked in progress. Future hours are hidden.")
+      : tr("按自然日分组，当前日标为进行中。", "Grouped by calendar day. The current day is marked in progress.");
+  }
+  function bucketLabel(row) {
+    if (language === "zh") return row.label + row.mark;
+    var days = {"一": "Mon", "二": "Tue", "三": "Wed", "四": "Thu", "五": "Fri", "六": "Sat", "日": "Sun"};
+    return row.label.replace(/周([一二三四五六日])/g, function (_, day) { return days[day]; })
+      + (row.inProgress ? " (in progress)" : "");
+  }
+  function bucketText(value, fallback) {
+    return value == null && fallback === "无调用" ? tr("无调用", "No requests") : chartValue(metric, value);
+  }
+  function buildDetail(u) {
+    var items = ["calls", "points", "tokens"].filter(function (key) {
+      return key !== "points" || data.billing_unit !== null;
+    }).map(function (key) {
+      return '<div class="item" data-metric-item="' + key + '"><span>' + metricLabel(key) + '</span><span data-role="item-val"></span></div>';
+    }).join("");
+    detailEl.innerHTML = "<h2></h2>" + items + '<div class="hours"><h3></h3></div><p class="note"></p>';
+    detailUserId = u.id;
+  }
+  function patchDetail(u) {
+    var nameEl = detailEl.querySelector("h2");
+    if (nameEl && nameEl.textContent !== u.name) nameEl.textContent = u.name;
+    var summary = [
+      ["calls", displayValue(u, "calls")],
+      ["points", displayValue(u, "points")],
+      ["tokens", displayValue(u, "tokens")]
+    ];
+    summary.forEach(function (row) {
+      var el = detailEl.querySelector('[data-metric-item="' + row[0] + '"]');
+      if (!el) return;
+      el.classList.toggle("on", row[0] === metric);
+      var val = el.querySelector("[data-role=item-val]");
+      if (val && val.textContent !== row[1]) val.textContent = row[1];
+    });
+    var model = L.detailBuckets(u, period, metric);
+    var title = detailEl.querySelector(".hours h3");
+    if (title) {
+      var periodZh = period === "today" ? "当日逐小时" : period === "week" ? "本周按日" : "本月按日";
+      var periodEn = period === "today" ? "Hourly" : period === "week" ? "Daily this week" : "Daily this month";
+      title.textContent = tr(periodZh + metricLabel(metric), metricLabel(metric) + " · " + periodEn);
+    }
+    var host = detailEl.querySelector(".hours");
+    var note = detailEl.querySelector(".note");
+    var existing = {};
+    if (!host) throw new Error("detail hours host missing");
+    host.querySelectorAll(".hour").forEach(function (el) {
+      existing[el.getAttribute("data-key")] = el;
+    });
+    L.syncBucketRowElements(host, model.rows, existing, function (r) {
+      var el = document.createElement("div");
+      el.setAttribute("data-key", r.key);
+      el.innerHTML = "<span></span><div class=\"hb\"><span></span></div><b></b>";
+      return el;
+    });
+    model.rows.forEach(function (r) {
+      var el = host.querySelector('[data-key="' + r.key + '"]');
+      if (!el) return;
+      var cls = "hour" + (r.inProgress ? " is-on" : "") + (r.gap ? " is-gap" : "") + (r.missing ? " is-miss" : "");
+      if (el.className !== cls) el.className = cls;
+      var lab = el.querySelector(":scope > span") || el.querySelector("span");
+      var labelText = bucketLabel(r);
+      if (lab && lab.textContent !== labelText) lab.textContent = labelText;
+      var bar = el.querySelector(".hb > span");
+      var val = el.querySelector("b");
+      if (val) val.textContent = bucketText(r.value, r.display);
+      motion.retarget("detail:" + u.id + ":" + r.key, {
+        metric: metric,
+        value: r.value,
+        pct: r.width,
+        text: r.display
+      }, function (presented) {
+        if (bar) bar.style.width = (presented.pct || 0) + "%";
+        if (val) val.textContent = bucketText(presented.value, r.display);
+      });
+    });
+    if (note) {
+      var rangeNote = detailNote();
+      if (note.textContent !== rangeNote) note.textContent = rangeNote;
+    }
+  }
+  function renderDetail() {
+    if (!openId) {
+      L.setPanelHidden(detailEl, true);
+      return;
+    }
+    var u = data.users.filter(function (x) { return x.id === openId; })[0];
+    if (!u) {
+      openId = null;
+      L.setPanelHidden(detailEl, true);
+      return;
+    }
+    try {
+      if (detailUserId !== u.id || !detailEl.querySelector(".hours")) {
+        buildDetail(u);
+      }
+      patchDetail(u);
+    } finally {
+      L.setPanelHidden(detailEl, false);
+    }
+  }
+  function apply() {
+    if (metric === "points" && data.billing_unit === null) metric = "calls";
+    var ordered = sortUsers(metric);
+    var max = currentMax(metric);
+    var top = renderAxis(metric, max);
+    ordered.forEach(function (u) {
+      if (!rowMap[u.id]) {
+        rowMap[u.id] = makeRow(u);
+        rowsEl.appendChild(rowMap[u.id].el);
+      } else if (rowMap[u.id].nameEl.textContent !== u.name) {
+        setRowName(rowMap[u.id].nameEl, u.name);
+      }
+    });
+    flipReorder(ordered.map(function (u) { return u.id; }));
+    ensureTotalStructure();
+    var memberCount = data.users.length;
+    fillSlot("total-members", " · " + memberCount + tr(" 人", memberCount === 1 ? " user" : " users"));
+    var tot = totalState();
+    var totalNode = document.getElementById("total-value");
+    if (totalNode) totalNode.textContent = tot.text;
+    ordered.forEach(function (u) {
+      var v = metricValue(u, metric);
+      var quiet = u.calls === 0 || v == null;
+      var pct = L.barPct(quiet ? null : v, top);
+      var text = chartValue(metric, v);
+      var node = rowMap[u.id];
+      if (node && node.valueEl) node.valueEl.textContent = text;
+      motion.retarget("row:" + u.id, {
+        metric: metric,
+        value: v,
+        pct: pct,
+        text: text
+      }, function (presented) {
+        applyRowPresentation(u.id, presented, u);
+      });
+    });
+    motion.retarget("total", { metric: metric, value: tot.value, pct: 0, text: tot.text }, function (presented, done) {
+      var el = document.getElementById("total-value");
+      if (!el) return;
+      el.textContent = done ? tot.text : totalLabel(presented.metric || metric, presented.value);
+    });
+    periodBtns.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-period") === period ? "true" : "false"); });
+    metricBtns.forEach(function (b) {
+      var kind = b.getAttribute("data-metric");
+      if (kind === "points") {
+        b.hidden = data.billing_unit === null;
+        b.textContent = metricLabel("points");
+      }
+      b.setAttribute("aria-pressed", kind === metric ? "true" : "false");
+    });
+    updateStatus();
+    renderDetail();
+  }
+  function fetchPeriodPayload(periodName, signal, scope) {
+    var params = new URLSearchParams({ period: periodName, provider: scope.provider, tenant: scope.tenant });
+    var url = location.origin + "/api/usage?" + params.toString();
+    return fetch(url, { signal: signal, cache: "no-store" }).then(function (res) {
+      if (res.ok) return res.json().then(function (payload) {
+        if (payload.billing_unit !== "points") {
+          function adapt(item) {
+            if (!item || typeof item !== "object") return;
+            Object.values(item).forEach(adapt);
+            if (Object.hasOwn(item, "points")) item.points = item.billed_amount;
+            if (Object.hasOwn(item, "charged_points")) item.charged_points = item.billed_amount;
+          }
+          adapt(payload);
+        }
+        return payload;
+      });
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (scope === selectedScope && (
+          (res.status === 400 && body.error === "invalid_provider") ||
+          (res.status === 403 && body.error === "tenant_not_allowed")
+        )) {
+          scopeOptions = null;
+          renderScopeOptions();
+          selectScope();
+          refreshOptions();
+        }
+        var err = new Error("http " + res.status);
+        err.usageKind = L.classifyUsageHttp(res.status, body);
+        throw err;
+      });
+    });
+  }
+  var board = L.createLiveBoard({
+    snapshots: snapshots,
+    period: "today",
+    ttlMs: L.LIVE_CACHE_TTL_MS,
+    pollIntervalMs: 10000,
+    abortMs: 30000,
+    now: function () { return Date.now(); },
+    setTimeout: function (fn, ms) { return setTimeout(fn, ms); },
+    clearTimeout: function (id) { clearTimeout(id); },
+    canFetch: function (scope) { return !!scope && isServedHere(); },
+    fetch: fetchPeriodPayload
+  });
+  function syncFromBoard(v) {
+    v = v || board.view();
+    if (data && v.data && L.shouldClearOpenId(data.from, v.data.from)) openId = null;
+    period = v.period;
+    data = v.data;
+    connected = v.connected;
+    requestFailed = v.requestFailed;
+    unconfigured = v.unconfigured;
+    statusLoading = v.loading;
+    lastOkAt = v.lastLiveOkAt;
+    apply();
+  }
+  board.subscribe(syncFromBoard);
+  function selectScope() {
+    var provider = scopeOptions && scopeOptions.providers.find(function (item) { return item.id === providerSelect.value; });
+    var next = provider && scopeOptions.defaults.provider === provider.id && tenantSelect.value
+      ? {provider: provider.id, tenant: tenantSelect.value, unit: provider.unit} : null;
+    if (!next && !selectedScope) return;
+    if (next && selectedScope && next.provider === selectedScope.provider && next.tenant === selectedScope.tenant && next.unit === selectedScope.unit) return;
+    selectedScope = next;
+    openId = null;
+    detailUserId = null;
+    metric = "calls";
+    motion.snapAll();
+    board.setScope(next);
+  }
+  function fillScopeSelect(select, entries, defaultID, placeholder) {
+    var signature = JSON.stringify([language, entries]);
+    if (select.dataset.options === signature) return;
+    select.dataset.options = signature;
+    var previous = select.value;
+    var blank = new Option(placeholder, "");
+    blank.disabled = true;
+    Array.from(select.options).forEach(function (option) { option.remove(); });
+    select.add(blank);
+    entries.forEach(function (item) {
+      var suffix = item.status === "disabled" ? tr("（已停用）", " (disabled)")
+        : item.status === "configured" ? tr("（已配置）", " (configured)") : "";
+      select.add(new Option(item.name + suffix, item.id));
+    });
+    var ids = entries.map(function (item) { return item.id; });
+    select.value = ids.includes(previous) ? previous : (ids.includes(defaultID) ? defaultID : "");
+    select.disabled = !entries.length;
+  }
+  function renderScopeOptions(preferredTenant) {
+    var options = scopeOptions || {providers: [], tenants: [], defaults: {}};
+    fillScopeSelect(providerSelect, options.providers, options.defaults.provider, tr("选择提供商", "Choose a provider"));
+    var tenants = providerSelect.value === options.defaults.provider ? options.tenants : [];
+    var tenant = tenants.some(function (item) { return item.id === preferredTenant; }) ? preferredTenant : options.defaults.tenant;
+    fillScopeSelect(tenantSelect, tenants, tenant, tr("选择租户", "Choose a tenant"));
+    var notices = {
+      loading: tr("正在读取监测范围…", "Loading providers and tenants…"),
+      providers: tr("暂无允许监控的提供商。", "No providers enabled for monitoring."),
+      tenants: tr("此供应商在看板的统计范围内暂无租户用量。", "No tenant usage for this provider in the dashboard periods."),
+      error: tr("暂时无法读取提供商和租户，将自动重试。", "Could not load providers and tenants. Retrying automatically.")
+    };
+    scopeStatus.textContent = notices[scopeNotice] || "";
+  }
+  function refreshOptions(providerChanged) {
+    if (!visible || (optionsPending && !providerChanged)) return;
+    if (optionsPending) optionsPending.abort();
+    var request = new AbortController();
+    optionsPending = request;
+    var provider = providerSelect.value;
+    var preferredTenant = tenantSelect.value;
+    if (providerChanged || !selectedScope) {
+      scopeNotice = "loading";
+      renderScopeOptions();
+      selectScope();
+    }
+    var query = new URLSearchParams({provider: provider});
+    fetch(location.origin + "/api/options?" + query, {cache: "no-store", signal: request.signal}).then(function (res) {
+      if (!res.ok) throw new Error("options request failed");
+      return res.json();
+    }).then(function (options) {
+      if (optionsPending !== request) return;
+      scopeOptions = options;
+      scopeNotice = !options.providers.length ? "providers" : !options.tenants.length ? "tenants" : "";
+      renderScopeOptions(preferredTenant);
+      selectScope();
+    }).catch(function () {
+      if (optionsPending !== request) return;
+      scopeNotice = "error";
+      renderScopeOptions();
+    }).finally(function () { if (optionsPending === request) optionsPending = null; });
+  }
+  providerSelect.addEventListener("change", function () { refreshOptions(true); });
+  tenantSelect.addEventListener("change", selectScope);
+  languageToggle.addEventListener("click", function () {
+    motion.snapAll();
+    language = tr("en", "zh");
+    try { localStorage.setItem("usage-dashboard-language", language); } catch (_) {}
+    renderLanguage();
+    renderScopeOptions();
+    detailUserId = null;
+    apply();
+  });
+  function setPeriod(next) {
+    if (next === period) return;
+    openId = null;
+    board.setPeriod(next);
+  }
+
+  periodBtns.forEach(function (b) {
+    b.addEventListener("click", function () { setPeriod(b.getAttribute("data-period")); });
+  });
+  metricBtns.forEach(function (b) {
+    b.addEventListener("click", function () { metric = b.getAttribute("data-metric"); apply(); });
+  });
+  rowsEl.addEventListener("click", function (e) {
+    var btn = e.target.closest(".row");
+    if (!btn) return;
+    var id = btn.getAttribute("data-id");
+    openId = openId === id ? null : id;
+    Object.keys(rowMap).forEach(function (rid) {
+      var open = rid === openId;
+      rowMap[rid].el.classList.toggle("is-open", open);
+      rowMap[rid].el.setAttribute("aria-pressed", open ? "true" : "false");
+    });
+    renderDetail();
+  });
+  document.addEventListener("visibilitychange", function () {
+    visible = document.visibilityState !== "hidden";
+    board.setVisible(visible);
+    if (!visible) motion.snapAll();
+    else if (isServedHere()) refreshOptions();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && openId) { openId = null; apply(); }
+  });
+  renderLanguage();
+  if (isServedHere()) {
+    scopeControls.hidden = false;
+    board.start();
+    refreshOptions();
+    setInterval(refreshOptions, 30000);
+  } else syncFromBoard(board.view());
+})();
+  </script>
+</body>
+</html>

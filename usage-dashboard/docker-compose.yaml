@@ -1,0 +1,24 @@
+# 默认只把端口发布到主机 127.0.0.1，不对公网开放。
+# 管理密钥仅在运行时注入，不会写入镜像层。
+services:
+  usage-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: "${USAGE_DASHBOARD_IMAGE:-usage-dashboard:local}"
+    ports:
+      - "127.0.0.1:18765:8080"
+    environment:
+      USAGE_BIND_HOST: "0.0.0.0"
+      USAGE_PORT: "8080"
+      USAGE_UPSTREAM: "${USAGE_UPSTREAM:-https://tsen.ai-union.club}"
+      USAGE_TENANTS: "${USAGE_TENANTS:-}"
+      USAGE_DASHBOARD_IMAGE: "${USAGE_DASHBOARD_IMAGE:-usage-dashboard:local}"
+      USAGE_DASHBOARD_VERSION: "${USAGE_DASHBOARD_VERSION:-}"
+      CLIPROXY_MANAGEMENT_KEY: "${CLIPROXY_MANAGEMENT_KEY:-}"
+    # Compose 会读取同目录 .env 做变量替换；密钥不会进入镜像或构建上下文。
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true

@@ -1,0 +1,44 @@
+[
+  {
+    "at": "2026-01-16T01:19:00+08:00",
+    "client_id": "example_1",
+    "input_tokens": 11,
+    "output_tokens": 2
+  },
+  {
+    "at": "2026-01-16T03:05:00+08:00",
+    "client_id": "example_1",
+    "input_tokens": 17,
+    "output_tokens": 4
+  },
+  {
+    "at": "2026-01-16T12:01:00+08:00",
+    "client_id": "example_1",
+    "input_tokens": 6,
+    "output_tokens": 0
+  },
+  {
+    "at": "2026-01-16T03:21:00+08:00",
+    "client_id": "example_2",
+    "input_tokens": 23,
+    "output_tokens": 7
+  },
+  {
+    "at": "2026-01-16T09:04:00+08:00",
+    "client_id": "example_2",
+    "input_tokens": 31,
+    "output_tokens": 11
+  },
+  {
+    "at": "2026-01-16T11:09:00+08:00",
+    "client_id": "example_3",
+    "input_tokens": 13,
+    "output_tokens": 5
+  },
+  {
+    "at": "2026-01-16T11:16:00+08:00",
+    "client_id": "example_3",
+    "input_tokens": null,
+    "output_tokens": null
+  }
+]

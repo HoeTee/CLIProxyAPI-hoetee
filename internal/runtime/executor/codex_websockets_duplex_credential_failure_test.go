@@ -78,7 +78,7 @@ func TestCodexDuplexLaterCredentialFailure(t *testing.T) {
 					cfg := &config.Config{}
 					cfg.Codex.ResponseSteering = true
 					cfg.CodexResponseSteering = true
-					executor := NewCodexWebsocketsExecutor(cfg)
+					executor := newLegacyCodexWebsocketProtocolFixture(cfg)
 					executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 					manager := auth.NewManager(nil, &auth.FillFirstSelector{}, nil)
 					manager.SetConfig(cfg)
@@ -95,7 +95,7 @@ func TestCodexDuplexLaterCredentialFailure(t *testing.T) {
 						}
 					}
 					req := core.Request{Model: model, Payload: []byte(`{"model":"later-credential-model","input":[]}`)}
-					opts := core.Options{SourceFormat: translator.FromString("codex"), Metadata: map[string]any{core.ExecutionSessionMetadataKey: t.Name()}}
+					opts := core.Options{SourceFormat: translator.FromString("codex"), Metadata: map[string]any{"client_id": "legacy-protocol-fixture", core.ExecutionSessionMetadataKey: t.Name()}}
 					before := time.Now()
 					result, err := manager.ExecuteStream(ctx, []string{"codex"}, req, opts)
 					if err != nil {

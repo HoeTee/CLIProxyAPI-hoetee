@@ -14,10 +14,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginstore"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/providerrates"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -39,10 +42,21 @@ const attemptMaxIdleTime = 2 * time.Hour
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
 	cfg                     *config.Config
+	persistedConfig         *config.Config
 	runtimeClients          []config.ClientConfig
+	runtimeConfig           *config.Config
+	quotaPolicyState        func(context.Context, string, *config.Config) (QuotaRuntimeState, error)
+	glmRateStore            *glmrates.Store
+	glmRateHTTPClient       glmrates.HTTPDoer
+	officialRateStore       *providerrates.Store
+	planService             *codex.PlanService
+	planServiceDir          string
+	planConnectionHook      func(context.Context, *codex.PlanService, string) error
+	codexCatalogRefreshHook func(context.Context, string) error
 	configFilePath          string
 	mu                      sync.Mutex
 	clientChangeMu          sync.Mutex
+	clientRemovalHistory    clientRemovalHistory
 	authStatusMu            sync.Mutex
 	reloadMu                sync.Mutex
 	reloadGeneration        uint64
@@ -87,6 +101,8 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	}
 	if cfg != nil {
 		h.runtimeClients = cfg.Clients
+		h.runtimeConfig = cfg.CloneForRuntime()
+		h.persistedConfig = cfg.CloneForRuntime()
 	}
 	h.startAttemptCleanup()
 	return h
@@ -135,8 +151,11 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 	h.mu.Lock()
 	h.cfg = cfg
 	h.runtimeClients = nil
+	h.runtimeConfig = nil
 	if cfg != nil {
 		h.runtimeClients = cfg.Clients
+		h.runtimeConfig = cfg.CloneForRuntime()
+		h.persistedConfig = cfg.CloneForRuntime()
 	}
 	h.mu.Unlock()
 }
@@ -182,6 +201,7 @@ func (h *Handler) reloadSnapshotConfigLocked() configReloadSnapshot {
 		return configReloadSnapshot{}
 	}
 	h.reloadGeneration++
+	h.persistedConfig = h.cfg.CloneForRuntime()
 	return configReloadSnapshot{
 		cfg:        h.cfg.CloneForRuntime(),
 		generation: h.reloadGeneration,
@@ -190,11 +210,33 @@ func (h *Handler) reloadSnapshotConfigLocked() configReloadSnapshot {
 
 // saveConfigAndSnapshotLocked saves h.cfg and returns a full runtime config snapshot.
 // Callers must hold h.mu.
-func (h *Handler) saveConfigAndSnapshotLocked(c *gin.Context) (configReloadSnapshot, bool) {
+func (h *Handler) saveConfigAndSnapshotLocked(c *gin.Context) (snapshot configReloadSnapshot, saved bool) {
+	defer func() {
+		if !saved && h.cfg != nil && h.persistedConfig != nil {
+			*h.cfg = *h.persistedConfig.CloneForRuntime()
+		}
+	}()
+	if h.cfg == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		return configReloadSnapshot{}, false
+	}
+	if errNames := h.validateProviderNamespaces(h.cfg, nil); errNames != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": errNames.Error()})
+		return configReloadSnapshot{}, false
+	}
+	if errValidate := h.cfg.ValidateClients(); errValidate != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
+		return configReloadSnapshot{}, false
+	}
+	if errTransition := config.ValidateQuotaPolicyTransition(h.runtimeConfig, h.cfg); errTransition != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": errTransition.Error()})
+		return configReloadSnapshot{}, false
+	}
 	if errSave := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); errSave != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", errSave)})
 		return configReloadSnapshot{}, false
 	}
+	h.persistedConfig = h.cfg.CloneForRuntime()
 	return h.reloadSnapshotConfigLocked(), true
 }
 
@@ -421,12 +463,13 @@ func (h *Handler) persist(c *gin.Context) bool {
 // persistLocked saves the current in-memory config to disk.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
-	// Preserve comments when writing
-	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
+	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
+	if !saved {
+		if h.cfg != nil && h.persistedConfig != nil {
+			*h.cfg = *h.persistedConfig.CloneForRuntime()
+		}
 		return false
 	}
-	snapshot := h.reloadSnapshotConfigLocked()
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	var reqCtx context.Context
 	if c != nil && c.Request != nil {

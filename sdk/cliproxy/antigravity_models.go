@@ -477,7 +477,7 @@ func resolveAntigravityUpstreamModelID(modelID string, prefix string, aliasMap m
 	modelID = strings.ToLower(strings.TrimSpace(modelID))
 	prefix = strings.ToLower(strings.Trim(strings.TrimSpace(prefix), "/"))
 	unprefixed := modelID
-	if prefix != "" && strings.HasPrefix(modelID, prefix+"/") {
+	if prefix != "" && strings.HasPrefix(modelID, prefix+"-") {
 		unprefixed = modelID[len(prefix)+1:]
 	}
 	if len(aliasMap) > 0 {

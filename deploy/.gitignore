@@ -1,0 +1,11 @@
+/config.yaml
+/.env
+/auths/
+/logs/
+/plugins/
+/data/
+/image.tar
+/SHA256SUMS
+/migration-manifest.json
+/config.legacy.yaml
+/legacy-plugins/

@@ -1,0 +1,196 @@
+package helps
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tidwall/gjson"
+)
+
+func TestPlanChatAdaptationPreservesToolHistory(t *testing.T) {
+	raw := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"system","content":"Follow these instructions"},{"role":"user","content":"Check weather"},{"role":"assistant","content":null,"tool_calls":[{"id":"call1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"北京\"}"}}]},{"role":"tool","tool_call_id":"call1","content":"sunny"}],"tools":[{"type":"function","function":{"name":"weather","description":"weather lookup","parameters":{"type":"object"},"strict":true}}],"parallel_tool_calls":false,"reasoning_effort":"high","stream":false}`)
+	out, err := PreparePlanRequest(raw, "gpt-6.1-sol", "openai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"model": "gpt-6.1-sol", "instructions": "Follow these instructions", "input.1.type": "function_call", "input.1.call_id": "call1", "input.1.name": "weather", "input.2.type": "function_call_output", "input.2.output": "sunny", "tools.0.type": "function", "tools.0.name": "weather", "reasoning.effort": "high"} {
+		if got := gjson.GetBytes(out, key).String(); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if gjson.GetBytes(out, "store").Bool() || !gjson.GetBytes(out, "stream").Bool() || gjson.GetBytes(out, "parallel_tool_calls").Bool() {
+		t.Fatal("store, stream or explicit parallel setting changed")
+	}
+}
+
+func TestPlanResponsesPreviewRequirements(t *testing.T) {
+	for _, raw := range []string{`{"model":"m","input":[],"stream":false,"store":false}`, `{"model":"m","input":[],"stream":true,"store":true}`, `{"model":"m","input":"text","stream":true,"store":false}`, `{"model":"m","input":[{"role":"system","content":"x"}],"stream":true,"store":false}`, `{"model":"m","input":[],"stream":true,"store":false,"tools":[{"type":"tool_search"}]}`} {
+		if _, err := PreparePlanRequest([]byte(raw), "m", "openai-response"); err == nil {
+			t.Fatalf("unsupported request accepted: %s", raw)
+		}
+	}
+	if _, err := PreparePlanRequest([]byte(`{"model":"m","input":[],"stream":true,"store":false}`), "m", "openai-response"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlanDropsUnknownTopLevelFields(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		raw    string
+		drop   []string
+	}{
+		{
+			source: "openai",
+			raw:    `{"model":"public-sol","messages":[{"role":"user","content":"Hello"}],"max_tokens":64,"temperature":1,"top_p":1,"max_completion_tokens":32,"metadata":{},"unknown_vendor_field":{"value":true}}`,
+			drop:   []string{"temperature", "top_p", "max_completion_tokens", "metadata", "unknown_vendor_field"},
+		},
+		{
+			source: "openai-response",
+			raw:    `{"model":"public-sol","input":[{"role":"user","content":"Hello"}],"stream":true,"store":false,"max_output_tokens":32,"previous_response_id":"old","unknown_vendor_field":{"value":true}}`,
+			drop:   []string{"previous_response_id", "unknown_vendor_field"},
+		},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			out, err := PreparePlanRequest([]byte(tc.raw), "gpt-6.2-sol", tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range tc.drop {
+				if gjson.GetBytes(out, field).Exists() {
+					t.Errorf("forwarded unrecognized field %q: %s", field, out)
+				}
+			}
+			if gjson.GetBytes(out, "model").String() != "gpt-6.2-sol" ||
+				gjson.GetBytes(out, "input.0.content").String() != "Hello" ||
+				gjson.GetBytes(out, "max_output_tokens").Int() != 32 {
+				t.Fatalf("known fields changed: %s", out)
+			}
+		})
+	}
+}
+
+func TestPlanChatFunctionToolsUseResponsesFunctionChoiceContract(t *testing.T) {
+	out, err := PreparePlanRequest([]byte(`{"model":"personal-gpt-6.1-sol","messages":[{"role":"user","content":"Use the lookup tool"}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up one fact","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}},"reasoning_effort":"low"}`), "gpt-6.1-sol", "openai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gjson.GetBytes(out, "tools.0.description").String() == "" {
+		t.Fatal("upstream function declaration lost its description")
+	}
+	if gjson.GetBytes(out, "tools.0.description").String() != "Look up one fact" || gjson.GetBytes(out, "tool_choice.namespace").Exists() || gjson.GetBytes(out, "tool_choice.name").String() != "lookup" || gjson.GetBytes(out, "reasoning.effort").String() != "low" {
+		t.Fatal("tool schema, selection or canonical reasoning was lost")
+	}
+}
+func TestPlanChatMapsMaxTokens(t *testing.T) {
+	out, err := PreparePlanRequest([]byte(`{"messages":[],"max_tokens":32}`), "gpt-6.2-sol", "openai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gjson.GetBytes(out, "max_output_tokens").Int() != 32 || gjson.GetBytes(out, "max_tokens").Exists() {
+		t.Fatalf("unexpected token limit mapping: %s", out)
+	}
+	for _, limit := range []string{`0`, `-1`, `1.5`, `"32"`} {
+		if _, err := PreparePlanRequest([]byte(`{"messages":[],"max_tokens":`+limit+`}`), "gpt-6.2-sol", "openai"); err == nil {
+			t.Errorf("accepted invalid max_tokens %s", limit)
+		}
+	}
+}
+
+func TestPlanChatOfficialRequestFields(t *testing.T) {
+	raw := []byte(`{
+	  "messages":[
+	    {"role":"system","content":[{"type":"text","text":"leading "},{"type":"text","text":"instruction"}]},
+	    {"role":"developer","content":"developer rule"},
+	    {"role":"user","content":"question"},
+	    {"role":"system","content":"later rule"},
+	    {"role":"assistant","content":null,"refusal":"declined","tool_calls":null}
+	  ],
+	  "max_tokens":120,"max_completion_tokens":32,"verbosity":"low",
+	  "response_format":{"type":"json_schema","json_schema":{"name":"example","description":"shape","schema":{"type":"object"},"strict":true}},
+	  "logprobs":true,"top_logprobs":3,"stream":true,"stream_options":{"include_usage":true,"include_obfuscation":false},
+	  "temperature":1,"top_p":1,"n":1,"modalities":["text"],"service_tier":"auto","store":false
+	}`)
+	out, err := PreparePlanRequest(raw, "gpt-6.2-sol", "openai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"instructions": "leading instruction", "max_output_tokens": "32", "text.verbosity": "low",
+		"text.format.type": "json_schema", "text.format.name": "example", "text.format.description": "shape",
+		"text.format.schema.type": "object", "text.format.strict": "true",
+		"input.0.role": "developer", "input.0.content": "developer rule", "input.1.role": "user",
+		"input.2.role": "developer", "input.2.content": "later rule", "input.3.role": "assistant",
+		"input.3.content.0.type": "refusal", "input.3.content.0.refusal": "declined",
+		"include.0": "message.output_text.logprobs", "top_logprobs": "3",
+	} {
+		if got := gjson.GetBytes(out, path).String(); got != want {
+			t.Errorf("%s = %q, want %q; payload: %s", path, got, want, out)
+		}
+	}
+	for _, path := range []string{"max_completion_tokens", "max_tokens", "response_format", "stream_options", "temperature", "top_p", "service_tier", "n", "modalities"} {
+		if gjson.GetBytes(out, path).Exists() {
+			t.Errorf("%s leaked to Responses: %s", path, out)
+		}
+	}
+}
+
+func TestPlanChatPreservesOfficialCustomToolsAndAllowedChoice(t *testing.T) {
+	raw := []byte(`{
+	  "messages":[{"role":"user","content":"tool history"},
+	    {"role":"assistant","tool_calls":[{"type":"custom","id":"call_custom","custom":{"name":"write","input":"raw"}}]},
+	    {"role":"tool","tool_call_id":"call_custom","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}
+	  ],
+	  "tools":[{"type":"function","function":{"name":"lookup"}},
+	    {"type":"custom","custom":{"name":"write","format":{"type":"grammar","grammar":{"syntax":"regex","definition":"[a-z]+"}}}}],
+	  "tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"lookup"}},{"type":"custom","custom":{"name":"write"}}]}}
+	}`)
+	out, err := PreparePlanRequest(raw, "gpt-6.2-sol", "openai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"input.1.type": "custom_tool_call", "input.1.call_id": "call_custom", "input.1.input": "raw",
+		"input.2.type": "custom_tool_call_output", "input.2.call_id": "call_custom", "input.2.output.1.text": "b",
+		"tools.0.strict": "false", "tools.1.type": "custom", "tools.1.format.grammar.definition": "[a-z]+",
+		"tool_choice.type": "allowed_tools", "tool_choice.mode": "required",
+		"tool_choice.tools.0.name": "lookup", "tool_choice.tools.1.name": "write",
+	} {
+		if got := gjson.GetBytes(out, path).String(); got != want {
+			t.Errorf("%s = %q, want %q; payload: %s", path, got, want, out)
+		}
+	}
+	if parameters := gjson.GetBytes(out, "tools.0.parameters"); !parameters.Exists() || parameters.Type != gjson.Null {
+		t.Errorf("parameterless Chat function should declare null Responses parameters: %s", out)
+	}
+}
+
+func TestPlanChatNamesUnsupportedOfficialOptions(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{`"n":2`, "n"},
+		{`"temperature":0.1`, "temperature"},
+		{`"top_p":0.5`, "top_p"},
+		{`"stop":["stop"]`, "stop"},
+		{`"store":true`, "store"},
+		{`"modalities":["text","audio"]`, "modalities"},
+		{`"logprobs":false,"top_logprobs":1`, "top_logprobs"},
+		{`"logprobs":true,"top_logprobs":21`, "top_logprobs"},
+		{`"response_format":{"type":"json_schema","json_schema":{"name":"no_schema"}}`, "response_format.json_schema"},
+		{`"stream":true,"tools":[{"type":"custom","custom":{"name":"write"}}]`, "custom"},
+		{`"stream":true,"tool_choice":{"type":"custom","custom":{"name":"write"}}`, "tool_choice"},
+	} {
+		if _, err := PreparePlanRequest([]byte(`{"messages":[],`+tc.fields+`}`), "gpt-6.2-sol", "openai"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected an error naming %q for %s, got %v", tc.want, tc.fields, err)
+		}
+	}
+}
+
+func TestPlanChatMapsJSONModeAndNullableSettings(t *testing.T) {
+	out, err := PreparePlanRequest([]byte(`{"messages":[],"max_completion_tokens":null,"max_tokens":32,"reasoning_effort":null,"stream_options":null,"service_tier":null,"response_format":{"type":"json_object"}}`), "m", "openai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gjson.GetBytes(out, "text.format.type").String() != "json_object" || gjson.GetBytes(out, "max_output_tokens").Int() != 32 {
+		t.Fatalf("JSON mode or fallback token limit was lost: %s", out)
+	}
+}

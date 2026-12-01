@@ -1,0 +1,143 @@
+# 用量统计面板（日 / 周 / 月）
+
+本目录是可移植的用量统计服务：页面与只读桥接服务放在一起。把整个 `usage-dashboard` 文件夹放到任意位置即可运行，不依赖原来的 box 路径。
+
+- 页面品牌：科技创新实验室 · api 中转站
+- 统计周期：北京时间（Asia/Shanghai）当日 00:00、本周一 00:00、本月 1 日 00:00 至当前，不是滚动 24 小时 / 7 天 / 30 天
+- 直接用浏览器打开 `app/static/index.html` 是**离线快照**，不会自动更新
+- 只有通过本服务同源打开页面（例如 `http://127.0.0.1:18765/`）才会尝试每 10 秒刷新
+
+## 目录说明
+
+```
+usage-dashboard/
+  app/server.py          # 桥接服务（仅标准库）
+  app/periods.py
+  app/static/index.html  # 分区版页面（含标明日期的离线快照）
+  tests/                 # 离线单测与夹具
+  Dockerfile             # 最小镜像，非 root，不写入密钥
+  compose.yaml
+  build-image.sh         # Linux / macOS 构建镜像
+  build-image.ps1        # Windows 构建镜像
+  .env.example           # 占位配置，请复制为 .env
+  requirements.txt       # 空依赖说明，无需 pip
+```
+
+不要把管理密钥写进 Dockerfile、构建参数、本目录里的任何已提交文件或镜像层。
+
+## 唯一构建入口
+
+Docker 的 `build.context` 必须是**本目录**（含 `Dockerfile` 和 `app/static/index.html`）。不要在旁边再放一份 `usage-dashboard`，也不要在本目录内再复制一套 `app/` 到 `deploy/` 再作为构建上下文。服务器上若使用类似 `~/deploy_cliproxyapi/dashboard/deploy` 的路径，该目录应是本项目根的拷贝，而不是只含旧 `image.tar` 的文件夹。更新后请在项目根执行 `./build-image.sh` 或 `.uild-image.ps1`，再 `docker compose up -d --force-recreate`，沿用已有 `.env` 与 compose 端口/环境配置，不要覆盖已改过的环境文件，也不要用 `docker load` 载入过期的 `image.tar` 代替重建。
+
+## 本机直接运行
+
+需要 Python 3.10+，无需安装第三方包。
+
+1. 复制 `.env.example` 为 `.env`，把 `CLIPROXY_MANAGEMENT_KEY` 换成自己的管理密钥。
+2. 在当前目录加载环境变量后启动（默认只监听 `127.0.0.1:18765`）：
+
+Linux / macOS：
+
+```bash
+set -a
+source .env
+set +a
+python3 app/server.py
+```
+
+Windows PowerShell：
+
+```powershell
+Get-Content .env | ForEach-Object {
+  if ($_ -match '^\s*#' -or $_ -notmatch '=') { return }
+  $k,$v = $_.Split('=',2)
+  [System.Environment]::SetEnvironmentVariable($k.Trim(), $v.Trim())
+}
+python app/server.py
+```
+
+3. 浏览器打开 <http://127.0.0.1:18765/>。
+
+未设置管理密钥时，进程仍会启动，`/health` 可用。`/api/options` 和 `/api/usage` 返回 503。离线快照仅在直接打开 HTML 文件时可见，服务器返回的页面不附带其他租户的历史快照。
+
+可选环境变量：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `CLIPROXY_MANAGEMENT_KEY` | （空） | 管理密钥，仅运行时需要 |
+| `USAGE_UPSTREAM` | `https://tsen.ai-union.club` | 上游管理 API 根地址 |
+| `USAGE_TENANTS` | （空） | 看板允许显示和查询的租户 ID，多个 ID 用英文逗号分隔。留空时使用看板凭证允许的全部租户。切换供应商后，租户列表进一步按该供应商的用量记录筛选。 |
+| `USAGE_DASHBOARD_IMAGE` | `usage-dashboard:local`（Compose） | 看板镜像名和标签。 |
+| `USAGE_DASHBOARD_VERSION` | 镜像标签 | 页面左上角的版本号，例如 `v0.2.0`。没有配置版本号或镜像标签时隐藏。修改 `.env` 后重新创建看板容器即可。 |
+| `USAGE_BIND_HOST` | `127.0.0.1` | 监听地址。容器内请设为 `0.0.0.0` |
+| `USAGE_PORT` | `18765` | 监听端口。容器内为 `8080` |
+
+## 构建 Docker 镜像
+
+构建脚本只构建镜像，**不会启动容器，也不会改防火墙或生产环境**。在本目录执行：
+
+Linux / macOS：
+
+```bash
+./build-image.sh
+# 或指定标签
+./build-image.sh my-registry/usage-dashboard:1.0
+```
+
+Windows PowerShell：
+
+```powershell
+.\build-image.ps1
+.\build-image.ps1 my-registry/usage-dashboard:1.0
+```
+
+脚本会检查 docker CLI 和 daemon；失败时以非零状态退出。
+
+## 用 Compose 运行（默认仅本机回环）
+
+```bash
+cp .env.example .env   # 然后编辑 .env，填入密钥
+docker compose up --build
+```
+
+默认发布 `127.0.0.1:18765` → 容器 `8080`，只允许本机访问。打开 <http://127.0.0.1:18765/>。
+
+### 手机或局域网访问
+
+当前配置不对公网开放。若需要同一局域网的手机访问，必须由你明确改主机端口绑定（例如把 `127.0.0.1:18765:8080` 改成 `0.0.0.0:18765:8080` 或具体网卡地址），并自行确认风险。改完后用手机访问 `http://<电脑局域网IP>:18765/`，页面需由该服务同源提供才能实时刷新。不要把管理密钥放进镜像或提交到仓库。
+
+## 快照与实时
+
+`app/static/index.html` 内嵌的是合成离线演示数据，打开文件时会明确写「不是实时数据」。以后若更新页面，请继续把它放在 `app/static/index.html`，与服务一起部署；只换 HTML 文件、不经过本服务打开，不会自动刷新。
+
+## 看板 API
+
+| 路径 | 参数及返回 |
+| --- | --- |
+| `GET /api/options` | 返回可用的 `providers`、允许查询的 `tenants` 和 `defaults`。带 `provider` 时租户列表按该供应商今天、本周或本月的记录筛选。参数留空时使用首个可用供应商。 |
+| `GET /api/usage?period=week&provider=codex&tenant=union_staff` | `period` 必填，支持 `today`、`week`、`month`。`provider` 和 `tenant` 可选，值取自选项接口。不带 `provider` 时保留跨提供商汇总。 |
+| `GET /api/today` | 兼容旧版的今日汇总。 |
+
+看板 0.1.4 需要中转站支持 `view=tenant_activity` 和 `view=report_series`。部署时先更新中转站。租户下拉框根据各租户在所选提供商下是否有调用记录生成。今日报表读取按小时汇总的数据，本周和本月复用按天汇总的数据。本周从周一算起，即使周一在上个月。本月从当月 1 日算起。看板的报表接口和时间口径保持兼容。
+
+指定范围的用量返回包含实际 `provider`、`tenant`、`tenant_name` 和 `billing_unit`。计费金额字段 `billed_amount` 是精确的小数字符串或 `null`，按 `billing_unit` 区分 `points`、`credits`、`CNY`。未知的提供商返回 400，未授权的租户返回 403。
+
+## 运行测试
+
+在本目录执行（离线，不访问上游）：
+
+```bash
+python3 -m unittest discover -s tests -v
+node tests/test_time_and_poll.js
+node tests/test_period_logic.js
+node tests/test_detail_and_layout.js
+node tests/test_detail_visibility.js
+node tests/test_motion.js
+node tests/test_status_slots.js
+```
+
+浏览器离线验收（不打上游）：
+
+- 官方页面：`app/static/index.html`（离线快照，不是实时数据）
+- 状态区固定尺寸：`tests/qa/status-layout-qa.html`（合成数据，可切换在线/失败/加载/长短数值与月度缺口）
+- 动画演示：`tests/qa/animation-demo.html`（合成样例，不是业务快照）

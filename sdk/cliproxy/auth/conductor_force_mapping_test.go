@@ -300,7 +300,7 @@ func TestManagerExecute_OAuthAliasForceMappingRewritesNonStreamResponse(t *testi
 	)
 
 	manager, executor := setupForceMappingManager(t, provider, upstreamModel, aliasModel)
-	resp, errExecute := manager.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, cliproxyexecutor.Options{})
+	resp, errExecute := manager.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("execute error = %v, want success", errExecute)
 	}
@@ -322,7 +322,7 @@ func TestManagerExecuteStream_OAuthAliasForceMappingRewritesStreamResponse(t *te
 	)
 
 	manager, executor := setupForceMappingManager(t, provider, upstreamModel, aliasModel)
-	streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, cliproxyexecutor.Options{})
+	streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("execute stream error = %v, want success", errExecute)
 	}
@@ -353,7 +353,7 @@ func TestManagerExecuteStream_OAuthAliasForceMappingRewritesCodexStyleLineChunks
 
 	manager, _ := setupForceMappingManager(t, provider, upstreamModel, aliasModel)
 
-	streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, cliproxyexecutor.Options{})
+	streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("execute stream error = %v, want success", errExecute)
 	}
@@ -383,7 +383,7 @@ func TestManagerExecute_OAuthAliasForceMappingRewritesKimiAndXAIResponses(t *tes
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
 			manager, executor := setupForceMappingManager(t, tc.provider, tc.upstreamModel, tc.aliasModel)
-			resp, errExecute := manager.Execute(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, cliproxyexecutor.Options{})
+			resp, errExecute := manager.Execute(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			if errExecute != nil {
 				t.Fatalf("execute error = %v, want success", errExecute)
 			}
@@ -410,7 +410,7 @@ func TestManagerExecuteStream_OAuthAliasForceMappingRewritesKimiAndXAIResponses(
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
 			manager, executor := setupForceMappingManager(t, tc.provider, tc.upstreamModel, tc.aliasModel)
-			streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, cliproxyexecutor.Options{})
+			streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			if errExecute != nil {
 				t.Fatalf("execute stream error = %v, want success", errExecute)
 			}
@@ -447,7 +447,7 @@ func TestManagerExecute_LiveDerivedForceMapping_AllProviders(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
 			manager, executor := setupForceMappingManager(t, tc.provider, tc.upstreamModel, tc.aliasModel)
-			resp, errExecute := manager.Execute(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, cliproxyexecutor.Options{})
+			resp, errExecute := manager.Execute(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			if errExecute != nil {
 				t.Fatalf("execute error = %v", errExecute)
 			}
@@ -476,7 +476,7 @@ func TestManagerExecuteStream_LiveDerivedForceMapping_AllProviders(t *testing.T)
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
 			manager, executor := setupForceMappingManager(t, tc.provider, tc.upstreamModel, tc.aliasModel)
-			streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, cliproxyexecutor.Options{})
+			streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{tc.provider}, cliproxyexecutor.Request{Model: tc.aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			if errExecute != nil {
 				t.Fatalf("execute stream error = %v", errExecute)
 			}
@@ -508,7 +508,7 @@ func TestManagerExecute_AntigravityCreditsFallbackForceMappingRewritesResponse(t
 	)
 
 	manager, executor := setupForceMappingCreditsFallbackManager(t, upstreamModel, aliasModel)
-	resp, errExecute := manager.Execute(context.Background(), []string{"antigravity"}, cliproxyexecutor.Request{Model: aliasModel}, cliproxyexecutor.Options{})
+	resp, errExecute := manager.Execute(context.Background(), []string{"antigravity"}, cliproxyexecutor.Request{Model: aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("execute error = %v, want success", errExecute)
 	}
@@ -531,7 +531,7 @@ func TestManagerExecuteStream_AntigravityCreditsFallbackForceMappingRewritesResp
 	)
 
 	manager, executor := setupForceMappingCreditsFallbackManager(t, upstreamModel, aliasModel)
-	streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{"antigravity"}, cliproxyexecutor.Request{Model: aliasModel}, cliproxyexecutor.Options{})
+	streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{"antigravity"}, cliproxyexecutor.Request{Model: aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("execute stream error = %v, want success", errExecute)
 	}
@@ -651,7 +651,7 @@ func TestManagerExecute_APIKeyAliasForceMappingRewritesResponse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.provider, func(t *testing.T) {
 			manager, executor := setupAPIKeyForceMappingManager(t, tt.provider, tt.upstreamModel, tt.aliasModel)
-			resp, errExecute := manager.Execute(context.Background(), []string{tt.provider}, cliproxyexecutor.Request{Model: tt.aliasModel}, cliproxyexecutor.Options{})
+			resp, errExecute := manager.Execute(context.Background(), []string{tt.provider}, cliproxyexecutor.Request{Model: tt.aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			if errExecute != nil {
 				t.Fatalf("execute error = %v, want success", errExecute)
 			}
@@ -682,7 +682,7 @@ func TestManagerExecuteStream_APIKeyAliasForceMappingRewritesResponse(t *testing
 	for _, tt := range tests {
 		t.Run(tt.provider, func(t *testing.T) {
 			manager, executor := setupAPIKeyForceMappingManager(t, tt.provider, tt.upstreamModel, tt.aliasModel)
-			streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{tt.provider}, cliproxyexecutor.Request{Model: tt.aliasModel}, cliproxyexecutor.Options{})
+			streamResult, errExecute := manager.ExecuteStream(context.Background(), []string{tt.provider}, cliproxyexecutor.Request{Model: tt.aliasModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			if errExecute != nil {
 				t.Fatalf("execute stream error = %v, want success", errExecute)
 			}

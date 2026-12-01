@@ -67,14 +67,14 @@ func TestHomeCodexTerminalStreamFailureUsesFreshDispatchOnNextRequest(t *testing
 	manager := cliproxyauth.NewManager(nil, nil, nil)
 	manager.SetConfig(&config.Config{Home: config.HomeConfig{Enabled: true}})
 	manager.PublishHomeDispatch(dispatcher, executionregistry.New(), 1)
-	manager.RegisterExecutor(NewCodexWebsocketsExecutor(&config.Config{}))
+	manager.RegisterExecutor(newLegacyCodexWebsocketProtocolFixture(&config.Config{}))
 
 	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
 	opts := cliproxyexecutor.Options{
 		Stream:         true,
 		SourceFormat:   sdktranslator.FormatOpenAIResponse,
 		ResponseFormat: sdktranslator.FormatOpenAIResponse,
-		Metadata: map[string]any{
+		Metadata: map[string]any{"client_id": "legacy-protocol-fixture",
 			cliproxyexecutor.ExecutionSessionMetadataKey: "terminal-home-session",
 		},
 	}

@@ -1454,6 +1454,10 @@ func resultErrorFromError(err error) *Error {
 		resultErr = cloneError(sourceErr)
 	} else {
 		resultErr = &Error{Message: err.Error()}
+		var gatewayErr *clienterror.GatewayError
+		if errors.As(err, &gatewayErr) && gatewayErr != nil {
+			resultErr.Code, resultErr.Message, resultErr.Retryable = gatewayErr.Code, gatewayErr.Message, gatewayErr.Retryable
+		}
 	}
 	if resultErr.HTTPStatus == 0 {
 		resultErr.HTTPStatus = statusCodeFromError(err)

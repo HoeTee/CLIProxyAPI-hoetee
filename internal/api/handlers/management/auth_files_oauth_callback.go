@@ -184,6 +184,18 @@ func (h *Handler) ServePluginAuthURL(c *gin.Context) bool {
 		return false
 	}
 
+	requestCtx, release, errOnboarding := h.oauthOnboardingRequest(c)
+	if errOnboarding != nil {
+		status := http.StatusConflict
+		var inputError *oauthOnboardingInputError
+		if errors.As(errOnboarding, &inputError) {
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, gin.H{"error": errOnboarding.Error()})
+		return true
+	}
+	defer release()
+	c.Request = c.Request.WithContext(requestCtx)
 	ctx := PopulateAuthContext(context.Background(), c)
 	baseURL, errBaseURL := h.managementCallbackURL("/v0/management/oauth-callback")
 	if errBaseURL != nil {
@@ -192,6 +204,11 @@ func (h *Handler) ServePluginAuthURL(c *gin.Context) bool {
 		return true
 	}
 	metadata := queryValuesToMetadata(c.Request.URL.Query())
+	if draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft); draft != nil {
+		for _, key := range []string{"provider_name", "prefix", "auth_id"} {
+			delete(metadata, key)
+		}
+	}
 	resp, handled, errStart := host.StartLogin(ctx, provider, baseURL, metadata)
 	if !handled {
 		return false
@@ -217,6 +234,7 @@ func (h *Handler) ServePluginAuthURL(c *gin.Context) bool {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to generate authorization url"})
 		return true
 	}
+	_ = attachOAuthOnboardingSession(ctx, state)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "url": resp.URL, "state": state})
 	return true
 }

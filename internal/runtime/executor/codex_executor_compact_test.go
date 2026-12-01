@@ -42,7 +42,7 @@ func TestCodexExecutorCompactAddsDefaultInstructionsWithoutInjectingImageTool(t 
 			}))
 			defer server.Close()
 
-			executor := NewCodexExecutor(&config.Config{})
+			executor := newLegacyCodexProtocolFixture(&config.Config{})
 			auth := &cliproxyauth.Auth{Attributes: map[string]string{
 				"base_url": server.URL,
 				"api_key":  "test",

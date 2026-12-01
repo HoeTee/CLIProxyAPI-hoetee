@@ -1,0 +1,163 @@
+# CLI Proxy API 接口参考
+
+模型调用走 `/v1`，用客户端 API Key。管理员查询用量、租户和额度走 `/v0/management`，用管理密钥。现有 Usage Board 可以沿用原有管理接口，用独立的看板只读密钥查询受限范围。本文以当前项目源码为准，已部署版本的接口和字段可能有差异。
+
+示例在服务运行的机器上使用 `http://127.0.0.1:8317`。从其他机器调用时，把它替换成实际可访问的 HTTPS 网关地址。接口地址从网关根路径开始拼接，无需加 `/management.html`。管理接口可用 `X-Management-Key` 或 `Authorization: Bearer <管理密钥>` 鉴权；远程访问还需服务端允许。
+
+## 模型调用
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| GET `/v1/models` | 列出可用模型。示例中的模型 ID 要换成当前客户端可调用的 ID。 |
+| POST `/v1/chat/completions` | 提交 `model` 和 `messages`。非流式响应从 `choices` 读取回复；上游返回用量时可读取 `usage`。 |
+| POST `/v1/responses` | 提交 `model` 和 `input`，按 Responses 格式读取输出。使用前确认所选模型支持该路径。 |
+
+请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
+
+统一模型调用入口是 `/v1/chat/completions`。托管 Codex 优先使用 `max_completion_tokens`，兼容旧的 `max_tokens`，两者均映射到上游的 `max_output_tokens`。JSON 模式、JSON Schema 和 `verbosity` 转成上游 Responses 的 `text` 设置。模型实际支持的能力由上游决定。
+
+托管 Codex 会忽略未知的顶层字段。需要多候选、非默认采样、停止序列或音频等能力时，网关返回 400 并指出受限选项。自定义工具支持非流式请求。GLM 和 DeepSeek 的原生 Chat 路径透传请求参数。
+
+现有 Codex 直接 Responses 路径使用 `max_output_tokens`、数组形式的 `input`、`stream: true` 和 `store: false`。续聊时在 `input` 提交所需上下文，适配器会忽略 `previous_response_id`。
+
+下面的命令适用于 Bash / WSL。先在当前终端设置 `CLIPROXY_API_KEY`，再执行：
+
+```bash
+BASE_URL=http://127.0.0.1:8317
+curl -sS -X POST "$BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"business-gpt-6.2-sol","messages":[{"role":"user","content":"从 1 数到 100"}],"max_completion_tokens":32}'
+
+curl -NsS -X POST "$BASE_URL/v1/responses" \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"business-gpt-6.2-sol","input":[{"role":"user","content":"从 1 数到 100"}],"max_output_tokens":32,"stream":true,"store":false}'
+```
+
+将示例模型名换成 `/v1/models` 返回的实际公开 ID。Codex Chat 达到输出上限时返回 `finish_reason: "length"`，遇到内容过滤时返回 `finish_reason: "content_filter"`。流式请求传 `stream_options.include_usage: true` 时，上游用量出现在 `[DONE]` 前独立的 `choices: []` 分片。直接调用 Responses 时，达到上限对应 `response.incomplete`，且 `incomplete_details.reason` 为 `max_output_tokens`。
+
+两种常见的网关 503 可按响应正文区分。
+
+| 错误消息 | 排查位置 |
+| --- | --- |
+| `managed quota policy is unavailable` | 查看「额度与分配」的策略、启用状态和绑定凭据。 |
+| `unverified Codex model rate` | 查看同一提供商的官方费率和同步结果，确认实际模型的费率已通过核验。 |
+
+## 用量历史
+
+| 方法与路径 | 主要返回字段 |
+| --- | --- |
+| GET `/v0/management/usage-history/summary` | `totals`：请求次数、各结果计数及 Token；`timeline`：按时间分段的趋势；`tenant_totals`、`tenant_clients`：按供应商分组的租户、用户用量；`billing`：按计费单位统计的已扣额度、预留额度及待结算笔数。 |
+| GET `/v0/management/usage-history/requests` | `rows`：请求时间、请求 ID、用户、租户、供应商、模型、结果、HTTP 状态、Token，以及有记录时的结算明细；`total`、`limit`、`offset` 用来分页。 |
+| GET `/v0/management/usage-history/clients` | 给历史报表的筛选器提供可选租户和用户。支持用 `q` 搜索用户名或 ID；可用 `selected_client` 检查当前选择是否仍在范围内。 |
+
+汇总和明细常用参数：
+
+| 参数 | 含义 |
+| --- | --- |
+| `from`、`to` | RFC 3339 时间，必须带时区，例如 `2026-11-18T00:00:00+08:00`。起点包含、终点不包含；默认截至当前时间的过去 24 小时，最长 400 天。 |
+| `provider`、`tenant`、`client`、`model` | 按提供商、租户 ID、用户 ID、模型过滤。当前提供商的 ID 取自 `GET /v0/management/provider-overview` 的 `providers[].id`。 |
+| `outcome` | 请求结果：`succeeded`、`failed`、`rejected`、`canceled`、`imported`、`pending`。 |
+| `billing_status`、`unit` | 按结算状态、计费单位过滤。例如 `billing_status=pending`，单位可用 `points`、`credits`、`CNY`。 |
+| `bucket` | 汇总趋势粒度：`hour`、`day`、`month`。查询跨度超过 31 天时不能用 `hour`。 |
+| `limit`、`offset` | 明细分页。每页默认 50 行，可设 1–100；偏移量默认 0。 |
+
+汇总接口还支持 `view=report_series`。使用 `bucket=hour` 或 `bucket=day` 按北京时间、提供商、租户和用户分组。响应包含 `view`、`coverage_start` 和 `series`。每条记录包含统计起点 `at`、各类调用次数、Token、按单位统计的扣费，以及分别有输入和输出 Token 的请求数 `input_token_requests` 和 `output_token_requests`。省略 `view` 时返回原有汇总格式。
+
+下面的例子查指定两天的汇总。先设置 `CLIPROXY_MANAGEMENT_KEY`，使用管理密钥。请按需要替换日期；`--data-urlencode` 会正确传递时区里的加号。
+
+```bash
+BASE_URL=http://127.0.0.1:8317
+curl -sS -G "$BASE_URL/v0/management/usage-history/summary" \
+  -H "X-Management-Key: $CLIPROXY_MANAGEMENT_KEY" \
+  --data-urlencode "from=2026-11-18T00:00:00+08:00" \
+  --data-urlencode "to=2026-11-20T00:00:00+08:00" \
+  --data-urlencode "bucket=day"
+```
+
+如果使用 Windows PowerShell，先设置 `$env:CLIPROXY_MANAGEMENT_KEY`，可以用这条命令查最近 24 小时：
+
+```powershell
+Invoke-RestMethod -Uri 'http://127.0.0.1:8317/v0/management/usage-history/summary' -Headers @{'X-Management-Key' = $env:CLIPROXY_MANAGEMENT_KEY}
+```
+
+报表取数时，`timeline` 用于画趋势，`tenant_totals` 用于租户对比，`tenant_clients` 用于同一供应商下的用户对比。用户换租户后，历史按请求发生时的归属统计。缺失的 Token 可能返回 `null`，不要当作 0；积分、Credits 和人民币分开汇总。查询范围也不受仪表盘「3 小时 20 分」滚动窗口限制。
+
+通过 `provider` 查询命名的额度池时，汇总按该额度池筛选。响应中 `tenant_clients[].provider` 保留历史记录里的提供商值，例如 `codex`。用户对比使用本次查询返回的记录，按用户和历史租户归属汇总。
+
+`tenant_clients[].charged_by_unit` 和 `timeline[].charged_by_unit` 分别给出用户历史归属分组和时间段的已记账费用。每项按计费单位返回精确的十进制字符串，例如 `{"credits":"0.125"}`。无记账记录时字段省略。实际结算为零时返回字符串 `"0"`。管理台在「用量对比」按当前提供商配置的 `unit` 展示该指标。
+
+`GET /v0/management/provider-overview` 返回当前注册清单。删除最后一个关联认证文件后，该 OAuth 提供商会从清单和相关选择器移除。历史记录及额度配置仍保留。
+
+## 租户、用户和额度
+
+| 方法与路径 | 主要返回或操作 |
+| --- | --- |
+| GET `/v0/management/tenants` | `tenants`：租户 ID、名称和成员数；`revision`：配置版本。 |
+| GET `/v0/management/clients` | `clients`：用户 ID、显示名、当前租户、启停状态、允许的供应商和额度配置。不返回现有明文 Key。 |
+| POST `/v0/management/tenants` / PATCH `/v0/management/tenants/:id` | 创建或修改租户。 |
+| POST `/v0/management/clients` / PATCH `/v0/management/clients/:id` | 创建或修改用户。 |
+| POST `/v0/management/clients/:id/rotate` | 轮换客户端 Key。 |
+| GET `/v0/management/provider-quota-policies/:provider` | 返回共享额度规则、用户分配和用量、可获取的上游状态、额度评估及配置生效状态。 |
+| PATCH `/v0/management/provider-quota-policies/:provider` | 修改共享规则或批量保存用户额度。 |
+
+`:provider` 可填 `glm`（也接受 `glm-coding-plan`）、`codex` 或 `deepseek`。批量更新时先 GET 读取 `revision`，再把它作为 PATCH 的 `expected_revision`，在 `clients` 数组里提交各用户的 `id` 和该供应商的 `policy`。收到 `409` 且错误码为 `quota.revision_conflict` 时，应重新 GET 后再提交。
+
+合计分配超过本地共享上限或已核验的适用上游额度时，保存结果可在 `assessment.warnings` 返回警告。保存成功不代表运行状态已生效；可对照 `saved_revision` 与 `applied_revision`，并检查 `active`。
+
+普通客户端 Key 无权访问这些管理员接口。usage_board 所用的查询接口见下文。
+
+## 官方费率和计费日历
+
+本地网关在启动时加载已有快照，并在后台检查 Codex Personal、Codex Business、GLM、DeepSeek 的适用费率。之后每 24 小时检查一次。Home 托管模式跳过本地自动检查。`--local-model` 只影响模型发现。同步失败时继续使用最近验证通过的快照。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| GET `/v0/management/provider-quota-policies/:provider` | 读取 Codex、GLM 或 DeepSeek 的 `official_rates`，含费率类型和当前快照。Codex、DeepSeek 返回缺费率模型，GLM 返回模型费率和配置就绪状态。同时返回配额就绪状态。 |
+| POST `/v0/management/provider-quota-policies/:provider/setup` | 传入 `{"operation":"sync-official-rates"}`，手动刷新 Codex、GLM 或 DeepSeek 费率。 |
+| GET `/v0/management/provider-quota-policies/glm-coding-plan/rates` | 查看 GLM 的费率快照和已配置模型状态。 |
+| POST `/v0/management/provider-quota-policies/glm-coding-plan/rates/sync` | 手动刷新 GLM 费率。 |
+
+管理台在「额度与分配」统一展示官方费率状态和手动同步入口。快照的 `last_checked_at`、`last_success_at` 和 `last_error` 分别表示最近检查、最近验证成功和最近失败原因。检查成功且官网内容未变时，快照版本可以保持不变。若 GLM 上游不提供模型列表，连接编辑器使用本地已验证费率列出的模型作为建议。
+
+DeepSeek 的 `calendar-valid-from` 和 `calendar-valid-until` 是人工维护的峰谷计费日历覆盖范围。启动时检查覆盖是否有效，计费时仍检查请求时间是否在覆盖期内。管理台「额度与分配」或配额接口的 `active`、`reason` 可查看是否因日历缺失或过期而未就绪。
+
+## usage_board 监控范围
+
+在管理台「用量历史 → usage_board 监控范围」按提供商设置开关。使用 Management Key 的看板服务通过现有的 `GET /v0/management/usage-board/providers` 读取开关，只展示和查询 `enabled` 为 `true` 的提供商。模型调用、配额扣减和管理员用量历史照常执行。
+
+看板通过用量汇总接口的 `view=tenant_activity` 读取有记录的租户，通过 `view=report_series` 读取报表。监控设置返回的 `providers[].unit` 来自中转站计费规则。请求次数和 Token 通用，扣费按提供商配置的单位展示，支持 `points`（积分）、`credits`（Credits）和 `CNY`（人民币）。未配置单位时只展示请求次数和 Token。
+
+看板的 `/api/options` 只返回允许监控的提供商。`/api/usage` 和 `/api/today` 均在读取缓存前检查权限；旧链接指定已关闭的提供商时返回 400，省略提供商时只汇总已允许的范围。读取监控范围失败时，看板返回 502。使用已有 Management Key 的部署可沿用现有配置。
+
+首次迁移时保留原有看板提供商范围。新出现的提供商需开启开关后才会纳入看板。
+
+| 方法与路径 | 认证和内容 |
+| --- | --- |
+| GET `/v0/management/usage-board/providers` | 管理密钥。返回 `revision` 和 `providers`，每项含 `id`、`name`、`enabled`、`status`，并在已配置计费单位时返回 `unit`。 |
+| PATCH `/v0/management/usage-board/providers` | 管理密钥。提交 `expected_revision`、`provider` 和布尔值 `enabled`，返回更新后的列表。版本冲突时返回 409。 |
+| GET `/v0/usage-board/options` | 只读密钥。返回 `revision`、已启用监控的 `providers` 和授权的 `tenants`。 |
+| GET `/v0/usage-board/clients` | 只读密钥。必填 `tenant`，返回该租户下的 `clients`。 |
+| GET `/v0/usage-board/usage-history/summary` | 只读密钥。沿用用量汇总的请求参数和响应格式。默认汇总和 `view=report_series` 必填 `tenant`，`view=tenant_activity` 可省略。 |
+| GET `/v0/usage-board/usage-history/requests` | 只读密钥。沿用请求明细的请求参数和响应格式，必填 `tenant`。 |
+
+`/v0/usage-board` 下的独立查询接口接受相同的只读密钥，使用 `Authorization: Bearer <看板只读密钥>`。网关的 `USAGE_BOARD_TENANTS` 指定可查询的租户 ID，多个租户用英文逗号分隔，默认是 `union_staff`。独立查询接口访问未授权租户或未启用监控的提供商时返回 403。省略 `provider` 时只汇总启用了监控的提供商。
+
+向用户、汇总和请求明细接口传入 `options` 返回的 `revision`，可让整个报表使用同一查询范围。收到 409 时重新读取选项，再用新的版本查询。
+
+```bash
+curl -sS -G "$BASE_URL/v0/usage-board/usage-history/summary" \
+  -H "Authorization: Bearer $USAGE_BOARD_KEY" \
+  --data-urlencode "tenant=union_staff" \
+  --data-urlencode "provider=deepseek" \
+  --data-urlencode "bucket=hour"
+```
+
+## 源码索引
+
+- [模型与兼容协议路由](../internal/api/server_routes.go)
+- [管理接口路由](../internal/api/server_management.go)
+- [用量查询参数](../internal/api/server_usage_history.go)和[返回字段](../internal/usagehistory/query.go)
+- [供应商额度接口](../internal/api/handlers/management/provider_quota_policies.go)
+- [用量记录统计口径](tenant-usage.md)

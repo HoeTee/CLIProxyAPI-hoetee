@@ -22,6 +22,18 @@ import (
 )
 
 func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	if officialPlanAuth(auth) {
+		return e.executeManagedCodexStream(ctx, auth, req, opts)
+	}
+	ready, reason := helps.ManagedCodexOAuthReadiness(e.cfg, auth)
+	if ready {
+		return e.executeManagedCodexStream(ctx, auth, req, opts)
+	}
+	log.WithField("reason", reason).Warn("managed Codex OAuth stream is not ready")
+	return nil, helps.CodexOAuthReadinessError(reason)
+}
+
+func (e *CodexExecutor) executeLegacyCodexStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if opts.Alt == "responses/compact" {
 		return nil, statusErr{code: http.StatusBadRequest, msg: "streaming not supported for /responses/compact"}

@@ -95,7 +95,7 @@ func TestCodexDuplexSteeringLifecycle(t *testing.T) {
 			defer cancel()
 			input := make(chan core.WebsocketInput, 8)
 			ctx = core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input)
-			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
+			exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
 			exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 			auth := &cliproxyauth.Auth{ID: "A", Provider: "codex", Attributes: map[string]string{"api_key": "test-key", "base_url": server.URL, "websockets": "true"}}
 			req := core.Request{Model: "gpt-6-astra", Payload: []byte(`{"model":"gpt-6-astra","input":[],"instructions":"Initial settings"}`)}
@@ -229,7 +229,7 @@ func TestCodexDuplexAppendInheritsContextAndInstructions(t *testing.T) {
 	input := make(chan core.WebsocketInput, 4)
 	ctx = core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input)
 
-	exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
+	exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	auth := &cliproxyauth.Auth{ID: "append-test-auth", Provider: "codex", Attributes: map[string]string{"api_key": "test-key", "base_url": server.URL, "websockets": "true"}}
 	req := core.Request{
@@ -312,7 +312,7 @@ func TestCodexDuplexStandaloneCreateDoesNotInheritParentID(t *testing.T) {
 	input := make(chan core.WebsocketInput, 4)
 	ctx = core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input)
 
-	exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
+	exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	auth := &cliproxyauth.Auth{ID: "standalone-create-test", Provider: "codex", Attributes: map[string]string{"api_key": "test-key", "base_url": server.URL, "websockets": "true"}}
 	req := core.Request{
@@ -425,7 +425,7 @@ func TestCodexDuplexQueuedCreateDoesNotBlockSubsequentSteer(t *testing.T) {
 	input := make(chan core.WebsocketInput, 8)
 	ctx = core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input)
 
-	exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
+	exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{Codex: config.CodexConfig{ResponseSteering: true}})
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	auth := &cliproxyauth.Auth{ID: "steer-blocking-test", Provider: "codex", Attributes: map[string]string{"api_key": "test-key", "base_url": server.URL, "websockets": "true"}}
 	req := core.Request{

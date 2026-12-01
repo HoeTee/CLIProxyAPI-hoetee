@@ -4,6 +4,8 @@ Go 1.26+ proxy server providing OpenAI/Gemini/Claude/Codex compatible APIs with 
 
 ## Repository
 - GitHub: https://github.com/router-for-me/CLIProxyAPI
+- Read [DESIGN.md](DESIGN.md) at the start of each project task. Apply the relevant design preferences and consult the linked decisions when changing behavior they cover.
+- Before completing a change, update the affected rules in [DESIGN.md](DESIGN.md), the linked ADRs, and the tests for the changed behavior. Add an ADR and update its index when a change introduces a new architecture decision. For a fix that crosses services, verify the actual user-facing path and report which environment was tested.
 
 ## Commands
 ```bash

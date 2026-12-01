@@ -26,7 +26,7 @@ data: [DONE]`
 // TestObserveCodexTokenEventRecordsResponseModel guards the wiring between the codex
 // stream loops and the usage reporter: every transport funnels through observeCodexTokenEvent.
 func TestObserveCodexTokenEventRecordsResponseModel(t *testing.T) {
-	reporter := helps.NewExecutorUsageReporter(context.Background(), NewCodexExecutor(&config.Config{}), "gpt-6-astra", nil)
+	reporter := helps.NewExecutorUsageReporter(context.Background(), newLegacyCodexProtocolFixture(&config.Config{}), "gpt-6-astra", nil)
 
 	for _, line := range bytes.Split([]byte(codexResponseModelTestStream), []byte("\n")) {
 		line = bytes.TrimSpace(line)
@@ -83,7 +83,7 @@ func TestCodexUsageRecordsCarryResponseModelPerModel(t *testing.T) {
 
 	ctx := coreusage.WithRequestedModelAlias(context.Background(), alias)
 	auth := &cliproxyauth.Auth{ID: "codex-auth-1", Index: "auth-index-7", Provider: "codex"}
-	reporter := helps.NewExecutorUsageReporter(ctx, NewCodexExecutor(&config.Config{}), "gpt-5.4-mini", auth)
+	reporter := helps.NewExecutorUsageReporter(ctx, newLegacyCodexProtocolFixture(&config.Config{}), "gpt-5.4-mini", auth)
 
 	observeCodexTokenEvent(reporter, []byte(`{"type":"response.completed","response":{"model":"gpt-5.4-mini","usage":{"total_tokens":12}}}`))
 	reporter.EnsurePublished(ctx)

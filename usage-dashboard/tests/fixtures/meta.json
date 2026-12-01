@@ -1,0 +1,43 @@
+{
+  "comment": "Synthetic demo data",
+  "roster": [
+    [
+      "example_1",
+      "\u793a\u4f8b\u7528\u6237 1"
+    ],
+    [
+      "example_2",
+      "\u793a\u4f8b\u7528\u6237 2"
+    ],
+    [
+      "example_3",
+      "\u793a\u4f8b\u7528\u6237 3"
+    ],
+    [
+      "example_4",
+      "\u793a\u4f8b\u7528\u6237 4"
+    ],
+    [
+      "example_5",
+      "\u793a\u4f8b\u7528\u6237 5"
+    ],
+    [
+      "example_6",
+      "\u793a\u4f8b\u7528\u6237 6"
+    ],
+    [
+      "example_7",
+      "\u793a\u4f8b\u7528\u6237 7"
+    ],
+    [
+      "example_8",
+      "\u793a\u4f8b\u7528\u6237 8"
+    ],
+    [
+      "example_9",
+      "\u793a\u4f8b\u7528\u6237 9"
+    ]
+  ],
+  "from": "2026-01-16T00:00:00+08:00",
+  "to": "2026-01-16T12:17:30+08:00"
+}

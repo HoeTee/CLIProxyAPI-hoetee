@@ -1,0 +1,25 @@
+# Generated from the repository root docker-compose.yml by cmd/render-deploy-compose.
+name: cliproxyapi
+services:
+  cli-proxy-api:
+    image: ${CLI_PROXY_IMAGE:-cli-proxy-api:v0.0.3}
+    pull_policy: never
+    volumes:
+      - ${CLI_PROXY_CONFIG_PATH:-./config.yaml}:/CLIProxyAPI/config.yaml
+      - ${CLI_PROXY_AUTH_PATH:-./auths}:/root/.cli-proxy-api
+      - ${CLI_PROXY_LOG_PATH:-./logs}:/CLIProxyAPI/logs
+      - ${CLI_PROXY_PLUGIN_PATH:-./plugins}:/CLIProxyAPI/plugins
+      - ./data:/CLIProxyAPI/data
+    environment:
+      CLI_PROXY_IMAGE: ${CLI_PROXY_IMAGE:-cli-proxy-api:v0.0.3}
+      DEEPSEEK_EXTRACTOR_API_KEY: ${DEEPSEEK_EXTRACTOR_API_KEY:-}
+      DEEPSEEK_EXTRACTOR_MODEL: ${DEEPSEEK_EXTRACTOR_MODEL:-}
+      DEPLOY: ${DEPLOY:-}
+      GLM_CODING_PLAN_API_KEY: ${GLM_CODING_PLAN_API_KEY:-}
+      USAGE_BOARD_KEY: ${USAGE_BOARD_KEY:-}
+      USAGE_BOARD_TENANTS: ${USAGE_BOARD_TENANTS:-union_staff}
+    container_name: cli-proxy-api
+    ports:
+      - 8317:8317
+      - 1455:1455
+    restart: unless-stopped

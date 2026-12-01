@@ -20,6 +20,10 @@ import (
 
 type usageHistoryTestExecutor struct{ codexSearchCaptureExecutor }
 
+// This in-process fixture exercises history delivery; financial admission is
+// covered by the native-executor and journal integration tests.
+func (e *usageHistoryTestExecutor) ManagedQuotaContractVersion() int { return 2 }
+
 func (e *usageHistoryTestExecutor) Execute(ctx context.Context, a *auth.Auth, req coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
 	if strings.Contains(string(req.Payload), "blocked-prompt") {
 		return coreexecutor.Response{}, &coreexecutor.RequestTerminatedError{HTTPStatus: http.StatusTooManyRequests, Body: []byte(`{"error":"quota exceeded"}`)}
@@ -109,5 +113,40 @@ func TestAuthenticatedUsageHistoryRecordsProxyRequests(t *testing.T) {
 	response = request(http.MethodGet, rowsPath+"?limit=-1", "history-management-secret", "")
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("bad pagination was accepted: HTTP %d: %s", response.Code, response.Body)
+	}
+
+	const ownPath = "/v1/usage"
+	readOwn := func(key string, total int64) []ownUsageRow {
+		t.Helper()
+		response := request(http.MethodGet, ownPath, key, "")
+		var result struct {
+			Rows  []ownUsageRow
+			Total int64
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
+			result.Total != total || int64(len(result.Rows)) != total {
+			t.Fatalf("self-service history: HTTP %d: %s", response.Code, response.Body)
+		}
+		return result.Rows
+	}
+	first := readOwn("history-client-secret", 3)
+	second := readOwn("history-blocked-secret", 1)
+	if second[0].StatusCode != http.StatusForbidden || second[0].RequestID == "" {
+		t.Fatalf("unexpected second client's record: %+v", second[0])
+	}
+	for _, row := range first {
+		if row.RequestID == second[0].RequestID {
+			t.Fatal("first client received the second client's record")
+		}
+	}
+	response = request(http.MethodGet, ownPath+"?request_id="+second[0].RequestID, "history-client-secret", "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"total":0`) {
+		t.Fatalf("cross-client request lookup: HTTP %d: %s", response.Code, response.Body)
+	}
+	if response := request(http.MethodGet, ownPath+"?client=blocked-user", "history-client-secret", ""); response.Code != http.StatusBadRequest {
+		t.Fatalf("scope override: HTTP %d: %s", response.Code, response.Body)
+	}
+	if response := request(http.MethodGet, ownPath, "", ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated history: HTTP %d: %s", response.Code, response.Body)
 	}
 }

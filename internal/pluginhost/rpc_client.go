@@ -15,9 +15,10 @@ import (
 )
 
 type rpcPluginAdapter struct {
-	id     string
-	host   *Host
-	client pluginClient
+	quotaContractVersion int
+	id                   string
+	host                 *Host
+	client               pluginClient
 }
 
 type rpcAuthProvider struct {
@@ -75,7 +76,7 @@ func registerRPCPlugin(ctx context.Context, host *Host, id string, client plugin
 	if resp.SchemaVersion > pluginabi.SchemaVersion {
 		return pluginapi.Plugin{}, fmt.Errorf("plugin schema version %d is not supported", resp.SchemaVersion)
 	}
-	adapter := &rpcPluginAdapter{id: id, host: host, client: client}
+	adapter := &rpcPluginAdapter{id: id, host: host, client: client, quotaContractVersion: resp.Capabilities.ClientQuotaVersion}
 	schemaVersion := resp.SchemaVersion
 	if schemaVersion == 0 {
 		// Missing schema_version is treated as the original contract.
@@ -187,6 +188,8 @@ func registerRPCPlugin(ctx context.Context, host *Host, id string, client plugin
 func (a *rpcPluginAdapter) AdmitClientQuota(ctx context.Context, req pluginapi.ClientQuotaRequest) (pluginapi.ClientQuotaDecision, error) {
 	return callPlugin[pluginapi.ClientQuotaDecision](ctx, a.client, pluginabi.MethodClientQuotaAdmit, req)
 }
+
+func (a *rpcPluginAdapter) QuotaContractVersion() int { return a.quotaContractVersion }
 
 func (a *rpcPluginAdapter) RecordClientQuota(ctx context.Context, req pluginapi.ClientQuotaRecord) error {
 	_, err := callPlugin[struct{}](ctx, a.client, pluginabi.MethodClientQuotaRecord, req)

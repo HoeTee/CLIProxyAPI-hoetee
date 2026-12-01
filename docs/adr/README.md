@@ -1,0 +1,18 @@
+# Architecture decision records
+
+These records explain significant choices in CLIProxyAPI and the constraints that shaped them. Each covers one decision and points to code or tests that describe its current implementation.
+
+| Record | Decision | Status | Recorded |
+| --- | --- | --- | --- |
+| [0001](0001-isolate-codex-oauth-quota-pools.md) | Isolate managed Codex quota by OAuth account | Accepted | 2026-11-28 |
+| [0002](0002-admit-requests-against-unresolved-reservations.md) | Admit requests against unresolved reservations | Accepted | 2026-11-28 |
+| [0003](0003-publish-verified-provider-rate-snapshots.md) | Publish verified provider rate snapshots | Accepted | 2026-11-28 |
+| [0004](0004-ignore-unknown-codex-plan-fields.md) | Ignore unknown top-level fields in the Codex Plan adapter | Accepted | 2026-11-29 |
+| [0005](0005-scope-usage-board-by-provider.md) | Scope usage_board access by provider and tenant | Accepted | 2026-11-29 |
+| [0006](0006-separate-free-codex-account-protection-from-local-week.md) | Separate Free Codex account protection from the local accounting week | Accepted | 2026-11-30 |
+| [0007](0007-manage-oauth-providers-through-credential-records.md) | Manage OAuth providers through credential records | Accepted | 2026-11-30 |
+| [0008](0008-validate-mounted-quota-plugins-before-dispatch.md) | Validate mounted quota plugins before dispatch | Accepted | 2026-11-30 |
+| [0009](0009-retain-removed-user-usage-in-database.md) | Retain removed users' usage in the database | Accepted | 2026-11-30 |
+| [0010](0010-aggregate-usage-board-reports-in-the-gateway.md) | Aggregate usage board reports in the gateway | Accepted | 2026-12-01 |
+
+“Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.
