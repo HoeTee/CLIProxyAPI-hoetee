@@ -11,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
@@ -79,6 +82,8 @@ type authSelectionEligibility struct {
 	requiredKind     string
 	credentialPolicy string
 	disallowFreeAuth bool
+	codexScope       *codexPoolEligibility
+	allowedProviders string
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -99,7 +104,9 @@ func credentialPolicyFromContext(ctx context.Context) string {
 
 func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
 	eligibility := authSelectionEligibility{disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata)}
+	eligibility.allowedProviders, _ = opts.Metadata[sdkaccess.ClientProvidersMetadataKey].(string)
 	if ctx != nil {
+		eligibility.codexScope, _ = ctx.Value(codexPoolEligibilityKey{}).(*codexPoolEligibility)
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
 		eligibility.credentialPolicy, _ = ctx.Value(credentialPolicyContextKey{}).(string)
 	}
@@ -107,9 +114,10 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 }
 
 func (e authSelectionEligibility) allows(auth *Auth) bool {
-	if auth == nil {
-		return false
-	}
+	return auth != nil && e.allowsCredentialKind(auth) && e.accessDenial(auth) == ""
+}
+
+func (e authSelectionEligibility) allowsCredentialKind(auth *Auth) bool {
 	if e.requiredKind != "" && auth.AuthKind() != e.requiredKind {
 		return false
 	}
@@ -117,6 +125,76 @@ func (e authSelectionEligibility) allows(auth *Auth) bool {
 		return false
 	}
 	return !e.disallowFreeAuth || !isFreeCodexAuth(auth)
+}
+
+func (e authSelectionEligibility) accessDenial(auth *Auth) string {
+	if !oauthProviderAllowed(e.allowedProviders, auth) {
+		if auth.OAuthProviderSetupPending() {
+			return "upstream_oauth_setup_required"
+		}
+		return config.CodexAccessPermissionDenied
+	}
+	if e.codexScope != nil {
+		return e.codexScope.denial(auth)
+	}
+	return ""
+}
+
+func (m *Manager) explainAuthPolicyFailure(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, err error) error {
+	var selection *Error
+	if !errors.As(err, &selection) || selection.Code != "auth_not_found" || len(tried) != 0 || strings.TrimSpace(model) == "" {
+		return err
+	}
+	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	if eligibility.codexScope == nil && eligibility.allowedProviders == "" {
+		return err
+	}
+	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	providerSet := make(map[string]struct{}, len(providers))
+	for _, provider := range providers {
+		providerSet[canonicalSchedulingProvider(provider)] = struct{}{}
+	}
+	registryRef := registry.GetGlobalRegistry()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var denied, missingAllocation, policyUnavailable, oauthSetupRequired bool
+	for _, candidate := range m.auths {
+		if candidate == nil || candidate.Disabled || candidate.Status == StatusDisabled ||
+			(pinnedAuthID != "" && candidate.ID != pinnedAuthID) || !eligibility.allowsCredentialKind(candidate) {
+			continue
+		}
+		provider := executorKeyFromAuth(candidate)
+		if _, ok := providerSet[canonicalSchedulingProvider(provider)]; !ok {
+			continue
+		}
+		if _, ok := m.executorLocked(provider); !ok || !m.authSupportsRouteModel(registryRef, candidate, model) {
+			continue
+		}
+		switch eligibility.accessDenial(candidate) {
+		case "":
+			return err
+		case config.CodexAccessPermissionDenied:
+			denied = true
+		case config.CodexAccessAllocationMissing:
+			missingAllocation = true
+		case config.CodexAccessPolicyUnavailable:
+			policyUnavailable = true
+		case "upstream_oauth_setup_required":
+			oauthSetupRequired = true
+		}
+	}
+	switch {
+	case missingAllocation:
+		return &clienterror.GatewayError{Code: config.CodexAccessAllocationMissing, Message: "No Codex quota is allocated to this client for the requested provider", Status: http.StatusForbidden}
+	case policyUnavailable:
+		return &clienterror.GatewayError{Code: config.CodexAccessPolicyUnavailable, Message: "The requested Codex provider needs an enabled quota policy and a local budget", Status: http.StatusServiceUnavailable}
+	case oauthSetupRequired:
+		return &clienterror.GatewayError{Code: "upstream_oauth_setup_required", Message: "The requested OAuth provider requires setup in Authentication Files", Status: http.StatusServiceUnavailable}
+	case denied:
+		return &Error{Code: config.CodexAccessPermissionDenied, Message: "This client is not allowed to use the requested provider", HTTPStatus: http.StatusForbidden}
+	default:
+		return err
+	}
 }
 
 func (m *Manager) syncSchedulerFromSnapshot(auths []*Auth) {
@@ -2149,7 +2227,8 @@ func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model s
 	opts.Metadata[cliproxyexecutor.SessionAffinityModelMetadataKey] = model
 
 	if m.hasPluginScheduler() || !m.useSchedulerFastPath() {
-		return m.pickNextMixedLegacy(ctx, providers, model, opts, tried)
+		selected, executor, provider, err := m.pickNextMixedLegacy(ctx, providers, model, opts, tried)
+		return selected, executor, provider, m.explainAuthPolicyFailure(ctx, providers, model, opts, tried, err)
 	}
 
 	eligibleProviders := make([]string, 0, len(providers))
@@ -2206,7 +2285,7 @@ func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model s
 	}
 	if errPick != nil {
 		m.warnLogAuthUnavailable(ctx, eligibleProviders, model, opts, tried, errPick)
-		return nil, nil, "", errPick
+		return nil, nil, "", m.explainAuthPolicyFailure(ctx, eligibleProviders, model, opts, tried, errPick)
 	}
 	if selected == nil {
 		return nil, nil, "", &Error{Code: "auth_not_found", Message: "selector returned no auth"}

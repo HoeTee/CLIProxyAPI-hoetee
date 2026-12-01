@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/tidwall/gjson"
 )
@@ -14,6 +15,39 @@ import (
 // StatusClientClosedRequest is the nginx-style status used when the client
 // aborts the request before the proxy finishes (context.Canceled).
 const StatusClientClosedRequest = 499
+
+// GatewayError carries an actionable response whose message is safe for clients.
+type GatewayError struct {
+	Code      string
+	Message   string
+	Status    int
+	Retryable bool
+	RetryAt   time.Time
+}
+
+func (e *GatewayError) Error() string   { return e.Message }
+func (e *GatewayError) StatusCode() int { return e.Status }
+
+func QuotaPluginUnavailable(id string) *GatewayError {
+	return &GatewayError{
+		Status: http.StatusServiceUnavailable, Code: "quota_plugin_unavailable",
+		Message: "Required quota plugin " + id + " is unavailable. Check that the matching plugin is mounted and enabled.",
+	}
+}
+
+func QuotaPluginIncompatible(id string) *GatewayError {
+	return &GatewayError{
+		Status: http.StatusServiceUnavailable, Code: "quota_plugin_incompatible",
+		Message: "Quota plugin " + id + " does not support the configured accounting contract. Mount the plugin built with this server.",
+	}
+}
+
+func (e *GatewayError) RetryAfter() *time.Duration {
+	if wait := time.Until(e.RetryAt); wait > 0 {
+		return &wait
+	}
+	return nil
+}
 
 var requestFaultCodes = map[string]struct{}{
 	"cyber_policy":                {},

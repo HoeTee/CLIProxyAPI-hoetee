@@ -19,7 +19,7 @@ func Register(cfg *sdkconfig.SDKConfig) {
 	}
 
 	entries := normalizeEntries(cfg)
-	if len(entries) == 0 {
+	if len(entries) == 0 && !cfg.RequireAPIKey {
 		sdkaccess.UnregisterProvider(sdkaccess.AccessProviderTypeConfigAPIKey)
 		return
 	}
@@ -64,9 +64,6 @@ func (p *provider) Identifier() string {
 
 func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
 	if p == nil {
-		return nil, sdkaccess.NewNotHandledError()
-	}
-	if len(p.keys) == 0 {
 		return nil, sdkaccess.NewNotHandledError()
 	}
 	authHeader := r.Header.Get("Authorization")

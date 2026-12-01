@@ -5,11 +5,13 @@ package cliproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	configaccess "github.com/router-for-me/CLIProxyAPI/v7/internal/access/config_access"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
@@ -332,6 +334,15 @@ func (s *Service) runtimeAuthSyncHook() coreauth.PostAuthHook {
 		// claimed this revision, handleAuthUpdate waits for that registration to finish.
 		syncCtx := coreauth.WithSkipPersist(context.Background())
 		s.handleAuthUpdate(syncCtx, update)
-		return nil
+		errRegistration := registry.GetGlobalRegistry().ClientRegistrationError(auth.ID)
+		var conflict *registry.ModelNamespaceConflictError
+		if errors.As(errRegistration, &conflict) && s.coreManager != nil {
+			for _, existing := range s.coreManager.List() {
+				if existing.OAuthProviderID() == conflict.Owner && existing.OAuthProviderName() != "" {
+					return &registry.ModelNamespaceConflictError{Model: conflict.Model, Owner: existing.OAuthProviderName()}
+				}
+			}
+		}
+		return errRegistration
 	}
 }

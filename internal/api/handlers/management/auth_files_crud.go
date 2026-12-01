@@ -34,6 +34,14 @@ func (h *Handler) DownloadAuthFile(c *gin.Context) {
 		return
 	}
 	full := filepath.Join(h.cfg.AuthDir, name)
+	if h.isInternalStateFilePath(full) {
+		c.JSON(http.StatusForbidden, gin.H{"error": errInternalAuthStateFile.Error()})
+		return
+	}
+	if protectedPlanAuthFile(full, nil) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "official Plan credentials are unavailable through legacy auth-file APIs"})
+		return
+	}
 	data, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -41,6 +49,14 @@ func (h *Handler) DownloadAuthFile(c *gin.Context) {
 		} else {
 			c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read file: %v", err)})
 		}
+		return
+	}
+	if protectedPlanAuthFile(full, data) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "official Plan credentials are unavailable through legacy auth-file APIs"})
+		return
+	}
+	if _, errCredential := h.buildAuthFromFileData(full, data); errCredential != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": errInternalAuthStateFile.Error()})
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", name))
@@ -62,6 +78,10 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 	}
 	if len(fileHeaders) == 1 {
 		if _, errUpload := h.storeUploadedAuthFile(ctx, fileHeaders[0]); errUpload != nil {
+			if errors.Is(errUpload, errInternalAuthStateFile) {
+				c.JSON(http.StatusForbidden, gin.H{"error": errUpload.Error()})
+				return
+			}
 			if errors.Is(errUpload, errAuthFileMustBeJSON) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "file must be .json"})
 				return
@@ -122,7 +142,11 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 		return
 	}
 	if err = h.writeAuthFile(ctx, filepath.Base(name), data); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
+		status := http.StatusInternalServerError
+		if errors.Is(err, errInternalAuthStateFile) {
+			status = http.StatusForbidden
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(200, gin.H{"status": "ok"})
@@ -151,6 +175,12 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 				continue
 			}
 			full := filepath.Join(h.cfg.AuthDir, name)
+			if _, errCredential := h.buildAuthFromFileData(full, nil); errCredential != nil {
+				continue
+			}
+			if protectedPlanAuthFile(full, nil) {
+				continue
+			}
 			if !filepath.IsAbs(full) {
 				if abs, errAbs := filepath.Abs(full); errAbs == nil {
 					full = abs
@@ -259,7 +289,15 @@ func (h *Handler) storeUploadedAuthFile(ctx context.Context, file *multipart.Fil
 }
 
 func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) error {
+	h.clientChangeMu.Lock()
+	defer h.clientChangeMu.Unlock()
 	dst := filepath.Join(h.cfg.AuthDir, filepath.Base(name))
+	if h.isInternalStateFilePath(dst) {
+		return errInternalAuthStateFile
+	}
+	if protectedPlanAuthFile(dst, data) {
+		return fmt.Errorf("official Plan credentials cannot be uploaded through legacy auth-file APIs")
+	}
 	if !filepath.IsAbs(dst) {
 		if abs, errAbs := filepath.Abs(dst); errAbs == nil {
 			dst = abs
@@ -269,11 +307,19 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	if err != nil {
 		return err
 	}
+	h.mu.Lock()
+	if errNames := h.validateProviderNamespaces(h.cfg, auth); errNames != nil {
+		h.mu.Unlock()
+		return errNames
+	}
 	if errWrite := os.WriteFile(dst, data, 0o600); errWrite != nil {
+		h.mu.Unlock()
 		return fmt.Errorf("failed to write file: %w", errWrite)
 	}
-	if err := h.upsertAuthRecord(ctx, auth); err != nil {
-		return err
+	errUpsert := h.upsertAuthRecord(ctx, auth)
+	h.mu.Unlock()
+	if errUpsert != nil {
+		return errUpsert
 	}
 	if h.postAuthPersistHook != nil {
 		if errHook := h.postAuthPersistHook(ctx, auth); errHook != nil {
@@ -353,6 +399,12 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	targetPath := filepath.Join(h.cfg.AuthDir, filepath.Base(name))
 	targetID := ""
 	if targetAuth := h.findAuthForDelete(name); targetAuth != nil {
+		if h.isNonCredentialAuth(targetAuth) {
+			return "", http.StatusForbidden, errInternalAuthStateFile
+		}
+		if coreauth.IsProtectedPlanAuth(targetAuth) {
+			return "", http.StatusForbidden, fmt.Errorf("official Plan connections require their separate management API")
+		}
 		if !isPluginVirtualSourceDelete(name, targetAuth) {
 			return filepath.Base(name), http.StatusConflict, errPluginVirtualAuth
 		}
@@ -365,6 +417,15 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 		if abs, errAbs := filepath.Abs(targetPath); errAbs == nil {
 			targetPath = abs
 		}
+	}
+	if protectedPlanAuthFile(targetPath, nil) {
+		return "", http.StatusForbidden, fmt.Errorf("official Plan credentials are unavailable through legacy auth-file APIs")
+	}
+	if _, errCredential := h.buildAuthFromFileData(targetPath, nil); errCredential != nil {
+		if errors.Is(errCredential, os.ErrNotExist) {
+			return filepath.Base(name), http.StatusNotFound, errAuthFileNotFound
+		}
+		return "", http.StatusForbidden, errInternalAuthStateFile
 	}
 	if errRemove := os.Remove(targetPath); errRemove != nil {
 		if os.IsNotExist(errRemove) {
@@ -470,6 +531,12 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 	if path == "" {
 		return nil, fmt.Errorf("auth path is empty")
 	}
+	if h.isInternalStateFilePath(path) {
+		return nil, errInternalAuthStateFile
+	}
+	if protectedPlanAuthFile(path, data) {
+		return nil, fmt.Errorf("official Plan credentials cannot be imported through legacy auth-file APIs")
+	}
 	if data == nil {
 		var err error
 		data, err = os.ReadFile(path)
@@ -499,10 +566,11 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 	auth := (*coreauth.Auth)(nil)
 	if h != nil && h.cfg != nil {
 		sctx := &synthesizer.SynthesisContext{
-			Config:      h.cfg,
-			AuthDir:     h.cfg.AuthDir,
-			Now:         time.Now(),
-			IDGenerator: synthesizer.NewStableIDGenerator(),
+			Config:           h.cfg,
+			AuthDir:          h.cfg.AuthDir,
+			Now:              time.Now(),
+			IDGenerator:      synthesizer.NewStableIDGenerator(),
+			PluginAuthParser: h.pluginHost,
 		}
 		generated, errSynthesize := synthesizer.SynthesizeAuthFile(sctx, path, data)
 		if errSynthesize != nil {
@@ -513,6 +581,9 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 		}
 	}
 	if auth == nil {
+		if typeValue, _ := metadata["type"].(string); strings.TrimSpace(typeValue) == "" {
+			return nil, errInternalAuthStateFile
+		}
 		auth = &coreauth.Auth{
 			ID:       authID,
 			Provider: provider,

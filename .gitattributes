@@ -1,0 +1,2 @@
+*.sh text eol=lf
+static/management.html text eol=lf

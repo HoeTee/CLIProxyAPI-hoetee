@@ -46,7 +46,7 @@ func TestCodexExecutorDropsInvalidReasoningEncryptedContentFromFinalRequest(t *t
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), newCodexSignatureTestAuth(server.URL), cliproxyexecutor.Request{
 		Model: "gpt-5.4",
 		Payload: []byte(`{"model":"gpt-5.4","input":[` +
@@ -96,7 +96,7 @@ func TestCodexExecutorExecuteStreamDropsInvalidReasoningEncryptedContentFromFina
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	result, err := executor.ExecuteStream(context.Background(), newCodexSignatureTestAuth(server.URL), cliproxyexecutor.Request{
 		Model:   "gpt-5.4",
 		Payload: []byte(`{"model":"gpt-5.4","stream":true,"input":[{"id":"rs_bad","type":"reasoning","encrypted_content":"bad","summary":[]}]}`),
@@ -127,7 +127,7 @@ func TestCodexExecutorCompactDropsInvalidReasoningEncryptedContentFromFinalReque
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), newCodexSignatureTestAuth(server.URL), cliproxyexecutor.Request{
 		Model:   "gpt-5.4",
 		Payload: []byte(`{"model":"gpt-5.4","input":[{"id":"rs_bad","type":"reasoning","encrypted_content":"bad","summary":[]}]}`),
@@ -172,7 +172,7 @@ func TestCodexExecutorPreservesReasoningTextForCompatModelInResponsesRequest(t *
 			},
 		},
 	}
-	executor := NewCodexExecutor(cfg)
+	executor := newLegacyCodexProtocolFixture(cfg)
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -239,7 +239,7 @@ func TestCodexExecutorExecuteStreamPreservesReasoningTextForCompatModelInRespons
 			},
 		},
 	}
-	executor := NewCodexExecutor(cfg)
+	executor := newLegacyCodexProtocolFixture(cfg)
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -307,7 +307,7 @@ func TestCodexExecutorCompactPreservesReasoningTextForCompatModelInResponsesRequ
 			},
 		},
 	}
-	executor := NewCodexExecutor(cfg)
+	executor := newLegacyCodexProtocolFixture(cfg)
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -374,7 +374,7 @@ func TestCodexExecutorHonorsAuthoritativeResolvedModelInfoIsCompatFalse(t *testi
 			},
 		},
 	}
-	executor := NewCodexExecutor(cfg)
+	executor := newLegacyCodexProtocolFixture(cfg)
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -441,7 +441,7 @@ func TestCodexExecutorDisambiguatesConfigIndex(t *testing.T) {
 			},
 		},
 	}
-	executor := NewCodexExecutor(cfg)
+	executor := newLegacyCodexProtocolFixture(cfg)
 
 	// Auth pointing to index 1 (IsCompat: true)
 	authCompat := &cliproxyauth.Auth{

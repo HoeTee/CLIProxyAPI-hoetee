@@ -97,7 +97,7 @@ func TestExecuteStream_BootstrapOverload_SkipsConsecutiveOverloadedCredentials(t
 	})
 
 	result, err := m.ExecuteStream(context.Background(), []string{"codex"},
-		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, cliproxyexecutor.Options{})
+		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if err != nil {
 		t.Fatalf("expected the request to survive three overloaded credentials: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestExecuteStream_BootstrapCapacity_SkipsConsecutiveOverloadedCredentials(t
 	})
 
 	result, err := m.ExecuteStream(context.Background(), []string{"codex"},
-		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, cliproxyexecutor.Options{})
+		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if err != nil {
 		t.Fatalf("expected the request to survive three at-capacity credentials: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestExecuteStream_BootstrapOverload_StopsAtCredentialBudget(t *testing.T) {
 	go func() {
 		defer close(done)
 		_, _ = m.ExecuteStream(context.Background(), []string{"codex"},
-			cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, cliproxyexecutor.Options{})
+			cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	}()
 	select {
 	case <-done:

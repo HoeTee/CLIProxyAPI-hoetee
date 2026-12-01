@@ -44,6 +44,7 @@ import (
 
 var (
 	Version           = "dev"
+	BuildImage        = ""
 	Commit            = "none"
 	BuildDate         = "unknown"
 	DefaultConfigPath = ""
@@ -52,7 +53,8 @@ var (
 // init initializes the shared logger setup.
 func init() {
 	logging.SetupBaseLogger()
-	buildinfo.Version = Version
+	buildinfo.Version = buildinfo.ResolveVersion(Version, BuildImage)
+	buildinfo.BuildImage = BuildImage
 	buildinfo.Commit = Commit
 	buildinfo.BuildDate = BuildDate
 }
@@ -756,6 +758,7 @@ func main() {
 		if localModel && (!tuiMode || standalone) {
 			log.Info("Local model mode: using embedded model catalogs, remote model updates disabled")
 		}
+		cfg.LocalModelCatalog = localModel
 		if tuiMode {
 			if standalone {
 				// Standalone mode: start an embedded local server and connect TUI client to it.

@@ -373,7 +373,7 @@ func TestCustomMagicHeaders_Codex(t *testing.T) {
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{
+	executor := newLegacyCodexProtocolFixture(&config.Config{
 		Codex: config.CodexConfig{
 			DisableCodexCloaking: true,
 		},
@@ -598,7 +598,7 @@ func TestCustomMagicHeaders_CPASessionID_Codex(t *testing.T) {
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{
+	executor := newLegacyCodexProtocolFixture(&config.Config{
 		Codex: config.CodexConfig{
 			DisableCodexCloaking: true,
 		},

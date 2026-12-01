@@ -26,7 +26,7 @@ func TestCodexExecutorExecuteNormalizesNullInstructions(t *testing.T) {
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{Attributes: map[string]string{
 		"base_url": server.URL,
 		"api_key":  "test",
@@ -65,7 +65,7 @@ func TestCodexExecutorExecuteStreamNormalizesNullInstructions(t *testing.T) {
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{Attributes: map[string]string{
 		"base_url": server.URL,
 		"api_key":  "test",
@@ -95,7 +95,7 @@ func TestCodexExecutorExecuteStreamNormalizesNullInstructions(t *testing.T) {
 }
 
 func TestCodexExecutorCountTokensTreatsNullInstructionsAsEmpty(t *testing.T) {
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 
 	nullResp, err := executor.CountTokens(context.Background(), nil, cliproxyexecutor.Request{
 		Model:   "gpt-5.4",

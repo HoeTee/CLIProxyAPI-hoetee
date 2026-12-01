@@ -1,0 +1,102 @@
+{
+  "coverage_start": "2026-01-11T14:00:00+08:00",
+  "identity_coverage": {
+    "unknown_usage": false
+  },
+  "token_coverage": {
+    "observations": 6,
+    "input_reported": 6,
+    "output_reported": 6,
+    "cached_reported": 0,
+    "requests_without_observation": 1
+  },
+  "totals": {
+    "calls": 7,
+    "succeeded": 7,
+    "failed": 0,
+    "rejected": 0,
+    "canceled": 0,
+    "imported": 0,
+    "input_tokens": 101,
+    "output_tokens": 29
+  },
+  "tenant_clients": [
+    {
+      "tenant_id": "union_staff",
+      "client_id": "example_1",
+      "user_name": "\u793a\u4f8b\u7528\u6237 1",
+      "calls": 3,
+      "succeeded": 3,
+      "failed": 0,
+      "canceled": 0,
+      "rejected": 0,
+      "input_tokens": 34,
+      "output_tokens": 6,
+      "charged_calls": 3,
+      "token_coverage": {
+        "observations": 3,
+        "input_reported": 3,
+        "output_reported": 3,
+        "cached_reported": 0,
+        "requests_without_observation": 0
+      }
+    },
+    {
+      "tenant_id": "union_staff",
+      "client_id": "example_2",
+      "user_name": "\u793a\u4f8b\u7528\u6237 2",
+      "calls": 2,
+      "succeeded": 2,
+      "failed": 0,
+      "canceled": 0,
+      "rejected": 0,
+      "input_tokens": 54,
+      "output_tokens": 18,
+      "charged_calls": 2,
+      "token_coverage": {
+        "observations": 2,
+        "input_reported": 2,
+        "output_reported": 2,
+        "cached_reported": 0,
+        "requests_without_observation": 0
+      }
+    },
+    {
+      "tenant_id": "union_staff",
+      "client_id": "example_3",
+      "user_name": "\u793a\u4f8b\u7528\u6237 3",
+      "calls": 2,
+      "succeeded": 2,
+      "failed": 0,
+      "canceled": 0,
+      "rejected": 0,
+      "input_tokens": 13,
+      "output_tokens": 5,
+      "charged_calls": 2,
+      "token_coverage": {
+        "observations": 1,
+        "input_reported": 1,
+        "output_reported": 1,
+        "cached_reported": 0,
+        "requests_without_observation": 1
+      }
+    }
+  ],
+  "billing": [
+    {
+      "client_id": "example_1",
+      "unit": "points",
+      "charged": "2.50"
+    },
+    {
+      "client_id": "example_2",
+      "unit": "points",
+      "charged": "1.75"
+    },
+    {
+      "client_id": "example_3",
+      "unit": "points",
+      "charged": "0.75"
+    }
+  ]
+}

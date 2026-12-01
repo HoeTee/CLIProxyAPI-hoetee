@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/provideridentity"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 )
@@ -18,6 +20,19 @@ func ClientCanSeeModel(c *gin.Context, model string) bool {
 	allowed := metadata[sdkaccess.ClientProvidersMetadataKey]
 	if allowed == "" {
 		return true
+	}
+	scopes := registry.GetGlobalRegistry().GetModelProviderScopes(strings.TrimPrefix(model, "models/"))
+	if len(scopes) > 0 {
+		for _, scope := range scopes {
+			if provideridentity.Valid(scope.Owner) || scope.Owner == "codex" || strings.HasPrefix(scope.Owner, "codex-pool-") {
+				if sdkaccess.ClientExplicitlyAllowsProvider(allowed, scope.Owner) || sdkaccess.ClientExplicitlyAllowsProvider(allowed, scope.Provider) {
+					return true
+				}
+			} else if sdkaccess.ClientAllowsProvider(allowed, scope.Provider) {
+				return true
+			}
+		}
+		return false
 	}
 	for _, provider := range util.GetProviderName(strings.TrimPrefix(model, "models/")) {
 		if sdkaccess.ClientAllowsProvider(allowed, provider) {

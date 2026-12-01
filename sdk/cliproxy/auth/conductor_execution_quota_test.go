@@ -80,14 +80,14 @@ func TestExecutionAttemptsDoNotReuseQuotaResponseHeaders(t *testing.T) {
 		{
 			name: "non-stream",
 			run: func(manager *Manager, ctx context.Context, model string) error {
-				_, errExecute := manager.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+				_, errExecute := manager.Execute(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 				return errExecute
 			},
 		},
 		{
 			name: "stream",
 			run: func(manager *Manager, ctx context.Context, model string) error {
-				_, errExecute := manager.ExecuteStream(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{Stream: true})
+				_, errExecute := manager.ExecuteStream(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{Stream: true}))
 				return errExecute
 			},
 		},

@@ -13,13 +13,13 @@ func TestCodexWebsocketsExecutor_CloseAllReleasesSessions(t *testing.T) {
 	delete(globalCodexWebsocketSessionStore.sessions, sessionID)
 	globalCodexWebsocketSessionStore.mu.Unlock()
 
-	exec1 := NewCodexWebsocketsExecutor(nil)
+	exec1 := newLegacyCodexWebsocketProtocolFixture(nil)
 	sess1 := exec1.getOrCreateSession(sessionID)
 	if sess1 == nil {
 		t.Fatalf("expected session to be created")
 	}
 
-	exec2 := NewCodexWebsocketsExecutor(nil)
+	exec2 := newLegacyCodexWebsocketProtocolFixture(nil)
 	sess2 := exec2.getOrCreateSession(sessionID)
 	if sess2 == nil {
 		t.Fatalf("expected session to be available across executors")

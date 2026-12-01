@@ -1,0 +1,128 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const html = fs.readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
+const script = html.match(/(\(function \(root, factory\)[\s\S]*?)<\/script>/);
+const context = vm.createContext({AbortController});
+vm.runInContext(script[1], context);
+
+async function testSwitch() {
+  const requests = [];
+  const board = context.UsageLiveLogic.createLiveBoard({
+    canFetch: scope => Boolean(scope),
+    fetch: (period, signal, scope) => new Promise(resolve => requests.push({period, signal, scope, resolve})),
+  });
+  const oldScope = {provider: "codex", tenant: "union_staff"};
+  const newScope = {provider: "glm-coding-plan", tenant: "ops"};
+  const old = board.setScope(oldScope);
+  const fresh = board.setScope(newScope);
+  assert.ok(requests[0].signal.aborted);
+  assert.equal(board.view().data.users.length, 0);
+  requests[1].resolve({period: "today", ...newScope, users: [{id: "bob"}]});
+  await fresh.promise;
+  requests[0].resolve({period: "today", ...oldScope, users: [{id: "alice"}]});
+  await old.promise;
+  assert.equal(board.view().data.tenant, "ops");
+  assert.equal(board.view().data.users[0].id, "bob");
+
+  const switched = board.setScope(oldScope);
+  requests[2].resolve({period: "today", ...newScope, users: [{id: "bob"}]});
+  await switched.promise;
+  assert.equal(board.view().requestFailed, true);
+  assert.equal(board.view().data.users.length, 0);
+  console.log("Scope switch aborts stale requests and rejects mismatched responses");
+}
+
+async function testTenantOptionsFollowProvider() {
+  const makeSelect = () => ({
+    value: "", dataset: {}, options: [],
+    add(option) {
+      option.remove = () => { this.options = this.options.filter(entry => entry !== option); };
+      this.options.push(option);
+    },
+    addEventListener(name, listener) { this[name] = listener; },
+  });
+  const providerSelect = makeSelect();
+  const tenantSelect = makeSelect();
+  const requests = [];
+  const scopes = [];
+  const providers = ["codex", "glm", "deepseek"].map(id => ({id, name: id}));
+  const ui = vm.createContext({
+    providerSelect, tenantSelect, AbortController, URLSearchParams,
+    Option: function (label, value) { Object.assign(this, {label, value}); },
+    location: {origin: "http://localhost"}, visible: true, language: "zh",
+    scopeOptions: null, selectedScope: null, optionsPending: null, scopeNotice: "",
+    scopeStatus: {}, openId: null, detailUserId: null, metric: "calls", tr: zh => zh,
+    motion: {snapAll() {}}, board: {setScope: scope => scopes.push(scope)},
+    fetch: (url, {signal}) => new Promise(resolve => requests.push({url: new URL(url), signal, resolve})),
+  });
+  const start = html.indexOf("  function selectScope() {");
+  vm.runInContext(html.slice(start, html.indexOf("  languageToggle.addEventListener", start)), ui);
+  const respond = async (request, provider, ids) => {
+    const tenants = ids.map(id => ({id, name: id}));
+    request.resolve({ok: true, json: async () => ({providers, tenants, defaults: {provider, tenant: ids[0]}})});
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const tenantIDs = () => tenantSelect.options.map(option => option.value).filter(Boolean);
+
+  vm.runInContext("refreshOptions()", ui);
+  assert.equal(requests[0].url.searchParams.get("provider"), "");
+  await respond(requests[0], "codex", ["union_staff", "awardees"]);
+  assert.deepEqual(tenantIDs(), ["union_staff", "awardees"]);
+  assert.equal(scopes.at(-1).tenant, "union_staff");
+
+  providerSelect.value = "glm";
+  providerSelect.change();
+  assert.deepEqual(tenantIDs(), []);
+  assert.equal(scopes.at(-1), null);
+  assert.equal(requests[1].url.searchParams.get("provider"), "glm");
+
+  providerSelect.value = "deepseek";
+  providerSelect.change();
+  assert.ok(requests[1].signal.aborted);
+  await respond(requests[2], "deepseek", ["ops"]);
+  await respond(requests[1], "glm", ["awardees"]);
+  assert.deepEqual(tenantIDs(), ["ops"]);
+  assert.equal(scopes.at(-1).provider, "deepseek");
+  assert.equal(scopes.at(-1).tenant, "ops");
+  console.log("Provider selector loads matching tenants and ignores stale options");
+}
+
+async function testOlderPeriodCache() {
+  const scope = {provider: "glm-coding-plan", tenant: "ops"};
+  const requests = [];
+  const board = context.UsageLiveLogic.createLiveBoard({
+    period: "week",
+    canFetch: active => Boolean(active),
+    fetch: period => new Promise(resolve => requests.push({period, resolve})),
+  });
+  const respond = (period, to, calls) => {
+    const request = requests.at(-1);
+    assert.equal(request.period, period);
+    request.resolve({...scope, period, to, users: [{id: "bob", calls}]});
+    return board.store[period].inflight.promise;
+  };
+  board.setScope(scope);
+  await respond("week", "2026-12-01T10:00:00+08:00", 0);
+  board.setPeriod("today");
+  await respond("today", "2026-12-01T10:00:10+08:00", 1);
+  board.setPeriod("week");
+  assert.equal(requests.length, 3);
+  assert.equal(board.view().loading, true);
+  assert.equal(board.view().data.users.length, 0);
+  await respond("week", "2026-12-01T10:00:10+08:00", 1);
+  assert.equal(board.view().data.users[0].calls, 1);
+  board.setPeriod("today");
+  assert.equal(requests.length, 3);
+  assert.equal(board.view().data.users[0].calls, 1);
+  console.log("Period switch refreshes an older cutoff and reuses a matching cutoff");
+}
+
+Promise.all([testSwitch(), testTenantOptionsFollowProvider(), testOlderPeriodCache()]).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -85,7 +85,7 @@ func TestManagerAliasQuotaFailoverWithUnobservedTargetModel(t *testing.T) {
 					}
 					return
 				case "execute":
-					response, errExecute := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, cliproxyexecutor.Options{})
+					response, errExecute := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 					if errExecute != nil {
 						t.Fatal(errExecute)
 					}
@@ -93,7 +93,7 @@ func TestManagerAliasQuotaFailoverWithUnobservedTargetModel(t *testing.T) {
 						t.Fatalf("response = %s, want healthy lower-priority account", response.Payload)
 					}
 				case "stream":
-					result, errStream := manager.ExecuteStream(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, cliproxyexecutor.Options{Stream: true})
+					result, errStream := manager.ExecuteStream(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: routeModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{Stream: true}))
 					if errStream != nil {
 						t.Fatal(errStream)
 					}
@@ -179,8 +179,7 @@ func TestManagerExecute_ModelAliasRequestNotBlockedByOtherModelQuotaCooldown(t *
 	resp, errExecute := manager.Execute(
 		context.Background(),
 		[]string{provider},
-		cliproxyexecutor.Request{Model: requestModel},
-		cliproxyexecutor.Options{},
+		cliproxyexecutor.Request{Model: requestModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}),
 	)
 	if errExecute != nil {
 		t.Fatalf("Execute() error = %v, want success", errExecute)
@@ -326,8 +325,7 @@ func TestManagerExecute_ModelAliasRequestBlockedWhenTargetModelInQuotaCooldown(t
 	_, errExecute := manager.Execute(
 		context.Background(),
 		[]string{provider},
-		cliproxyexecutor.Request{Model: requestModel},
-		cliproxyexecutor.Options{},
+		cliproxyexecutor.Request{Model: requestModel}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}),
 	)
 	if errExecute == nil {
 		t.Fatal("Execute() error = nil, want cooldown error")

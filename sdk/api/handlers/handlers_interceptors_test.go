@@ -131,6 +131,17 @@ type interceptorCaptureExecutor struct {
 	stream       func(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error)
 }
 
+// This trusted fixture tests interceptor behavior; native quota enforcement is
+// verified separately with real executors and durable journals.
+func (*interceptorCaptureExecutor) ManagedQuotaContractVersion() int { return 2 }
+
+func interceptorFixtureContext() context.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set("accessMetadata", map[string]string{"client_id": "interceptor-fixture"})
+	return context.WithValue(context.Background(), "gin", c)
+}
+
 func (e *interceptorCaptureExecutor) Identifier() string {
 	if e.provider != "" {
 		return e.provider
@@ -208,7 +219,7 @@ func newInterceptorHandler(t *testing.T, model string, executor *interceptorCapt
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": model + "@example.com"},
 	}
-	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+	if _, errRegister := manager.Register(interceptorFixtureContext(), auth); errRegister != nil {
 		t.Fatalf("manager.Register(): %v", errRegister)
 	}
 	registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
@@ -222,13 +233,14 @@ func contextWithHeaders(headers http.Header) context.Context {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
+	c.Set("accessMetadata", map[string]string{"client_id": "interceptor-fixture"})
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	for key, values := range headers {
 		for _, value := range values {
 			c.Request.Header.Add(key, value)
 		}
 	}
-	return context.WithValue(context.Background(), "gin", c)
+	return context.WithValue(interceptorFixtureContext(), "gin", c)
 }
 
 // contextWithQuery builds a context whose embedded gin request carries the given
@@ -238,17 +250,18 @@ func contextWithQuery(query url.Values) context.Context {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
+	c.Set("accessMetadata", map[string]string{"client_id": "interceptor-fixture"})
 	target := "/v1/chat/completions"
 	if encoded := query.Encode(); encoded != "" {
 		target = target + "?" + encoded
 	}
 	c.Request = httptest.NewRequest(http.MethodPost, target, nil)
-	return context.WithValue(context.Background(), "gin", c)
+	return context.WithValue(interceptorFixtureContext(), "gin", c)
 }
 
 func TestRequestLifecycleTrackerUsesUniqueExecutionIDs(t *testing.T) {
 	handler := NewBaseAPIHandlers(nil, nil)
-	ctx := logging.WithRequestID(context.Background(), "trace-1")
+	ctx := logging.WithRequestID(interceptorFixtureContext(), "trace-1")
 	first := handler.newRequestLifecycleTracker(ctx, "openai", "model", "model", false, nil, "")
 	second := handler.newRequestLifecycleTracker(ctx, "openai", "model", "model", false, nil, "")
 	if first.requestID() == "" || second.requestID() == "" || first.requestID() == second.requestID() {
@@ -280,7 +293,7 @@ func TestHandlerRequestInterceptorTerminatesBeforeAuth(t *testing.T) {
 		},
 	})
 
-	body, headers, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
+	body, headers, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
 	if body != nil || headers != nil {
 		t.Fatalf("terminated response body = %q, headers = %#v", body, headers)
 	}
@@ -330,7 +343,7 @@ func TestHandlerRequestInterceptorTerminatesAfterAuth(t *testing.T) {
 		},
 	})
 
-	_, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
+	_, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
 	if errMsg == nil || !errMsg.DirectResponse || errMsg.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("termination error = %#v", errMsg)
 	}
@@ -369,9 +382,9 @@ func TestHandlerAfterAuthTerminationSkipsCountAndStreamExecutors(t *testing.T) {
 
 			var errMsg *interfaces.ErrorMessage
 			if operation == "count" {
-				_, _, errMsg = handler.ExecuteCountWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
+				_, _, errMsg = handler.ExecuteCountWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
 			} else {
-				dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`","stream":true}`), "")
+				dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`","stream":true}`), "")
 				if dataChan != nil {
 					t.Fatal("terminated stream returned a data channel")
 				}
@@ -415,7 +428,7 @@ func TestHandlerLifecycleCompletesSuccessfulRequestOnce(t *testing.T) {
 		},
 	})
 
-	body, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
+	body, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
 	if errMsg != nil || string(body) != "ok" {
 		t.Fatalf("ExecuteWithAuthManager() body = %q, error = %#v", body, errMsg)
 	}
@@ -442,7 +455,7 @@ func TestHandlerLifecycleCompletesFailedRequest(t *testing.T) {
 		},
 	})
 
-	_, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
+	_, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`"}`), "")
 	if errMsg == nil {
 		t.Fatal("ExecuteWithAuthManager() error = nil")
 	}
@@ -469,7 +482,7 @@ func TestHandlerLifecycleCompletesSuccessfulStreamOnce(t *testing.T) {
 		},
 	})
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(`{"model":"`+model+`","stream":true}`), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(`{"model":"`+model+`","stream":true}`), "")
 	for dataChan != nil || errChan != nil {
 		select {
 		case _, ok := <-dataChan:
@@ -516,7 +529,7 @@ func TestHandlerLifecycleCompletesCanceledStream(t *testing.T) {
 			completions <- completion
 		},
 	})
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(interceptorFixtureContext())
 	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(ctx, "openai", model, []byte(`{"model":"`+model+`","stream":true}`), "")
 	cancel()
 	for dataChan != nil || errChan != nil {
@@ -608,7 +621,7 @@ func TestHandlerSkipsDisabledRequestInterceptorsWithoutCopyingPayload(t *testing
 
 	req := coreexecutor.Request{Model: "disabled-interceptor-model", Payload: payload}
 	opts := coreexecutor.Options{OriginalRequest: payload}
-	gotReq, gotOpts, err := handler.applyRequestInterceptorsBeforeAuth(context.Background(), "openai", req.Model, "test-req", req, opts, "")
+	gotReq, gotOpts, err := handler.applyRequestInterceptorsBeforeAuth(interceptorFixtureContext(), "openai", req.Model, "test-req", req, opts, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -657,7 +670,7 @@ func BenchmarkHandlerRequestInterceptors(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
-					gotReq, gotOpts, _ := handler.applyRequestInterceptorsBeforeAuth(context.Background(), "openai", req.Model, "benchmark-req", req, opts, "")
+					gotReq, gotOpts, _ := handler.applyRequestInterceptorsBeforeAuth(interceptorFixtureContext(), "openai", req.Model, "benchmark-req", req, opts, "")
 					if len(gotReq.Payload) != size.bytes || len(gotOpts.OriginalRequest) != size.bytes {
 						b.Fatal("request payload length changed")
 					}
@@ -681,7 +694,7 @@ func TestHandlerRequestInterceptorEmptyBodyKeepsOriginalPayload(t *testing.T) {
 	})
 
 	originalBody := []byte(fmt.Sprintf(`{"model":%q}`, model))
-	body, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, originalBody, "")
+	body, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, originalBody, "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}
@@ -755,7 +768,7 @@ func TestHandlerRequestInterceptorAfterAuthRewritesExecutorRequest(t *testing.T)
 		},
 	})
 
-	body, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	body, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}
@@ -818,7 +831,7 @@ func TestHandlerResponseInterceptorRewritesSuccessfulNonStreamResponse(t *testin
 		},
 	})
 
-	body, headers, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	body, headers, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}
@@ -856,7 +869,7 @@ func TestHandlerExecutorErrorSkipsResponseInterceptor(t *testing.T) {
 		},
 	})
 
-	body, headers, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	body, headers, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if errMsg == nil {
 		t.Fatal("ExecuteWithAuthManager() error = nil, want upstream error")
 	}
@@ -893,7 +906,7 @@ func TestHandlerStreamExecutorErrorSkipsResponseInterceptors(t *testing.T) {
 		},
 	})
 
-	dataChan, headers, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, headers, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if dataChan != nil || headers != nil {
 		t.Fatalf("stream data/header = %#v/%#v, want nil on execute error", dataChan, headers)
 	}
@@ -942,7 +955,7 @@ func TestHandlerStreamChunkErrorBeforePayloadSkipsResponseInterceptors(t *testin
 		},
 	})
 
-	dataChan, headers, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, headers, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if dataChan == nil || errChan == nil {
 		t.Fatalf("stream data/error channels = %#v/%#v, want non-nil channels", dataChan, errChan)
 	}
@@ -1055,7 +1068,7 @@ func TestHandlerStreamInterceptorRewritesAndDropsChunks(t *testing.T) {
 		},
 	})
 
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	var got []byte
 	for chunk := range dataChan {
 		got = append(got, chunk...)
@@ -1119,7 +1132,7 @@ func TestHandlerStreamInterceptorLegacySchemaClonesRequestBodiesOnPayloadChunks(
 		},
 	})
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	for range dataChan {
 	}
 	for msg := range errChan {
@@ -1162,7 +1175,7 @@ func TestHandlerStreamInterceptorModernSchemaOmitsHistoryOnPayloadChunks(t *test
 		},
 	})
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	for range dataChan {
 	}
 	for msg := range errChan {
@@ -1207,7 +1220,7 @@ func TestHandlerStreamInterceptorLegacySchemaClonesHistoryChunksOnPayloadChunks(
 		},
 	})
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	for range dataChan {
 	}
 	for msg := range errChan {
@@ -1264,7 +1277,7 @@ func TestHandlerStreamInterceptorInitializesHeadersBeforeReturn(t *testing.T) {
 	}
 	resultChan := make(chan streamResult, 1)
 	go func() {
-		dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+		dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 		resultChan <- streamResult{dataChan: dataChan, upstreamHeaders: upstreamHeaders, errChan: errChan}
 	}()
 
@@ -1320,7 +1333,7 @@ func TestHandlerStreamSkipsInterceptorsWhenHostReportsNoStreamInterceptors(t *te
 		},
 	})
 
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	var got []byte
 	for chunk := range dataChan {
 		got = append(got, chunk...)
@@ -1400,7 +1413,7 @@ func TestHandlerStreamInterceptorKeepsReturnedHeadersStableAfterFirstPayload(t *
 		},
 	})
 
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	firstChunk, ok := <-dataChan
 	if !ok {
 		t.Fatal("data channel closed before first chunk")
@@ -1466,7 +1479,7 @@ func TestHandlerStreamInterceptorReturnedHeadersImmutableAfterReturn(t *testing.
 		},
 	})
 
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	dataDone := make(chan struct{})
 	go func() {
 		defer close(dataDone)
@@ -1535,7 +1548,7 @@ func TestHandlerStreamInterceptorInitializesHeadersWithoutPayload(t *testing.T) 
 		},
 	})
 
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	for chunk := range dataChan {
 		if string(chunk) != "payload" {
 			t.Fatalf("stream chunk = %q, want payload", chunk)
@@ -1581,7 +1594,7 @@ func TestHandlerResponseInterceptorSeesRawHeadersWhenPassthroughDisabled(t *test
 		},
 	})
 
-	_, headers, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	_, headers, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}
@@ -1618,7 +1631,7 @@ func TestHandlerWebSocketResponseObserverForwardsToPluginHost(t *testing.T) {
 		},
 	})
 
-	_, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
+	_, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}

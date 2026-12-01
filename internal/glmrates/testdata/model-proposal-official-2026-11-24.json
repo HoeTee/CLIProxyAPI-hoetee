@@ -1,0 +1,49 @@
+{
+  "models": [
+    {
+      "name": "glm-5.4",
+      "input": "4.6",
+      "cached": "1.1",
+      "output": "16",
+      "evidence": "GLM-5.4 \n       4.6 \n       1.1 \n       16"
+    },
+    {
+      "name": "glm-5.3",
+      "input": "6.9",
+      "cached": "1.7",
+      "output": "24",
+      "evidence": "GLM-5.3 \n       6.9 \n       1.7 \n       24"
+    },
+    {
+      "name": "glm-5.3-flash",
+      "input": "~~2.3~~ 1.15",
+      "cached": "~~0.56~~ 0.28",
+      "output": "~~8~~ 4",
+      "evidence": "GLM-5.3-Flash（含视觉理解 MCP） \n       ~~2.3~~ 1.15 \n       ~~0.56~~ 0.28 \n       ~~8~~ 4"
+    }
+  ],
+  "tools": [
+    {
+      "name": "mcp_search",
+      "output": "1.2",
+      "evidence": "联网搜索 \n       — \n       — \n       1.2"
+    },
+    {
+      "name": "mcp_read",
+      "output": "1.2",
+      "evidence": "网页读取 \n       — \n       — \n       1.2"
+    },
+    {
+      "name": "mcp_repo",
+      "output": "1.2",
+      "evidence": "开源仓库 \n       — \n       — \n       1.2"
+    }
+  ],
+  "rules": {
+    "model_formula": "模型消耗积分数=（输入 Token × Input 抵扣系数 + 缓存命中 Token × Cached Input 抵扣系数 + 输出 Token × Output 抵扣系数） / 10000",
+    "tool_formula": "MCP 消耗积分数=调用次数 × Output 抵扣系数",
+    "peak_rule": "高峰时段：每周一至周五的 14:00～18:00 （UTC+8）。",
+    "off_peak_rule": "非高峰时段内，模型调用按基础积分消耗的 50% 抵扣。",
+    "promotion_rule": "**限时活动**：11 月 24 日至 12 月 24 日，调用 GLM-5.3-Flash 所产生的消耗全部按原抵扣系数的 50% 结算，即可用额度为原来的 2 倍。"
+  }
+}

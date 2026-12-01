@@ -468,7 +468,7 @@ func TestHomeRetainedPrefixedRouteRewritesSuffixAndResponse(t *testing.T) {
 		cliproxyexecutor.ExecutionSessionMetadataKey: "prefixed-retained-route",
 		cliproxyexecutor.PinnedAuthMetadataKey:       "prefixed-retained-route-auth",
 	}}
-	for _, model := range []string{"team/alias-a", "team/alias-a(high)"} {
+	for _, model := range []string{"team-alias-a", "team-alias-a(high)"} {
 		response, errExecute := manager.Execute(ctx, []string{"prefixed-retained-route"}, cliproxyexecutor.Request{Model: model}, opts)
 		if errExecute != nil {
 			t.Fatalf("Execute(%q) error = %v", model, errExecute)
@@ -477,7 +477,7 @@ func TestHomeRetainedPrefixedRouteRewritesSuffixAndResponse(t *testing.T) {
 			t.Fatalf("Execute(%q) response = %s, want external response alias", model, got)
 		}
 	}
-	if got := dispatcher.Models(); !reflect.DeepEqual(got, []string{"team/alias-a"}) {
+	if got := dispatcher.Models(); !reflect.DeepEqual(got, []string{"team-alias-a"}) {
 		t.Fatalf("Home RPOP models = %#v, want external canonical route only", got)
 	}
 	if got := executor.Models(); !reflect.DeepEqual(got, []string{"target-a", "target-a(high)"}) {
@@ -486,13 +486,13 @@ func TestHomeRetainedPrefixedRouteRewritesSuffixAndResponse(t *testing.T) {
 	manager.mu.RLock()
 	selection := manager.homeSessionSelections["prefixed-retained-route"][homeSessionSelectionKey{
 		credentialID: "prefixed-retained-route-auth",
-		routeModel:   "team/alias-a",
+		routeModel:   "team-alias-a",
 	}]
 	manager.mu.RUnlock()
 	if selection == nil {
 		t.Fatal("retained selection missing external route key")
 	}
-	retainedAuth := selection.CloneAuthForRoute("team/alias-a(high)")
+	retainedAuth := selection.CloneAuthForRoute("team-alias-a(high)")
 	if got := retainedAuth.Attributes[homeOriginalAliasAttributeKey]; got != "alias-a(high)" {
 		t.Fatalf("retained original alias = %q, want prefix-stripped alias-a(high)", got)
 	}

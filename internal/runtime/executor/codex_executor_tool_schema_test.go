@@ -30,7 +30,7 @@ func TestCodexExecutorSimplifiesComplexOneOfToolSchema(t *testing.T) {
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -142,7 +142,7 @@ func TestCodexExecutorExecuteStream_ZeroTokenIncompleteResponseIsFailure(t *test
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -186,7 +186,7 @@ func TestCodexExecutorExecuteStream_PartialDeltasIncompleteResponseIsSuccessful(
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -234,7 +234,7 @@ func TestCodexExecutorExecuteStream_BufferingPartialDeltasIncompleteResponseIsSu
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{
+	executor := newLegacyCodexProtocolFixture(&config.Config{
 		Codex: config.CodexConfig{
 			StreamBootstrapBuffering: true,
 		},
@@ -286,7 +286,7 @@ func TestCodexExecutorExecuteStream_EmptyDeltaDoesNotBypassZeroTokenFailure(t *t
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		Provider: "codex",
 		Attributes: map[string]string{

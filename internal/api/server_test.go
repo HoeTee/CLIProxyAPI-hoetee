@@ -23,6 +23,7 @@ import (
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
 	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -1242,12 +1243,12 @@ func TestCodexAlphaSearchOptInAPIKeyStripsCredentialPrefix(t *testing.T) {
 	if _, errRegister := server.handlers.AuthManager.Register(context.Background(), credential); errRegister != nil {
 		t.Fatalf("register Codex API key: %v", errRegister)
 	}
-	registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, []*registry.ModelInfo{{ID: "vendor/gpt-5.6-sol"}})
+	registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, []*registry.ModelInfo{{ID: "vendor-gpt-5.6-sol"}})
 	t.Cleanup(func() {
 		registry.GetGlobalRegistry().UnregisterClient(credential.ID)
 	})
 
-	payload := `{"id":"00000000-0000-4000-8000-000000000003","model":"vendor/gpt-5.6-sol","commands":{"search_query":[{"q":"Go programming language official website"}]}}`
+	payload := `{"id":"00000000-0000-4000-8000-000000000003","model":"vendor-gpt-5.6-sol","commands":{"search_query":[{"q":"Go programming language official website"}]}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/alpha/search", strings.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer test-key")
 	rr := httptest.NewRecorder()
@@ -1302,12 +1303,12 @@ func TestCodexAlphaSearchOptInAPIKeyResolvesModelAlias(t *testing.T) {
 	if _, errRegister := server.handlers.AuthManager.Register(context.Background(), credential); errRegister != nil {
 		t.Fatalf("register Codex API key: %v", errRegister)
 	}
-	registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, []*registry.ModelInfo{{ID: "vendor/sol-alias"}})
+	registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, []*registry.ModelInfo{{ID: "vendor-sol-alias"}})
 	t.Cleanup(func() {
 		registry.GetGlobalRegistry().UnregisterClient(credential.ID)
 	})
 
-	payload := `{"model":"vendor/sol-alias","commands":{"search_query":[{"q":"golang"}]}}`
+	payload := `{"model":"vendor-sol-alias","commands":{"search_query":[{"q":"golang"}]}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/alpha/search", strings.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer test-key")
 	rr := httptest.NewRecorder()
@@ -1333,7 +1334,7 @@ func TestCodexAlphaSearchOptInAPIKeyResolvesModelAlias(t *testing.T) {
 }
 
 func TestRewriteCodexAlphaSearchModel(t *testing.T) {
-	original := []byte(`{"id":"search-1","model":"vendor/gpt-5.6-sol","commands":{"search_query":[{"q":"golang"}]}}`)
+	original := []byte(`{"id":"search-1","model":"vendor-gpt-5.6-sol","commands":{"search_query":[{"q":"golang"}]}}`)
 	rewritten := rewriteCodexAlphaSearchModel(original, "gpt-5.6-sol")
 	var payload map[string]json.RawMessage
 	if errUnmarshal := json.Unmarshal(rewritten, &payload); errUnmarshal != nil {
@@ -1778,6 +1779,36 @@ func TestHomeEnabledHidesManagementEndpointsAndControlPanel(t *testing.T) {
 			t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusNotFound, rr.Body.String())
 		}
 	})
+}
+
+func TestManagementControlPanelRestoresCompatibleAsset(t *testing.T) {
+	t.Setenv("MANAGEMENT_STATIC_PATH", "")
+	t.Setenv("WRITABLE_PATH", "")
+	t.Setenv("writable_path", "")
+
+	server := newTestServer(t)
+	server.cfg.RemoteManagement.PanelGitHubRepository = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
+	server.cfg.RemoteManagement.DisableAutoUpdatePanel = true
+
+	staticDir := filepath.Join(filepath.Dir(server.configFilePath), "static")
+	if err := os.MkdirAll(staticDir, 0o755); err != nil {
+		t.Fatalf("failed to create static directory: %v", err)
+	}
+	localPath := filepath.Join(staticDir, "management.html")
+	if err := os.WriteFile(localPath, []byte("<html>incompatible panel</html>"), 0o600); err != nil {
+		t.Fatalf("failed to write incompatible panel: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/management.html?safe-mode=configure", nil)
+	rr := httptest.NewRecorder()
+	server.engine.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	if !managementasset.IsPinnedManagementHTML(localPath) {
+		t.Fatal("management panel was not restored to the compatible release")
+	}
 }
 
 func TestExampleAPIKeySafeModeShowsWarningAndKeepsManagement(t *testing.T) {
@@ -2972,124 +3003,36 @@ func TestServerResponsesStreamingRequestLogCapturesUpstreamSections(t *testing.T
 	}
 }
 
-func TestServerCodexAPIKeyResponsesStreamingRequestLog(t *testing.T) {
+func TestServerLegacyCodexAPIKeyCannotBypassManagedQuota(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-
 	upstreamReceived := make(chan struct{}, 1)
 	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case upstreamReceived <- struct{}{}:
-		default:
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
+		upstreamReceived <- struct{}{}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("data: {\"type\":\"response.output_item.added\"}\n\n"))
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
 	}))
 	defer mockUpstream.Close()
-
-	tmpDir := t.TempDir()
-	logsDir := filepath.Join(tmpDir, "logs")
-	if err := os.MkdirAll(logsDir, 0o700); err != nil {
-		t.Fatalf("failed to create logs dir: %v", err)
-	}
-
-	mockLogger := internallogging.NewFileRequestLogger(true, logsDir, "", 10)
-	server := newTestServerWithOptions(t, WithRequestLoggerFactory(func(*proxyconfig.Config, string) internallogging.RequestLogger {
-		return mockLogger
-	}))
-	server.cfg.RequestLog = true
-	server.cfg.LoggingToFile = true
-
-	codexExec := executor.NewCodexExecutor(server.cfg)
-	server.handlers.AuthManager.RegisterExecutor(codexExec)
-
-	credential := &auth.Auth{
-		ID:       "codex-api-key-test",
-		Provider: "codex",
-		Status:   auth.StatusActive,
-		Attributes: map[string]string{
-			auth.AttributeAPIKey: "test-codex-key",
-			"base_url":           mockUpstream.URL,
-		},
-	}
+	server := newTestServer(t)
+	server.handlers.AuthManager.RegisterExecutor(executor.NewCodexExecutor(server.cfg))
+	credential := &auth.Auth{ID: "codex-api-key-test", Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{auth.AttributeAPIKey: "test-codex-key", "base_url": mockUpstream.URL}}
 	if _, err := server.handlers.AuthManager.Register(context.Background(), credential); err != nil {
-		t.Fatalf("register auth: %v", err)
+		t.Fatal(err)
 	}
 	registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, []*registry.ModelInfo{{ID: "gpt-5-codex"}})
-	t.Cleanup(func() {
-		registry.GetGlobalRegistry().UnregisterClient(credential.ID)
-	})
-
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(credential.ID) })
 	rr := httptest.NewRecorder()
-	body := `{"model":"gpt-5-codex","input":[{"type":"message","role":"user","content":"hello"}],"stream":true}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5-codex","input":"hello","stream":true}`))
 	req.Header.Set("Authorization", "Bearer test-key")
 	req.Header.Set("Content-Type", "application/json")
 	server.engine.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "managed_quota_unavailable") {
+		t.Fatalf("legacy credential escaped managed admission: %d %s", rr.Code, rr.Body.String())
 	}
 	select {
 	case <-upstreamReceived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for upstream request")
-	}
-
-	entries, errReadDir := os.ReadDir(logsDir)
-	if errReadDir != nil {
-		t.Fatalf("read logs dir: %v", errReadDir)
-	}
-	var logPath string
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "v1-responses-") && strings.HasSuffix(entry.Name(), ".log") {
-			logPath = filepath.Join(logsDir, entry.Name())
-			break
-		}
-	}
-	if logPath == "" {
-		t.Fatal("streaming request log was not created in logs dir")
-	}
-	content, errReadLog := os.ReadFile(logPath)
-	if errReadLog != nil {
-		t.Fatalf("read log file: %v", errReadLog)
-	}
-	logText := string(content)
-	apiRequestIdx := strings.Index(logText, "=== API REQUEST 1 ===")
-	if apiRequestIdx == -1 {
-		t.Fatalf("streaming log missing API REQUEST 1:\n%s", logText)
-	}
-	apiResponseIdx := strings.Index(logText, "=== API RESPONSE 1 ===")
-	if apiResponseIdx == -1 {
-		t.Fatalf("streaming log missing API RESPONSE 1:\n%s", logText)
-	}
-	downstreamResponseIdx := strings.Index(logText, "=== RESPONSE ===")
-	if downstreamResponseIdx == -1 {
-		t.Fatalf("streaming log missing downstream RESPONSE:\n%s", logText)
-	}
-	if apiRequestIdx >= apiResponseIdx || apiResponseIdx >= downstreamResponseIdx {
-		t.Fatalf("unexpected section order (req=%d, apiResp=%d, resp=%d):\n%s", apiRequestIdx, apiResponseIdx, downstreamResponseIdx, logText)
-	}
-	apiRequestSection := logText[apiRequestIdx:apiResponseIdx]
-	apiResponseSection := logText[apiResponseIdx:downstreamResponseIdx]
-	if !strings.Contains(apiRequestSection, mockUpstream.URL) {
-		t.Fatalf("API REQUEST section missing upstream URL %s:\n%s", mockUpstream.URL, apiRequestSection)
-	}
-	if !strings.Contains(apiRequestSection, `"gpt-5-codex"`) {
-		t.Fatalf("API REQUEST section missing request body:\n%s", apiRequestSection)
-	}
-	if !strings.Contains(apiResponseSection, "response.output_item.added") {
-		t.Fatalf("API RESPONSE section missing response chunk data:\n%s", apiResponseSection)
+		t.Fatal("unattributed request reached upstream")
+	default:
 	}
 }
-
 func TestModelsForCPAClientSerializesWebSearchCapabilities(t *testing.T) {
 	modelRegistry := registry.GetGlobalRegistry()
 	registrations := []struct {

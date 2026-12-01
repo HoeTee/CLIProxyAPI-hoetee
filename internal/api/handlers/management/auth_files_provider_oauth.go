@@ -67,7 +67,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 		return
 	}
 
-	RegisterOAuthSession(state, "anthropic")
+	ctx = h.registerOAuthSession(ctx, state, "anthropic")
 
 	isWebUI := isWebUIRequest(c)
 	var forwarder *callbackForwarder
@@ -180,7 +180,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
 			log.Errorf("Failed to save authentication tokens: %v", errSave)
-			SetOAuthSessionError(state, "Failed to save authentication tokens")
+			SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 			return
 		}
 
@@ -228,7 +228,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		return
 	}
 
-	RegisterOAuthSession(state, "codex")
+	ctx = h.registerOAuthSession(ctx, state, "codex")
 
 	isWebUI := isWebUIRequest(c)
 	var forwarder *callbackForwarder
@@ -328,7 +328,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		}
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
-			SetOAuthSessionError(state, "Failed to save authentication tokens")
+			SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 			log.Errorf("Failed to save authentication tokens: %v", errSave)
 			return
 		}
@@ -361,7 +361,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 	redirectURI := fmt.Sprintf("http://localhost:%d/oauth-callback", antigravity.CallbackPort)
 	authURL := authSvc.BuildAuthURL(state, redirectURI)
 
-	RegisterOAuthSession(state, "antigravity")
+	ctx = h.registerOAuthSession(ctx, state, "antigravity")
 
 	isWebUI := isWebUIRequest(c)
 	var forwarder *callbackForwarder
@@ -495,7 +495,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
 			log.Errorf("Failed to save token to file: %v", errSave)
-			SetOAuthSessionError(state, "Failed to save token to file")
+			SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 			return
 		}
 
@@ -530,7 +530,7 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 		authURL = strings.TrimSpace(deviceFlow.VerificationURI)
 	}
 
-	RegisterOAuthSession(state, "xai")
+	ctx = h.registerOAuthSession(ctx, state, "xai")
 
 	go func() {
 		pollCtx, cancelPoll := context.WithCancel(ctx)
@@ -602,7 +602,7 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
 			log.Errorf("Failed to save xAI token to file: %v", errSave)
-			SetOAuthSessionError(state, "Failed to save token to file")
+			SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 			return
 		}
 
@@ -643,7 +643,7 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 		authURL = strings.TrimSpace(deviceFlow.VerificationURI)
 	}
 
-	RegisterOAuthSession(state, "meta")
+	ctx = h.registerOAuthSession(ctx, state, "meta")
 
 	go func() {
 		pollCtx, cancelPoll := context.WithCancel(ctx)
@@ -735,7 +735,7 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
 			log.Errorf("Failed to save Meta token to file: %v", errSave)
-			SetOAuthSessionError(state, "Failed to save token to file")
+			SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 			return
 		}
 
@@ -806,7 +806,7 @@ func (h *Handler) requestKimiTokenWithDomain(c *gin.Context, domain string) {
 		authURL = deviceFlow.VerificationURI
 	}
 
-	RegisterOAuthSession(state, providerName)
+	ctx = h.registerOAuthSession(ctx, state, providerName)
 
 	go func() {
 		pollCtx, cancelPoll := context.WithCancel(ctx)
@@ -870,7 +870,7 @@ func (h *Handler) requestKimiTokenWithDomain(c *gin.Context, domain string) {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
 			log.Errorf("Failed to save authentication tokens: %v", errSave)
-			SetOAuthSessionError(state, "Failed to save authentication tokens")
+			SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 			return
 		}
 
@@ -943,18 +943,18 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 		return
 	}
 	if completed {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		c.JSON(http.StatusOK, oauthOnboardingStatusResponse(state, "ok", ""))
 		return
 	}
 	if status != "" {
-		c.JSON(http.StatusOK, gin.H{"status": "error", "error": status})
+		c.JSON(http.StatusOK, oauthOnboardingStatusResponse(state, "error", status))
 		return
 	}
 	h.mu.Lock()
 	host := h.pluginHost
 	h.mu.Unlock()
 	if isPlugin && host != nil && host.HasAuthProvider(provider) {
-		ctx := PopulateAuthContext(context.Background(), c)
+		ctx := oauthSessionContext(PopulateAuthContext(context.Background(), c), state)
 		resp, handled, errPoll := host.PollLogin(ctx, provider, state, metadata)
 		if handled {
 			if errPoll != nil {
@@ -987,12 +987,12 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 				}
 				if errSave := h.savePluginLoginRecords(ctx, records); errSave != nil {
 					log.WithError(errSave).WithField("provider", provider).Error("failed to save plugin auth tokens")
-					SetOAuthSessionError(state, "Failed to save authentication tokens")
-					c.JSON(http.StatusOK, gin.H{"status": "error", "error": "Failed to save authentication tokens"})
+					SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
+					c.JSON(http.StatusOK, oauthOnboardingStatusResponse(state, "error", oauthProviderSaveError(ctx, errSave)))
 					return
 				}
 				CompleteOAuthSession(state)
-				c.JSON(http.StatusOK, gin.H{"status": "ok"})
+				c.JSON(http.StatusOK, oauthOnboardingStatusResponse(state, "ok", ""))
 				return
 			default:
 				c.JSON(http.StatusOK, gin.H{"status": "wait"})
@@ -1023,6 +1023,23 @@ func pluginLoginPollAuths(host *pluginhost.Host, resp pluginapi.AuthLoginPollRes
 }
 
 func (h *Handler) savePluginLoginRecords(ctx context.Context, records []*coreauth.Auth) error {
+	if draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft); draft != nil && len(records) > 1 {
+		var firstError error
+		for _, record := range records {
+			if record.Metadata == nil {
+				record.Metadata = map[string]any{}
+			}
+			record.Metadata["provider_setup_pending"] = true
+			saveCtx := context.WithValue(ctx, oauthOnboardingDraftKey{}, (*oauthProviderDraft)(nil))
+			if _, err := h.saveTokenRecord(saveCtx, record); err != nil && firstError == nil {
+				firstError = err
+			}
+		}
+		if firstError != nil {
+			return firstError
+		}
+		return errors.New("multiple credential files were saved; name each credential independently in OAuth settings")
+	}
 	savedPaths := make([]string, 0, len(records))
 	for _, record := range records {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
@@ -1030,7 +1047,9 @@ func (h *Handler) savePluginLoginRecords(ctx context.Context, records []*coreaut
 			savedPaths = append(savedPaths, savedPath)
 		}
 		if errSave != nil {
-			h.rollbackSavedTokenRecords(ctx, savedPaths)
+			if draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft); draft == nil {
+				h.rollbackSavedTokenRecords(ctx, savedPaths)
+			}
 			return errSave
 		}
 	}
@@ -1052,6 +1071,11 @@ func (h *Handler) rollbackSavedTokenRecords(ctx context.Context, savedPaths []st
 
 // PopulateAuthContext extracts request info and adds it to the context
 func PopulateAuthContext(ctx context.Context, c *gin.Context) context.Context {
+	if c != nil && c.Request != nil {
+		if draft, _ := c.Request.Context().Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft); draft != nil {
+			ctx = context.WithValue(ctx, oauthOnboardingDraftKey{}, draft)
+		}
+	}
 	info := &coreauth.RequestInfo{
 		Query:   c.Request.URL.Query(),
 		Headers: c.Request.Header,

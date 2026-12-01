@@ -50,6 +50,12 @@ func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
 
+func (e *CodexAutoExecutor) UsesConfig(cfg *config.Config) bool {
+	return e != nil && e.httpExec != nil && e.httpExec.cfg == cfg && e.wsExec != nil && e.wsExec.CodexExecutor != nil && e.wsExec.CodexExecutor.cfg == cfg
+}
+
+func (e *CodexAutoExecutor) ManagedQuotaContractVersion() int { return 2 }
+
 func (e *CodexAutoExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
 	if e == nil || e.httpExec == nil {
 		return nil

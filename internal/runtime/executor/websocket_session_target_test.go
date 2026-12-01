@@ -137,7 +137,7 @@ func TestWebsocketRetryBindFailureClearsActiveSessionState(t *testing.T) {
 		{
 			name: "Codex nonstream",
 			run: func(t *testing.T, baseURL string) (func(cliproxyexecutor.Options) error, *codexWebsocketSession) {
-				executor := NewCodexWebsocketsExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
+				executor := newLegacyCodexWebsocketProtocolFixture(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
 				executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				auth := &cliproxyauth.Auth{ID: "retry-bind-codex", Provider: "codex", Attributes: map[string]string{"api_key": "test-key", "base_url": baseURL}}
 				req := cliproxyexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"model":"gpt-5-codex","input":[{"type":"message","role":"user","content":"hello"}]}`)}
@@ -162,7 +162,7 @@ func TestWebsocketRetryBindFailureClearsActiveSessionState(t *testing.T) {
 		{
 			name: "Codex stream",
 			run: func(t *testing.T, baseURL string) (func(cliproxyexecutor.Options) error, *codexWebsocketSession) {
-				executor := NewCodexWebsocketsExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
+				executor := newLegacyCodexWebsocketProtocolFixture(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
 				executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				auth := &cliproxyauth.Auth{ID: "retry-bind-codex", Provider: "codex", Attributes: map[string]string{"api_key": "test-key", "base_url": baseURL}}
 				req := cliproxyexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"model":"gpt-5-codex","input":[{"type":"message","role":"user","content":"hello"}]}`)}
@@ -197,7 +197,7 @@ func TestWebsocketRetryBindFailureClearsActiveSessionState(t *testing.T) {
 			run: func(t *testing.T, baseURL string) (func(cliproxyexecutor.Options) error, *codexWebsocketSession) {
 				executor := NewXAIWebsocketsExecutor(&config.Config{})
 				executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
-				auth := &cliproxyauth.Auth{ID: "retry-bind-xai", Provider: "xai", Attributes: map[string]string{"base_url": baseURL, "websockets": "true"}, Metadata: map[string]any{"access_token": "test-token"}}
+				auth := &cliproxyauth.Auth{ID: "retry-bind-xai", Provider: "xai", Attributes: map[string]string{"base_url": baseURL, "websockets": "true"}, Metadata: map[string]any{"client_id": "legacy-protocol-fixture", "access_token": "test-token"}}
 				req := cliproxyexecutor.Request{Model: "grok-4", Payload: []byte(`{"model":"grok-4","input":[{"type":"message","role":"user","content":"hello"}]}`)}
 				primed := false
 				return func(runOpts cliproxyexecutor.Options) error {
@@ -257,7 +257,7 @@ func TestWebsocketRetryBindFailureClearsActiveSessionState(t *testing.T) {
 			defer server.Close()
 
 			lifecycle := &rejectSecondBindLifecycle{}
-			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, ResponseFormat: sdktranslator.FormatOpenAIResponse, ExecutionLifecycle: lifecycle, Metadata: map[string]any{cliproxyexecutor.ExecutionSessionMetadataKey: "retry-bind"}}
+			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, ResponseFormat: sdktranslator.FormatOpenAIResponse, ExecutionLifecycle: lifecycle, Metadata: map[string]any{"client_id": "legacy-protocol-fixture", cliproxyexecutor.ExecutionSessionMetadataKey: "retry-bind"}}
 			run, sess := test.run(t, server.URL)
 			if errRun := run(opts); errRun == nil {
 				t.Fatal("first request error = nil, want retry lifecycle bind rejection")
@@ -284,7 +284,7 @@ func TestWebsocketRetryBindFailureClearsActiveSessionState(t *testing.T) {
 }
 
 func TestWebsocketSessionCloseEndsRetainedLifecycleOnce(t *testing.T) {
-	exec := NewCodexWebsocketsExecutor(&config.Config{})
+	exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	server, closed := newWebsocketTargetServer(t)
 	defer server.Close()
@@ -413,7 +413,7 @@ func TestWebsocketTargetReplacementPhysicallyClosesOwnedConnectionOnce(t *testin
 			var sess *codexWebsocketSession
 			switch test.name {
 			case "Codex":
-				exec := NewCodexWebsocketsExecutor(&config.Config{})
+				exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 				exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				ensure = exec.ensureUpstreamConn
 				closeSession = exec.CloseExecutionSession
@@ -460,7 +460,7 @@ func TestWebsocketLifecycleEndThenInvalidateAndCloseAllPhysicallyClosesOnce(t *t
 		{
 			name: "Codex",
 			run: func(sess *codexWebsocketSession, conn *websocket.Conn, lifecycle *trackedWebsocketLifecycle) {
-				exec := NewCodexWebsocketsExecutor(&config.Config{})
+				exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 				exec.store = &codexWebsocketSessionStore{sessions: map[string]*codexWebsocketSession{sess.sessionID: sess}}
 				lifecycle.End("lifecycle_ended")
 				exec.invalidateUpstreamConn(sess, conn, "invalidated", nil)
@@ -501,7 +501,7 @@ func TestWebsocketLifecycleEndThenInvalidateAndCloseAllPhysicallyClosesOnce(t *t
 
 func TestWebsocketExecutorsReconnectWhenSessionTargetChanges(t *testing.T) {
 	t.Run("Codex", func(t *testing.T) {
-		exec := NewCodexWebsocketsExecutor(&config.Config{})
+		exec := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 		exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 		testWebsocketExecutorReconnectsWhenSessionTargetChanges(
 			t,
@@ -731,7 +731,7 @@ func TestAuditAccountedCodexXAIReconnectReuseAndTargetChange(t *testing.T) {
 			name:     "Codex",
 			provider: "codex",
 			newExecutor: func() cliproxyauth.ProviderExecutor {
-				executor := NewCodexWebsocketsExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
+				executor := newLegacyCodexWebsocketProtocolFixture(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
 				executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				return executor
 			},
@@ -790,7 +790,7 @@ func TestAuditAccountedCodexXAIReconnectReuseAndTargetChange(t *testing.T) {
 				Stream:         true,
 				SourceFormat:   sdktranslator.FormatOpenAIResponse,
 				ResponseFormat: sdktranslator.FormatOpenAIResponse,
-				Metadata: map[string]any{
+				Metadata: map[string]any{"client_id": "legacy-protocol-fixture",
 					cliproxyexecutor.ExecutionSessionMetadataKey: "accounted-websocket-session",
 					cliproxyexecutor.PinnedAuthMetadataKey:       "accounted-websocket-auth",
 				},
@@ -848,7 +848,7 @@ func TestHomeSelectionRegistryDrainClosesRealWebsocketSessions(t *testing.T) {
 			name:     "Codex",
 			provider: "codex",
 			newExecutor: func() (cliproxyauth.ProviderExecutor, func(string) *codexWebsocketSession, func(context.Context, *cliproxyauth.Auth, *codexWebsocketSession, string, string, http.Header) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error)) {
-				executor := NewCodexWebsocketsExecutor(&config.Config{})
+				executor := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 				executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				return executor, executor.getOrCreateSession, executor.ensureUpstreamConn
 			},
@@ -965,7 +965,7 @@ func TestAuditHomeCodex426WebsocketToHTTPFreshSelection(t *testing.T) {
 	}))
 	defer httpFallback.Close()
 
-	executor := NewCodexAutoExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
+	executor := newLegacyCodexAutoProtocolFixture(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
 	executor.wsExec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	dispatcher := &codex426RetryDispatcher{
 		baseURLs:   []string{upgradeRequired.URL, httpFallback.URL},
@@ -1003,7 +1003,7 @@ func TestAuditHomeCodex426WebsocketToHTTPFreshSelection(t *testing.T) {
 	manager.RegisterExecutor(executor)
 
 	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
-	result, errExecute := manager.ExecuteStream(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"model":"gpt-5-codex","input":[{"type":"message","role":"user","content":"hello"}]}`)}, cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FormatOpenAIResponse, ResponseFormat: sdktranslator.FormatOpenAIResponse, Metadata: map[string]any{cliproxyexecutor.ExecutionSessionMetadataKey: "home-426"}})
+	result, errExecute := manager.ExecuteStream(ctx, []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"model":"gpt-5-codex","input":[{"type":"message","role":"user","content":"hello"}]}`)}, cliproxyexecutor.Options{Stream: true, SourceFormat: sdktranslator.FormatOpenAIResponse, ResponseFormat: sdktranslator.FormatOpenAIResponse, Metadata: map[string]any{"client_id": "legacy-protocol-fixture", cliproxyexecutor.ExecutionSessionMetadataKey: "home-426"}})
 	if errExecute != nil {
 		t.Fatalf("ExecuteStream() error = %v", errExecute)
 	}
@@ -1054,12 +1054,12 @@ func TestWebsocketRegistryDrainClosesAndEndsRetainedSession(t *testing.T) {
 		{
 			name: "Codex",
 			getSession: func(sessionID string) *codexWebsocketSession {
-				executor := NewCodexWebsocketsExecutor(&config.Config{})
+				executor := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 				executor.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				return executor.getOrCreateSession(sessionID)
 			},
 			ensureConn: func(ctx context.Context, auth *cliproxyauth.Auth, sess *codexWebsocketSession, authID, wsURL string, headers http.Header) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
-				executor := NewCodexWebsocketsExecutor(&config.Config{})
+				executor := newLegacyCodexWebsocketProtocolFixture(&config.Config{})
 				return executor.ensureUpstreamConn(ctx, auth, sess, authID, wsURL, headers)
 			},
 		},

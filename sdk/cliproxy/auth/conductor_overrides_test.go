@@ -291,7 +291,7 @@ func TestManager_RequestRetryRunsAdditionalLocalRoundWithoutCooldown(t *testing.
 		{
 			name: "nonstream",
 			execute: func(m *Manager, req cliproxyexecutor.Request) error {
-				_, errExecute := m.Execute(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{})
+				_, errExecute := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 				return errExecute
 			},
 		},
@@ -305,7 +305,7 @@ func TestManager_RequestRetryRunsAdditionalLocalRoundWithoutCooldown(t *testing.
 		{
 			name: "stream",
 			execute: func(m *Manager, req cliproxyexecutor.Request) error {
-				_, errExecute := m.ExecuteStream(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{Stream: true})
+				_, errExecute := m.ExecuteStream(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{Stream: true}))
 				return errExecute
 			},
 		},
@@ -621,7 +621,7 @@ func TestManager_MaxRetryCredentials_LimitsCrossCredentialRetries(t *testing.T) 
 		{
 			name: "execute",
 			invoke: func(m *Manager) error {
-				_, errExecute := m.Execute(context.Background(), []string{"claude"}, request, cliproxyexecutor.Options{})
+				_, errExecute := m.Execute(context.Background(), []string{"claude"}, request, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 				return errExecute
 			},
 		},
@@ -635,7 +635,7 @@ func TestManager_MaxRetryCredentials_LimitsCrossCredentialRetries(t *testing.T) 
 		{
 			name: "execute_stream",
 			invoke: func(m *Manager) error {
-				_, errExecute := m.ExecuteStream(context.Background(), []string{"claude"}, request, cliproxyexecutor.Options{})
+				_, errExecute := m.ExecuteStream(context.Background(), []string{"claude"}, request, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 				return errExecute
 			},
 		},
@@ -697,7 +697,7 @@ func TestManager_ModelSupportBadRequest_FallsBackAndSuspendsAuth(t *testing.T) {
 
 	request := cliproxyexecutor.Request{Model: model}
 	for i := 0; i < 2; i++ {
-		resp, errExecute := m.Execute(context.Background(), []string{"claude"}, request, cliproxyexecutor.Options{})
+		resp, errExecute := m.Execute(context.Background(), []string{"claude"}, request, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 		if errExecute != nil {
 			t.Fatalf("execute %d error = %v, want success", i, errExecute)
 		}
@@ -768,7 +768,7 @@ func TestManagerExecute_AntigravityInvalidGrantFallsBackAndSuspendsAuth(t *testi
 
 	request := cliproxyexecutor.Request{Model: model}
 	for i := 0; i < 2; i++ {
-		resp, errExecute := m.Execute(context.Background(), []string{"antigravity"}, request, cliproxyexecutor.Options{})
+		resp, errExecute := m.Execute(context.Background(), []string{"antigravity"}, request, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 		if errExecute != nil {
 			t.Fatalf("execute %d error = %v, want success", i, errExecute)
 		}
@@ -842,7 +842,7 @@ func TestManagerExecuteStream_AntigravityInvalidGrantFallsBackAndSuspendsAuth(t 
 
 	request := cliproxyexecutor.Request{Model: model}
 	for i := 0; i < 2; i++ {
-		streamResult, errExecute := m.ExecuteStream(context.Background(), []string{"antigravity"}, request, cliproxyexecutor.Options{})
+		streamResult, errExecute := m.ExecuteStream(context.Background(), []string{"antigravity"}, request, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 		if errExecute != nil {
 			t.Fatalf("execute stream %d error = %v, want success", i, errExecute)
 		}
@@ -919,7 +919,7 @@ func TestManagerExecuteStream_ModelSupportBadRequestFallsBackAndSuspendsAuth(t *
 
 	request := cliproxyexecutor.Request{Model: model}
 	for i := 0; i < 2; i++ {
-		streamResult, errExecute := m.ExecuteStream(context.Background(), []string{"claude"}, request, cliproxyexecutor.Options{})
+		streamResult, errExecute := m.ExecuteStream(context.Background(), []string{"claude"}, request, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 		if errExecute != nil {
 			t.Fatalf("execute stream %d error = %v, want success", i, errExecute)
 		}
@@ -1295,7 +1295,7 @@ func TestManager_Execute_DisableCooling_DoesNotBlackoutAfter403(t *testing.T) {
 	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
 
 	req := cliproxyexecutor.Request{Model: model}
-	_, errExecute1 := m.Execute(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{})
+	_, errExecute1 := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute1 == nil {
 		t.Fatal("expected first execute error")
 	}
@@ -1303,7 +1303,7 @@ func TestManager_Execute_DisableCooling_DoesNotBlackoutAfter403(t *testing.T) {
 		t.Fatalf("first execute status = %d, want %d", statusCodeFromError(errExecute1), http.StatusForbidden)
 	}
 
-	_, errExecute2 := m.Execute(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{})
+	_, errExecute2 := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute2 == nil {
 		t.Fatal("expected second execute error")
 	}
@@ -1347,7 +1347,7 @@ func TestManager_Execute_DisableCooling_DoesNotBlackoutAfter429RetryAfter(t *tes
 	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
 
 	req := cliproxyexecutor.Request{Model: model}
-	_, errExecute1 := m.Execute(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{})
+	_, errExecute1 := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute1 == nil {
 		t.Fatal("expected first execute error")
 	}
@@ -1355,7 +1355,7 @@ func TestManager_Execute_DisableCooling_DoesNotBlackoutAfter429RetryAfter(t *tes
 		t.Fatalf("first execute status = %d, want %d", statusCodeFromError(errExecute1), http.StatusTooManyRequests)
 	}
 
-	_, errExecute2 := m.Execute(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{})
+	_, errExecute2 := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute2 == nil {
 		t.Fatal("expected second execute error")
 	}
@@ -1418,7 +1418,7 @@ func TestManager_Execute_DisableCooling_RetriesAfter429RetryAfter(t *testing.T) 
 	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
 
 	req := cliproxyexecutor.Request{Model: model}
-	_, errExecute := m.Execute(context.Background(), []string{"claude"}, req, cliproxyexecutor.Options{})
+	_, errExecute := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute == nil {
 		t.Fatal("expected execute error")
 	}
@@ -1552,7 +1552,7 @@ func TestManager_RequestScopedErrorStopsCredentialFallbackWithoutSuspendingAuth(
 
 			var errExecute error
 			if tc.stream {
-				result, errStream := m.ExecuteStream(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{Stream: true})
+				result, errStream := m.ExecuteStream(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{Stream: true}))
 				errExecute = errStream
 				if result != nil {
 					for chunk := range result.Chunks {
@@ -1562,7 +1562,7 @@ func TestManager_RequestScopedErrorStopsCredentialFallbackWithoutSuspendingAuth(
 					}
 				}
 			} else {
-				_, errExecute = m.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+				_, errExecute = m.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 			}
 			if errExecute == nil {
 				t.Fatal("expected request-scoped stream error")
@@ -1658,8 +1658,7 @@ func TestManager_DeepSeekInsufficientBalanceRotatesCredentialAndRebindsSession(t
 	resp, errExecute := m.Execute(
 		context.Background(),
 		[]string{provider},
-		cliproxyexecutor.Request{Model: model},
-		opts,
+		cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(opts),
 	)
 	if errExecute != nil {
 		t.Fatalf("expected fallback to the next credential, got error: %v", errExecute)
@@ -1671,8 +1670,7 @@ func TestManager_DeepSeekInsufficientBalanceRotatesCredentialAndRebindsSession(t
 	resp, errExecute = m.Execute(
 		context.Background(),
 		[]string{provider},
-		cliproxyexecutor.Request{Model: model},
-		opts,
+		cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(opts),
 	)
 	if errExecute != nil {
 		t.Fatalf("expected rebound session to use the next credential, got error: %v", errExecute)
@@ -1759,8 +1757,7 @@ func TestManager_DeepSeekCredentialFailuresRotateCredential(t *testing.T) {
 			resp, errExecute := m.Execute(
 				context.Background(),
 				[]string{provider},
-				cliproxyexecutor.Request{Model: model},
-				cliproxyexecutor.Options{},
+				cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}),
 			)
 			if errExecute != nil {
 				t.Fatalf("expected fallback to the next credential, got error: %v", errExecute)
@@ -1829,7 +1826,7 @@ func TestManager_UnknownUpstreamErrorRotatesAndPenalizesModelOnly(t *testing.T) 
 		t.Fatalf("register good auth: %v", errRegister)
 	}
 
-	resp, errExecute := m.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := m.Execute(context.Background(), []string{provider}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("expected fallback to the next credential, got error: %v", errExecute)
 	}
@@ -1952,7 +1949,7 @@ func TestManager_ExecuteCount_GenericRouteNotFoundDoesNotSuspendModel(t *testing
 		t.Fatalf("available model count = %d, want 1", count)
 	}
 
-	resp, errExecute := m.Execute(context.Background(), []string{"claude"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := m.Execute(context.Background(), []string{"claude"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("execute after count_tokens route 404: %v", errExecute)
 	}
@@ -2212,7 +2209,7 @@ func TestManager_Execute_GenericRouteNotFoundStillSuspendsModel(t *testing.T) {
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	if _, errExecute := m.Execute(context.Background(), []string{"claude"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{}); errExecute == nil {
+	if _, errExecute := m.Execute(context.Background(), []string{"claude"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{})); errExecute == nil {
 		t.Fatal("expected messages route 404")
 	}
 
@@ -2294,7 +2291,7 @@ func TestManager_RequestScopedNotFoundStopsRetryWithoutSuspendingAuth(t *testing
 		t.Fatalf("register good auth: %v", errRegister)
 	}
 
-	_, errExecute := m.Execute(context.Background(), []string{"openai"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	_, errExecute := m.Execute(context.Background(), []string{"openai"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute == nil {
 		t.Fatal("expected request-scoped not-found error")
 	}

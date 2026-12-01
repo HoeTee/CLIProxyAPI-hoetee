@@ -14,7 +14,12 @@ func (h *OpenAIAPIHandler) codexClientModelsResponse(clientVersion ...string) ma
 }
 
 func (h *OpenAIAPIHandler) codexClientModelsResponseForModels(models []map[string]any, version string) map[string]any {
-	optimizeMultiAgentV2 := h != nil && h.Cfg != nil && h.Cfg.CodexOptimizeMultiAgentV2
+	optimizeMultiAgentV2 := false
+	if h != nil {
+		if cfg := h.BaseAPIHandler.ConfigSnapshot(); cfg != nil {
+			optimizeMultiAgentV2 = cfg.CodexOptimizeMultiAgentV2
+		}
+	}
 	return codexmodels.BuildResponseForClient(models, registry.GetGlobalRegistry().GetModelProviders, optimizeMultiAgentV2, version)
 }
 

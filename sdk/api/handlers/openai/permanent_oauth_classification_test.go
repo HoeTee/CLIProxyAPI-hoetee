@@ -25,6 +25,8 @@ const reproCompletedResponse = `{"id":"resp-fixture","object":"response","status
 
 type reproOAuthExecutor struct{ calls atomic.Int32 }
 
+func (*reproOAuthExecutor) ManagedQuotaContractVersion() int { return 2 }
+
 func (*reproOAuthExecutor) Identifier() string { return "codex" }
 func (e *reproOAuthExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
 	e.calls.Add(1)
@@ -81,6 +83,10 @@ func TestReproPermanentOAuthFailureClassification(t *testing.T) {
 			})
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set("accessMetadata", map[string]string{"client_id": "oauth-classification-fixture"})
+				c.Next()
+			})
 			router.POST("/v1/responses", NewOpenAIResponsesAPIHandler(base).Responses)
 			request := func() *httptest.ResponseRecorder {
 				body := fmt.Sprintf(`{"model":%q,"input":"fixture","stream":%t}`, model, stream)

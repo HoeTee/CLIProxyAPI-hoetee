@@ -61,9 +61,9 @@ func (h *Handler) RequestDevinToken(c *gin.Context) {
 
 	authSvc := newDevinOAuthService(h.cfg)
 	authURL := authSvc.BuildAuthorizationURL(redirectURI, pkceCodes.CodeChallenge, state)
-	RegisterOAuthSession(state, "devin")
 	// Do not inherit the HTTP request cancellation: login continues after returning the URL.
 	ctx := PopulateAuthContext(context.Background(), c)
+	ctx = h.registerOAuthSession(ctx, state, "devin")
 	authDir := h.cfg.AuthDir
 	go h.completeDevinOAuth(ctx, authDir, state, pkceCodes.CodeVerifier, authSvc)
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "url": authURL, "state": state})
@@ -125,7 +125,7 @@ func (h *Handler) completeDevinOAuth(ctx context.Context, authDir, state, codeVe
 		return
 	}
 	if _, errSave := h.saveTokenRecord(ctx, record); errSave != nil {
-		SetOAuthSessionError(state, "Failed to save authentication tokens")
+		SetOAuthSessionError(state, oauthProviderSaveError(ctx, errSave))
 		return
 	}
 	CompleteOAuthSession(state)

@@ -73,14 +73,14 @@ func TestCodexDuplexInitialFailure(t *testing.T) {
 				cfg := &config.Config{}
 				cfg.Codex.ResponseSteering = true
 				cfg.CodexResponseSteering = true
-				exec := NewCodexWebsocketsExecutor(cfg)
+				exec := newLegacyCodexWebsocketProtocolFixture(cfg)
 				exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 				model := "duplex-initial-failure-model"
 				bad := &auth.Auth{ID: "duplex-initial-bad", Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{
 					"api_key": "bad-key", "base_url": upstream.URL, "websockets": "true", "priority": "4",
 				}}
 				req := core.Request{Model: model, Payload: []byte(`{"model":"duplex-initial-failure-model","input":[]}`)}
-				opts := core.Options{SourceFormat: translator.FromString("codex"), Metadata: map[string]any{core.ExecutionSessionMetadataKey: t.Name()}}
+				opts := core.Options{SourceFormat: translator.FromString("codex"), Metadata: map[string]any{"client_id": "legacy-protocol-fixture", core.ExecutionSessionMetadataKey: t.Name()}}
 				if !failover {
 					result, err := exec.ExecuteStream(ctx, bad, req, opts)
 					if err != nil {

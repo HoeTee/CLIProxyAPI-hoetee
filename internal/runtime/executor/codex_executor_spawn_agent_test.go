@@ -69,7 +69,7 @@ func TestCodexExecutorOptimizeMultiAgentV2(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			upstreamBody = nil
-			executor := NewCodexExecutor(&config.Config{Codex: config.CodexConfig{OptimizeMultiAgentV2: tt.enabled}})
+			executor := newLegacyCodexProtocolFixture(&config.Config{Codex: config.CodexConfig{OptimizeMultiAgentV2: tt.enabled}})
 			ctx := codexSpawnAgentTestContext()
 			headers := http.Header{"User-Agent": []string{"overridden-client/1.0"}}
 			req := cliproxyexecutor.Request{Model: "gpt-5.4", Payload: payload}
@@ -172,7 +172,7 @@ func TestCodexExecutorIsCompatConvertsAgentMessage(t *testing.T) {
 			upstreamBody = nil
 			cfg := baseCfg
 			cfg.Codex.OptimizeMultiAgentV2 = tt.enabled
-			executor := NewCodexExecutor(&cfg)
+			executor := newLegacyCodexProtocolFixture(&cfg)
 			ctx := codexSpawnAgentTestContext()
 			req := cliproxyexecutor.Request{Model: tt.model, Payload: payload}
 			opts := cliproxyexecutor.Options{
@@ -316,7 +316,7 @@ func TestCodexExecutorOptimizeMultiAgentV2RestoresDottedFlatToolName(t *testing.
 		"api_key":  "test",
 	}}
 
-	executor := NewCodexExecutor(&config.Config{Codex: config.CodexConfig{OptimizeMultiAgentV2: true}})
+	executor := newLegacyCodexProtocolFixture(&config.Config{Codex: config.CodexConfig{OptimizeMultiAgentV2: true}})
 	ctx := codexSpawnAgentTestContext()
 	headers := http.Header{"User-Agent": []string{"overridden-client/1.0"}}
 	req := cliproxyexecutor.Request{Model: "gpt-5.4", Payload: payload}

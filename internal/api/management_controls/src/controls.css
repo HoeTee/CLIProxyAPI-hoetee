@@ -1,0 +1,58 @@
+.tenant-history-page>p[role="status"],.tenant-rank p[role="status"]{text-align:left;justify-content:flex-start;align-items:flex-start;min-height:0;margin:8px 0;padding:8px 12px;font-size:12px;line-height:1.6}
+.tenant-rank-totals{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}.tenant-rank-totals>span{padding:6px 10px;border-radius:6px;background:var(--bg-tertiary);font-size:12px}
+.ax-management-controls,
+.ax-management-controls *,
+.ax-management-controls *::before,
+.ax-management-controls *::after { box-sizing: border-box; }
+.ax-management-controls {
+  min-width: 0;
+  margin: 0 0 18px;
+  padding: 16px;
+  border: 1px solid var(--border-color, #dedede);
+  border-radius: 12px;
+  background: var(--bg-secondary, var(--color-background-surface));
+  color: var(--text-primary, var(--color-text-primary));
+  font-family: inherit;
+}
+.ax-management-range-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.ax-management-range-row > .astryx-segmented-control { flex: 0 1 auto; }
+.ax-management-range-note { color: var(--text-secondary); font-size: 12px; }
+.ax-management-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  gap: 12px;
+  align-items: start;
+}
+.ax-management-fields.ax-has-search {
+  grid-template-columns: minmax(130px, .8fr) minmax(140px, .9fr) minmax(180px, 1.2fr) minmax(150px, 1fr);
+}
+.ax-management-field { min-width: 0; }
+.ax-management-controls button,
+.ax-management-controls input { font-family: inherit; }
+.ax-management-context { margin: 12px 0 0; font-size: 12px; color: var(--text-secondary); }
+@media (max-width: 760px) {
+  .ax-management-controls { padding: 14px 12px; }
+  .ax-management-fields { grid-template-columns: minmax(0, 1fr); }
+  .ax-management-fields.ax-has-search { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ax-management-fields.ax-has-search > :last-child { grid-column: 1 / -1; }
+  .ax-management-range-row { gap: 8px; }
+}
+@media (max-width: 360px) {
+  .ax-management-fields,
+  .ax-management-fields.ax-has-search { grid-template-columns: minmax(0, 1fr); }
+}
+
+.tenant-rank{min-width:0;border:1px solid var(--border-color);border-radius:12px;padding:18px;background:var(--bg-secondary)}
+.tenant-rank-toolbar{display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap}.tenant-rank-toolbar label{display:grid;gap:6px;flex:1;max-width:400px;font-size:12px}.tenant-rank-toolbar input{width:100%;min-height:40px}
+.tenant-rank-list{list-style:none;padding:0!important;margin:0!important}.tenant-rank-scroll{max-height:640px;overflow-y:auto;scrollbar-gutter:stable;padding-right:8px!important}.tenant-rank-row{display:grid;grid-template-columns:24px minmax(160px,230px) minmax(0,1fr);gap:14px;border-top:1px solid var(--border-color);padding:18px 0;align-items:start}.tenant-rank-position{font-size:12px;color:var(--text-secondary)}
+.tenant-rank-identity{min-width:0;overflow-wrap:anywhere}.tenant-rank-identity summary{list-style:none;cursor:pointer;display:grid;gap:6px;min-height:44px;outline-offset:3px}.tenant-rank-identity summary::-webkit-details-marker{display:none}.tenant-rank-identity summary strong{font-size:13px;line-height:1.5;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.tenant-rank-identity[open] summary strong{display:block;overflow:visible}.tenant-rank-identity summary span{font:11px ui-monospace,monospace;color:var(--text-secondary)}.tenant-rank-identity summary small{font-size:11px;color:var(--primary-color)}.tenant-rank-identity p{font-size:12px;line-height:1.6;background:var(--bg-tertiary);padding:8px;border-radius:6px}
+.tenant-rank-chart{min-width:0;display:grid;gap:8px;font-size:13px}.tenant-rank-chart strong{font-size:16px}.tenant-rank-chart>button.tenant-rank-track{display:block;appearance:none;border:0;box-shadow:none;padding:0;margin:0;min-width:0;min-height:0;width:100%;height:14px;border-radius:4px;background:var(--bg-tertiary);cursor:pointer;overflow:hidden}.tenant-rank-track>span{display:block;height:100%;border-radius:4px}.tenant-rank-track:focus-visible{outline:2px solid var(--primary-color);outline-offset:3px}.tenant-rank-meta{display:flex;gap:10px;justify-content:space-between;align-items:center;color:var(--text-secondary);font-size:11px}.tenant-rank-meta button{font-size:11px}.tenant-rank-other{padding:14px;border:1px dashed var(--border-color);border-radius:6px;font-size:12px;background:var(--bg-tertiary)}
+.tenant-rank-tooltip{position:fixed;z-index:10000;display:grid;gap:6px;max-width:min(340px,calc(100vw - 16px));padding:14px 16px;border:1px solid var(--border-color);border-radius:9px;background:var(--bg-primary,var(--bg-secondary));color:var(--text-primary);box-shadow:0 8px 26px #0002;font-size:12px;line-height:1.6;overflow-wrap:anywhere;pointer-events:none}.tenant-rank-tooltip strong{font-size:13px}.tenant-rank-tooltip small{color:var(--text-secondary);font-size:11px}
+@media(max-width:760px){.tenant-rank{padding:14px 10px}.tenant-rank-row{grid-template-columns:20px minmax(0,1fr);gap:6px 8px}.tenant-rank-position{grid-row:1/3}.tenant-rank-identity,.tenant-rank-chart{grid-column:2}.tenant-rank-toolbar label{max-width:none;flex-basis:100%}.tenant-rank-tooltip{max-width:calc(100vw - 24px)}.tenant-rank-chart>button.tenant-rank-track{height:18px}}

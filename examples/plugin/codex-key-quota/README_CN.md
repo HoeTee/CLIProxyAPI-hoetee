@@ -1,59 +1,47 @@
-# Codex 客户端周额度插件
+# Codex 每周 Credits 额度
 
-`codex-key-quota` 按客户端 ID 记录 Codex token 用量，并按配置的 API 单价折算为美元等价值。所有客户端共享同一个上游 ChatGPT/Codex 账号；上游百分比只用于账号整体保护。
-
-客户端 key 只在顶层 `clients` 中配置一次：
+Codex 以 Credits 直接计量。管理员配置共享周总额和每个客户端的周分配；所有用户（包括停用用户）分配之和不得超过总额。Pro 100 美元套餐不新增本地 5 小时池，也不从月费推算固定周 Credits 总容量。
 
 ```yaml
 clients:
-  - id: "user-a"
-    api-key: "client-key-a"
+  - id: user-a
+    api-key: replace-with-downstream-key
+    allowed-providers: [codex]
     quotas:
-      codex:
-        weekly-usd: 50.00
-      deepseek:
-        limit-cny: 100.00
-```
-
-插件配置：
-
-```yaml
+      codex: {weekly-credits: "50"}
 plugins:
   enabled: true
-  dir: "plugins"
   configs:
     codex-key-quota:
       enabled: true
-      weekly-reset-anchor: "2025-10-05T09:00:00+08:00"
-      pricing:
-        gpt-6.1-sol: {input: 2.00, cached-input: 0.10, cache-write: 2.50, output: 10.00, coefficient: 1.00}
+      weekly-credits: "200"
+      account-id: verified-plan-account-id
+      pool-id: verified-plan-pool-id
+      weekly-anchor: "2026-11-16T02:15:00Z"
+      ledger-path: logs/quota-v2/codex.ndjson
+      reservation: "1"
+      account-protection: {stop-used-percent: 90, state-ttl-seconds: 60}
 ```
 
-```text
-raw_usd = (普通输入 × 输入单价 + 缓存读取 × 缓存单价
-         + 缓存写入 × 写入单价 + 输出 × 输出单价) / 1,000,000
-charged_usd = raw_usd × coefficient
-```
+这些数值和时间只是字段示例。实际本地总额由管理员确定；账号、额度桶、周边界、余量来源必须核验。0 或未配置额度禁止该用户调用。保护阈值须在 (0,100]，90 是本地策略而非官方套餐容量。API 金额用十进制字符串，最多 9 位小数。
 
-`gpt-6.1-sol` 以标准 API 价格和默认 30 分钟缓存写入价折算本地额度，单价单位为美元／百万 token。输入超过 272,000 token 时，整次请求的输入和缓存单价乘以 2，输出单价乘以 1.5。价格于 2026-11-09 核对。[OpenAI 官方定价](https://developers.openai.com/api/docs/pricing) · [模型说明](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
+Standard GPT-6.1 Sol 每百万未缓存输入、缓存输入、输出分别计 50、2.5、250 Credits；GPT-6 Luna 分别为 2.5、0.25、12.5。Fast 的 Credits 倍率为 2，与套餐内消耗倍率 2.5 分开。推理 Token 若已含在输出中不重复收费，不收单独缓存写入费，不经美元中转换算。
 
-默认账本路径为 `logs/codex-key-quota/usage.ndjson`，默认时区为 `Asia/Shanghai`，默认预留金额为 `0.01` 美元，默认账号保护阈值为 90%。`weekly-reset-anchor` 可以填写过去任意时间，但只有与账号真实重置时间相差整数个 7 天时才会对齐。修改额度、单价或系数不会清空账本；新配置只影响后续请求和后续计费事件。账本保存客户端 ID、token 分类、当时单价、系数和费用，不保存客户端 key。
+每次实际上游发送冻结费率版本、模型、速度、账号、池和周期。实际费用保留固定 10^-9 单位精度，合计后仅舍入一次。累计用量修正只追加新目标与已入账目标的差额。失败但已上报费用仍记账；缺失关键用量保留预留和待核验责任。
+
+上游套餐余量与本地 Credits 独立限流。使用实际账号的窗口时长与桶标识识别周限制，不能固定认定 Secondary 是周额度。状态过期或账号受限时停止新请求，外部客户端产生的套餐消耗也计入整体保护。不会发送付费模型请求来探测余量，不自动买额度或切换到付费 API Key。
+
+管理端「认证 / OAuth」新增独立官方 Plan 连接：动态注册、PKCE/state/nonce、JWKS 验签、直接调用 scope 和部署适用性分别核验。旧 CLI 导入或单纯 JWT 解码不等于已核验。官方连接使用 api.openai.com/v1/responses，HTTP 使用 store=false、stream=true。Chat 是本项目的显式适配，未支持的采样或输出上限字段明确拒绝。多人远程托管的适用方式须取得官方依据后再启用。
+
+旧 weekly-usd/reservation-usd/cost_usd 保留旧单位，只读迁移；不能乘任意系数转换成 Credits。使用新账本并确认切换边界、在途请求和未决责任。停用、改额、Key 轮换和历史清理均不抹去已用与未决费用。
+
+在仓库根目录构建 Linux 动态插件：
 
 ```powershell
 $repo = (Get-Location).Path
-docker run --rm --mount "type=bind,source=$repo,target=/src" `
-  -w /src/examples/plugin/codex-key-quota/go golang:1.26-bookworm `
-  sh -c 'export PATH=/usr/local/go/bin:$PATH; go test ./... && CGO_ENABLED=1 go build -buildmode=c-shared -o /src/plugins/linux/amd64/codex-key-quota.so .'
+docker run --rm --mount "type=bind,source=$repo,target=/src" -w /src/examples/plugin/codex-key-quota/go golang:1.26-bookworm go build -buildmode=c-shared -o /src/plugins/linux/amd64/codex-key-quota.so .
 ```
 
-构建主程序并启动服务：
+使用记账契约 v2 主程序与插件。单账本只允许一个进程写入；插件缺失、停用、不兼容或账本不可用均暂停服务。不要直接回滚为只认识美元账本的旧版本继续计费。
 
-```powershell
-$env:CLI_PROXY_IMAGE = 'cli-proxy-quota:local'
-docker compose up -d --build --pull never
-docker logs --tail 80 cli-proxy-api
-```
-
-服务监听 `http://127.0.0.1:8317`。请求使用 `Authorization: Bearer <clients.api-key>`；插件会自动处理选中 Codex 上游的请求。
-
-额度不足返回 `429`，客户端未配置 Codex 额度返回 `403`，账本不可用返回 `503`。
+来源：[官方 Credits 价格](https://learn.chatgpt.com/docs/pricing)、[官方身份核验](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[官方推理接口](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)，核验日期 2026-11-16。

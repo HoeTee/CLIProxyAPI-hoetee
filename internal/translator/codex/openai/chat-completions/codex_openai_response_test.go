@@ -3,10 +3,123 @@ package chat_completions
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
 )
+
+func TestManagedCodexChatCompletionPreservesMessageParts(t *testing.T) {
+	event := []byte(`{"type":"response.completed","response":{"id":"resp_parts","model":"gpt-6.2-sol","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"灯。"},{"type":"output_text","text":"Source","annotations":[{"type":"url_citation","url":"https://example.com","title":"Source","start_index":0,"end_index":5},{"type":"file_citation","file_id":"file_1"}],"logprobs":[{"token":"Source","logprob":-0.1,"top_logprobs":[{"token":"Site","logprob":-0.3}]}]},{"type":"refusal","refusal":"I cannot continue."}]},{"type":"custom_tool_call","call_id":"call_patch","name":"patch","input":"plain text"}],"usage":{"input_tokens":4,"output_tokens":9,"input_tokens_details":{"cached_tokens":2,"cache_write_tokens":1},"output_tokens_details":{"reasoning_tokens":3}}}}`)
+	var state any
+	got := gjson.ParseBytes(ConvertManagedCodexResponseToOpenAINonStream(context.Background(), "gpt-6.2-sol", nil, nil, event, &state))
+	for path, want := range map[string]string{
+		"choices.0.message.content":                                "灯。Source",
+		"choices.0.message.refusal":                                "I cannot continue.",
+		"choices.0.message.annotations.#":                          "1",
+		"choices.0.message.annotations.0.url_citation.start_index": "2",
+		"choices.0.message.annotations.0.url_citation.end_index":   "7",
+		"choices.0.message.annotations.0.url_citation.url":         "https://example.com",
+		"choices.0.message.tool_calls.0.type":                      "custom",
+		"choices.0.message.tool_calls.0.custom.name":               "patch",
+		"choices.0.message.tool_calls.0.custom.input":              "plain text",
+		"choices.0.finish_reason":                                  "tool_calls",
+		"choices.0.logprobs.content.0.bytes":                       "null",
+		"choices.0.logprobs.content.0.top_logprobs.0.bytes":        "null",
+		"usage.prompt_tokens_details.cached_tokens":                "2",
+		"usage.prompt_tokens_details.cache_write_tokens":           "1",
+		"usage.completion_tokens_details.reasoning_tokens":         "3",
+		"usage.total_tokens":                                       "13",
+	} {
+		if v := got.Get(path); v.String() != want && v.Raw != want {
+			t.Errorf("%s = %q, want %q; completion=%s", path, v.Raw, want, got.Raw)
+		}
+	}
+	for _, path := range []string{"choices.0.native_finish_reason", "choices.0.message.reasoning_content", "choices.0.message.tool_calls.0.function"} {
+		if got.Get(path).Exists() {
+			t.Errorf("unexpected %s in %s", path, got.Raw)
+		}
+	}
+}
+
+func TestManagedCodexChatStreamSendsOnlyUnsynchronizedParts(t *testing.T) {
+	var state any
+	var content, refusal, arguments strings.Builder
+	var logprobTokens []string
+	var eventKinds []string
+	var lastChunk gjson.Result
+	for _, event := range []string{
+		`{"type":"response.created","response":{"id":"resp_stream","model":"gpt-6.2-sol","created_at":123}}`,
+		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"灯","logprobs":[{"token":"灯","logprob":-0.1}]}`,
+		`{"type":"response.refusal.delta","output_index":0,"content_index":1,"delta":"I"}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1","delta":"{}"}`,
+		`{"type":"response.output_text.done","output_index":0,"content_index":0,"text":"灯。","logprobs":[{"token":"灯","logprob":-0.1},{"token":"。","logprob":-0.1}]}`,
+		`{"type":"response.refusal.done","output_index":0,"content_index":1,"refusal":"I cannot"}`,
+		`{"type":"response.incomplete","response":{"id":"resp_stream","model":"gpt-6.2-sol","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[{"type":"message","content":[{"type":"output_text","text":"灯。","logprobs":[{"token":"灯","logprob":-0.1},{"token":"。","logprob":-0.1}]},{"type":"refusal","refusal":"I cannot"},{"type":"output_text","text":"Final."}]},{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"id":"fc_2","type":"function_call","call_id":"call_2","name":"other","arguments":"[]"}],"usage":{"input_tokens":5,"output_tokens":3}}}`,
+	} {
+		chunks := ConvertManagedCodexResponseToOpenAI(context.Background(), "gpt-6.2-sol", []byte(`{"stream_options":{"include_usage":true,"include_obfuscation":false}}`), nil, []byte("data: "+event), &state)
+		for _, chunk := range chunks {
+			result := gjson.ParseBytes(chunk)
+			lastChunk = result
+			if result.Get("id").String() != "resp_stream" || result.Get("created").Int() != 123 || result.Get("obfuscation").Exists() {
+				t.Errorf("inconsistent stream metadata: %s", chunk)
+			}
+			content.WriteString(result.Get("choices.0.delta.content").String())
+			refusal.WriteString(result.Get("choices.0.delta.refusal").String())
+			arguments.WriteString(result.Get("choices.0.delta.tool_calls.0.function.arguments").String())
+			for _, token := range result.Get("choices.0.logprobs.content").Array() {
+				logprobTokens = append(logprobTokens, token.Get("token").String())
+			}
+			if reason := result.Get("choices.0.finish_reason").String(); reason != "" {
+				eventKinds = append(eventKinds, reason)
+			}
+			if result.Get("usage").IsObject() {
+				eventKinds = append(eventKinds, "usage")
+			} else if result.Get("usage").Raw != "null" {
+				t.Errorf("non-usage chunk must have usage:null, got %s", result.Raw)
+			}
+		}
+	}
+	if content.String() != "灯。Final." || refusal.String() != "I cannot" || arguments.String() != "{}[]" || strings.Join(logprobTokens, "") != "灯。" {
+		t.Fatalf("stream sent missing or repeated parts, content=%q refusal=%q args=%q tokens=%s", content.String(), refusal.String(), arguments.String(), logprobTokens)
+	}
+	if strings.Join(eventKinds, ",") != "content_filter,usage" || lastChunk.Get("choices").Raw != "[]" || lastChunk.Get("usage.total_tokens").Int() != 8 {
+		t.Fatalf("invalid stream ending kinds=%v last=%s", eventKinds, lastChunk.Raw)
+	}
+}
+
+func TestManagedCodexChatStreamRecoversTerminalOnlyRefusal(t *testing.T) {
+	event := []byte(`data: {"type":"response.completed","response":{"id":"resp_refusal","model":"gpt-6.2-sol","created_at":123,"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"I cannot comply."}]}],"usage":{"input_tokens":5,"output_tokens":3}}}`)
+	var state any
+	out := ConvertManagedCodexResponseToOpenAI(context.Background(), "gpt-6.2-sol", nil, nil, event, &state)
+	if len(out) != 2 || gjson.GetBytes(out[0], "choices.0.delta.refusal").String() != "I cannot comply." || gjson.GetBytes(out[1], "choices.0.finish_reason").String() != "stop" {
+		t.Fatalf("terminal-only refusal was lost: %q", out)
+	}
+	for _, chunk := range out {
+		result := gjson.ParseBytes(chunk)
+		if result.Get("usage").Exists() || result.Get("id").String() != "resp_refusal" || len(result.Get("obfuscation").String()) == 0 || len(out[0]) != len(out[1]) {
+			t.Errorf("unexpected default usage or obfuscation behavior: %s", chunk)
+		}
+	}
+}
+
+func TestManagedCodexChatStreamDeduplicatesReconstructedOutput(t *testing.T) {
+	var state any
+	var refusal strings.Builder
+	for _, event := range []string{
+		`{"type":"response.refusal.delta","item_id":"msg_1","output_index":1,"content_index":0,"delta":"I cannot"}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_1","content":[{"type":"refusal","refusal":"I cannot."}]}}`,
+		`{"type":"response.completed","response":{"output":[{"type":"message","id":"msg_1","content":[{"type":"refusal","refusal":"I cannot."}]}]}}`,
+	} {
+		for _, chunk := range ConvertManagedCodexResponseToOpenAI(context.Background(), "gpt-6.2-sol", nil, nil, []byte("data: "+event), &state) {
+			refusal.WriteString(gjson.GetBytes(chunk, "choices.0.delta.refusal").String())
+		}
+	}
+	if refusal.String() != "I cannot." {
+		t.Fatalf("repeated already streamed refusal: %q", refusal.String())
+	}
+}
 
 func TestConvertCodexResponseToOpenAI_IncompleteTerminal(t *testing.T) {
 	ctx := context.Background()

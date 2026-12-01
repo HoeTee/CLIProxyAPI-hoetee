@@ -44,6 +44,7 @@ var cpaReservedResponseHeaders = map[string]struct{}{
 	"Access-Control-Expose-Headers":    {},
 	"Access-Control-Max-Age":           {},
 	"X-Cpa-Trace-Id":                   {},
+	NativeChatResponseHeader:           {},
 }
 
 // IsCPAReservedResponseHeader reports whether a downstream response header is managed by CPA.
@@ -113,6 +114,9 @@ func WriteUpstreamHeaders(dst http.Header, src http.Header) {
 		return
 	}
 	for key, values := range src {
+		if IsCPAReservedResponseHeader(key) {
+			continue
+		}
 		// Don't overwrite headers already set by CPA handlers
 		if dst.Get(key) != "" {
 			continue

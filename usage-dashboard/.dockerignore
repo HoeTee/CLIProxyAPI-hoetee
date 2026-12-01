@@ -1,0 +1,24 @@
+.env
+.env.*
+.git
+.gitignore
+*.pem
+*.key
+*.log
+*.pid
+__pycache__
+*.py[cod]
+.pytest_cache
+.venv
+venv
+logs
+tests
+README.md
+compose.yaml
+build-image.sh
+build-image.ps1
+.DS_Store
+*.zip
+# Local deploy artifacts must not enter the image build context.
+deploy/
+*.tar

@@ -25,13 +25,34 @@ func (s *Server) registerManagementRoutes() {
 	s.engine.GET("/v0/management/oauth-callback", s.managementAvailabilityMiddleware(), s.mgmt.GetOAuthCallback)
 
 	mgmt := s.engine.Group("/v0/management")
-	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
+	mgmt.Use(s.managementAvailabilityMiddleware(), s.managementOrUsageBoard())
 	{
 		mgmt.GET("/config", s.mgmt.GetConfig)
+		mgmt.GET("/build-info", s.mgmt.GetBuildInfo)
+		mgmt.GET("/console-branding", s.mgmt.GetConsoleBranding)
+		mgmt.PUT("/console-branding", s.mgmt.PutConsoleBranding)
 		mgmt.GET("/provider-overview", s.mgmt.GetProviderOverview)
+		mgmt.GET("/codex-plan/status", s.mgmt.GetPlanConnections)
+		mgmt.POST("/codex-plan/auth/start", s.mgmt.StartPlanSignIn)
+		mgmt.POST("/codex-plan/auth/callback", s.mgmt.CompletePlanSignIn)
+		mgmt.GET("/codex-plan/auth/flow/:state", s.mgmt.GetPlanSignInFlow)
+		mgmt.PATCH("/codex-plan/:id", s.mgmt.UpdatePlanConnection)
+		mgmt.DELETE("/codex-plan/:id", s.mgmt.RemovePlanConnection)
+		mgmt.POST("/codex-plan/:id/refresh", s.mgmt.RefreshPlanConnection)
+		mgmt.POST("/codex-plan/:id/deployment-confirmation", s.mgmt.ConfirmPlanDeployment)
 		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
 		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)
 		mgmt.GET("/codex-client-quotas", s.mgmt.GetCodexClientQuotas)
+		mgmt.GET("/codex-oauth-providers", s.mgmt.GetCodexOAuthProviders)
+		mgmt.POST("/codex-oauth-providers", s.mgmt.PostCodexOAuthProvider)
+		mgmt.PATCH("/codex-oauth-providers/:id", s.mgmt.PatchCodexOAuthProvider)
+		mgmt.GET("/provider-quota-policies/:provider", s.mgmt.GetProviderQuotaPolicy)
+		mgmt.GET("/provider-quota-policies/:provider/connections", s.mgmt.GetProviderQuotaConnections)
+		mgmt.POST("/provider-quota-policies/:provider/preview", s.mgmt.PreviewProviderQuotaConnection)
+		mgmt.POST("/provider-quota-policies/:provider/setup", s.mgmt.SetupProviderQuota)
+		mgmt.GET("/provider-quota-policies/glm-coding-plan/rates", s.mgmt.GetGLMRates)
+		mgmt.POST("/provider-quota-policies/glm-coding-plan/rates/sync", s.mgmt.SyncGLMRates)
+		mgmt.PATCH("/provider-quota-policies/:provider", s.mgmt.PatchProviderQuotaPolicy)
 		mgmt.PATCH("/codex-client-quotas", s.mgmt.PatchCodexClientQuota)
 		mgmt.GET("/deepseek-balance", s.mgmt.GetDeepSeekBalance)
 		mgmt.GET("/deepseek-client-quotas", s.mgmt.GetDeepSeekClientQuotas)
@@ -101,6 +122,12 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/usage-queue", s.mgmt.GetUsageQueue)
 		mgmt.GET("/usage-history/summary", s.getUsageHistorySummary)
 		mgmt.GET("/usage-history/requests", s.getUsageHistoryRequests)
+		mgmt.GET("/usage-history/clients", s.getUsageHistoryClients)
+		mgmt.GET("/usage-board/providers", s.mgmt.GetUsageBoardProviders)
+		mgmt.PATCH("/usage-board/providers", s.mgmt.PatchUsageBoardProviders)
+		mgmt.GET("/tenants", s.mgmt.GetTenants)
+		mgmt.POST("/tenants", s.mgmt.PostTenant)
+		mgmt.PATCH("/tenants/:id", s.mgmt.PatchTenant)
 		mgmt.GET("/clients", s.mgmt.GetClients)
 		mgmt.POST("/clients", s.mgmt.PostClient)
 		mgmt.PATCH("/clients/:id", s.mgmt.PatchClient)
@@ -202,14 +229,14 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/auth-files/refresh", s.mgmt.RefreshAuthFiles)
 		mgmt.POST("/vertex/import", s.mgmt.ImportVertexCredential)
 
-		mgmt.GET("/anthropic-auth-url", s.mgmt.RequestAnthropicToken)
-		mgmt.GET("/codex-auth-url", s.mgmt.RequestCodexToken)
-		mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)
-		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
-		mgmt.GET("/kimi-ai-auth-url", s.mgmt.RequestKimiAIToken)
-		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
-		mgmt.GET("/devin-auth-url", s.mgmt.RequestDevinToken)
-		mgmt.GET("/meta-auth-url", s.mgmt.RequestMetaToken)
+		mgmt.GET("/anthropic-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestAnthropicToken))
+		mgmt.GET("/codex-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestCodexToken))
+		mgmt.GET("/antigravity-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestAntigravityToken))
+		mgmt.GET("/kimi-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestKimiToken))
+		mgmt.GET("/kimi-ai-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestKimiAIToken))
+		mgmt.GET("/xai-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestXAIToken))
+		mgmt.GET("/devin-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestDevinToken))
+		mgmt.GET("/meta-auth-url", s.mgmt.OAuthProviderOnboarding(s.mgmt.RequestMetaToken))
 		mgmt.GET("/get-auth-status", s.mgmt.GetAuthStatus)
 		mgmt.DELETE("/oauth-session", s.mgmt.CancelAuthSession)
 	}
@@ -288,7 +315,7 @@ func (s *Server) pluginManagementNoRoute(c *gin.Context) {
 	if !s.managementAvailable(c) {
 		return
 	}
-	s.mgmt.Middleware()(c)
+	s.managementOrUsageBoard()(c)
 	if c.IsAborted() {
 		return
 	}
@@ -327,17 +354,22 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	staticDir := managementasset.StaticDir(s.configFilePath)
 	filePath := managementasset.FilePath(s.configFilePath)
-	if strings.TrimSpace(filePath) == "" {
+	if strings.TrimSpace(filePath) == "" || strings.TrimSpace(staticDir) == "" {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
+	usePinnedPanel := managementasset.ShouldUsePinnedManagementHTML(cfg.RemoteManagement.PanelGitHubRepository)
 
 	if _, err := os.Stat(filePath); err != nil {
 		if os.IsNotExist(err) {
-			// Synchronously ensure management.html is available with a detached context.
-			// Control panel bootstrap should not be canceled by client disconnects.
-			if !managementasset.EnsureLatestManagementHTML(context.Background(), managementasset.StaticDir(s.configFilePath), cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository) {
+			if usePinnedPanel {
+				if !managementasset.EnsurePinnedManagementHTML(staticDir) {
+					c.AbortWithStatus(http.StatusNotFound)
+					return
+				}
+			} else if !managementasset.EnsureLatestManagementHTML(context.Background(), staticDir, cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository) {
 				c.AbortWithStatus(http.StatusNotFound)
 				return
 			}
@@ -346,9 +378,12 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 			c.AbortWithStatus(http.StatusInternalServerError)
 			return
 		}
+	} else if usePinnedPanel && !managementasset.EnsurePinnedManagementHTML(staticDir) {
+		c.String(http.StatusServiceUnavailable, "management control panel is incompatible with this server and could not be restored")
+		return
 	}
 
-	if !serveClientQuotaPanel(c, filePath) {
+	if !serveClientQuotaPanel(c, filePath, s.engine.Routes()) {
 		c.File(filePath)
 	}
 }

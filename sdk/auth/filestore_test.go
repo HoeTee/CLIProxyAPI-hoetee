@@ -260,7 +260,8 @@ func TestFileTokenStoreListSkipsInvalidPluginSourceWeight(t *testing.T) {
 func TestFileTokenStoreListExpandsPluginMultiAuths(t *testing.T) {
 	baseDir := t.TempDir()
 	path := filepath.Join(baseDir, "geminicli.json")
-	if errWrite := os.WriteFile(path, []byte(`{"type":"gemini-cli","weight":3,"headers":{"X-Test":"value"}}`), 0o600); errWrite != nil {
+	providerID := cliproxyauth.NewOAuthProviderID("gemini-cli", "geminicli.json")
+	if errWrite := os.WriteFile(path, []byte(`{"type":"gemini-cli","provider_id":"`+providerID+`","provider_name":"Gemini Projects","oauth_provider":"gemini-cli","weight":3,"headers":{"X-Test":"value"}}`), 0o600); errWrite != nil {
 		t.Fatalf("write auth file: %v", errWrite)
 	}
 
@@ -324,6 +325,9 @@ func TestFileTokenStoreListExpandsPluginMultiAuths(t *testing.T) {
 		}
 		if gotWeight := auth.Attributes[cliproxyauth.AttributeWeight]; gotWeight != "3" {
 			t.Fatalf("weight = %q, want 3", gotWeight)
+		}
+		if auth.OAuthProviderID() != providerID || auth.OAuthProviderName() != "Gemini Projects" || auth.Metadata["oauth_provider"] != "gemini-cli" {
+			t.Fatal("plugin child lost the persisted OAuth source profile")
 		}
 	}
 	if gotProject := auths[1].Metadata["project_id"]; gotProject != "project-a" {

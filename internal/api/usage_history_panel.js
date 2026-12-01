@@ -1,17 +1,26 @@
-const historyProviders = quotaProviders.map(provider => ({...provider, id: quotaPolicyKey(provider)}));
+const historyProviders = quotaProviders.map(provider => {
+  const id = quotaPolicyKey(provider);
+  return {id, historyId: id, name: provider.name};
+});
 const historySeries = [
-  ["cached", "缓存命中", "var(--viz-high, #16a34a)"],
-  ["otherInput", "其余输入", "#4f77e8"],
-  ["output", "输出", "#a061dd"]
+  ["cached", "history.cached", "var(--viz-high, #16a34a)"],
+  ["otherInput", "history.otherInput", "#4f77e8"],
+  ["output", "history.output", "#a061dd"]
 ];
-const historyPresets = [["24h", "24 小时"], ["7d", "7 天"], ["30d", "30 天"], ["6m", "半年"], ["1y", "一年"], ["custom", "自定义"]];
-const historyOutcomes = {succeeded: "成功", failed: "失败", rejected: "拒绝", canceled: "取消", imported: "历史回填"};
-const historyTime = new Intl.DateTimeFormat("zh-CN", {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "Asia/Shanghai"});
+const historyComparisonMetrics = [
+  ["calls", "history.requests", "history.requestTrend"],
+  ["tokens", "history.tokens", "history.tokenTrend"],
+  ["charged", "history.charged", "history.chargeTrend"]
+];
+const historyPresets = [["today", "history.today"], ["7d", "history.days7"], ["30d", "history.days30"], ["24h", "history.hours24"], ["6m", "history.months6"], ["1y", "history.year1"], ["custom", "history.custom"]];
+const historyOutcomes = {succeeded: "history.succeeded", failed: "history.failed", rejected: "history.rejected", canceled: "history.canceled", imported: "history.imported"};
+const historyBillingStates = {reserved: "history.reserved", dispatched: "history.dispatched", settled: "history.settled", pending: "history.pending", released: "history.released"};
+const historyDateOptions = {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "Asia/Shanghai"};
 const historyDay = 86400000;
 const historyLimit = 50;
-const historyValue = value => value == null ? "未上报" : quotaNumber.format(value);
-const historyStamp = value => value && Number.isFinite(Date.parse(value)) ? historyTime.format(new Date(value)) : "—";
-const historyTitle = id => historyProviders.find(provider => provider.id === id)?.name ?? (id || "未归属");
+const historyValue = value => value == null ? consoleText("history.unreported") : quotaNumber.format(value);
+const historyStamp = value => value && Number.isFinite(Date.parse(value)) ? consoleDate(new Date(value), historyDateOptions) : "—";
+const historyTitle = (id, providers = historyProviders) => providers.find(provider => provider.historyId === id)?.name ?? (id || consoleText("history.unassigned"));
 
 function historyRange(filter, now = new Date()) {
   const end = new Date(now);
@@ -21,6 +30,9 @@ function historyRange(filter, now = new Date()) {
     if (!startDate || !endDate || endDate < startDate) return null;
     start.setTime(Date.parse(startDate + "T00:00:00+08:00"));
     end.setTime(Date.parse(endDate + "T00:00:00+08:00") + historyDay);
+  } else if (preset === "today") {
+    const date = new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
+    start.setTime(Date.parse(date + "T00:00:00+08:00"));
   } else if (preset === "6m" || preset === "1y") {
     start.setTime(start.getTime() + 8 * 3600000);
     const day = start.getUTCDate();
@@ -37,28 +49,37 @@ function historyRange(filter, now = new Date()) {
   return {from: start.toISOString(), to: end.toISOString(), bucket: days <= 1 ? "hour" : days <= 31 ? "day" : "month"};
 }
 
-function historyQuery(filter) {
-  const range = historyRange(filter);
+function historyQuery(filter, frozen) {
+  const range = frozen || historyRange(filter);
   if (!range) return null;
   const params = new URLSearchParams({from: range.from, to: range.to});
-  for (const field of ["provider", "client", "model", "outcome"]) {
-    if (filter[field].trim()) params.set(field, filter[field].trim());
+  for (const field of ["provider", "tenant", "attribution", "client", "model", "outcome", "request_id", "billing_status", "unit"]) {
+    if (String(filter[field] ?? "").trim()) params.set(field, String(filter[field]).trim());
   }
-  return {params: params.toString(), ...range};
+  return {...range, params: params.toString()};
 }
 
 function historyMetrics(row, callsKnown = true) {
   return [
-    !callsKnown || (!row.calls && row.imported) ? "调用次数未知" : "调用 " + quotaNumber.format(row.calls ?? 0) + " 次",
-    "输入 " + historyValue(row.input_tokens),
-    "输出 " + historyValue(row.output_tokens),
-    "缓存命中 " + historyValue(row.cached_tokens),
-    row.imported ? "回填 " + quotaNumber.format(row.imported) + " 条" : null
+    !callsKnown || (!row.calls && row.imported) ? consoleText("history.unknownCalls") : consoleText("history.callCount", {count: quotaNumber.format(row.calls ?? 0)}),
+    consoleText("history.inputCount", {count: historyValue(row.input_tokens)}),
+    consoleText("history.outputCount", {count: historyValue(row.output_tokens)}),
+    consoleText("history.cachedCount", {count: historyValue(row.cached_tokens)}),
+    row.imported ? consoleText("history.importCount", {count: quotaNumber.format(row.imported)}) : null
   ].filter(Boolean);
 }
 
-function historyBars(rows, label, identify) {
+function historyBars(rows, label, identify, metric = "tokens", unit) {
   return rows.map(metrics => {
+    if (metric === "charged") {
+      const charge = historyRankValue(metrics, metric, unit);
+      const amount = charge == null ? null : Number(quotaDecimal(charge));
+      return {id: identify(metrics), label: label(metrics), metrics, charge, values: {charged: amount}, total: amount ?? 0};
+    }
+    if (metric === "calls") {
+      const calls = historyRankValue(metrics, "calls");
+      return {id: identify(metrics), label: label(metrics), metrics, values: {calls}, total: calls ?? 0};
+    }
     const cached = metrics.cached_tokens == null ? null : Math.min(metrics.cached_tokens, metrics.input_tokens ?? metrics.cached_tokens);
     const otherInput = metrics.input_tokens == null ? null : Math.max(0, metrics.input_tokens - (cached ?? 0));
     return {
@@ -69,43 +90,214 @@ function historyBars(rows, label, identify) {
   });
 }
 
-function HistoryProviderCharts({state, providerId, onSelect, dashboard = false, from}) {
-  const create = y.createElement;
-  const providers = providerId ? historyProviders.filter(provider => provider.id === providerId) : historyProviders;
-  if (!dashboard && state.pending && !state.data) return create(PanelNote, null, "正在查询用量。");
-  if (!dashboard && state.error && !state.data) return create(PanelNote, {error: true}, "暂时无法查询用量历史。");
-  const unassigned = (state.data?.clients ?? []).some(row => !row.provider);
-  if (!dashboard && !providerId && unassigned) providers.push({id: "", name: "未归属", icon: "?"});
-  return create(y.Fragment, null,
-    state.error && create(PanelNote, {error: true}, state.data ? "刷新失败，以下为上次查询结果。" : "暂时无法查询用量历史。"),
-    dashboard && (state.data?.incomplete_since || (state.data?.coverage_start && Date.parse(from) < Date.parse(state.data.coverage_start))) &&
-      create(PanelNote, null, "最近 24 小时的调用记录尚未完整覆盖；柱图显示已记录的用量。"),
-    create("div", {className: PN.grid}, providers.map(provider => {
-      const rows = historyBars((state.data?.clients ?? []).filter(row => (row.provider ?? "") === provider.id),
-        row => row.client_id || "未归属客户端", row => row.client_id).sort((a, b) => b.total - a.total || a.label.localeCompare(b.label));
-      return create(PanelCard, {key: provider.id, title: provider.name, icon: provider.icon,
-        actions: dashboard && create(Yi, {to: "/usage-history?provider=" + provider.id}, "查询历史")},
-        !state.data ? create(PanelNote, null, state.pending ? "正在查询用量。" : "用量暂不可用。") :
-          create(PanelUsageBars, {rows, label: provider.name + " 客户端用量",
-            onSelect: onSelect && (client => onSelect(provider.id, client))}));
-    })));
+function historyScopeParams(query, selected = "") {
+  const params = new URLSearchParams(query.params);
+  params.delete("client"); params.delete("limit"); params.delete("offset");
+  params.set("limit", "50");
+  if (selected) params.set("selected_client", selected);
+  return params;
 }
 
-function ProviderUsageOverview() {
+function historyRankValue(row, metric, unit) {
+  if (metric === "calls") return !row.calls && row.imported ? null : (row.calls ?? 0);
+  if (metric === "charged") {
+    const charge = row.charged_by_unit?.[unit];
+    return typeof charge === "string" ? quotaNano(charge) : null;
+  }
+  return row.input_tokens == null && row.output_tokens == null ? null : (row.input_tokens ?? 0) + (row.output_tokens ?? 0);
+}
+
+function historyRankIncomplete(row, metric, value) {
+  return value == null || (metric === "tokens" && (row.input_tokens == null || row.output_tokens == null ||
+    (row.token_coverage?.requests_without_observation ?? 0) > 0 ||
+    (row.token_coverage?.input_reported ?? 0) < (row.token_coverage?.observations ?? 0) ||
+    (row.token_coverage?.output_reported ?? 0) < (row.token_coverage?.observations ?? 0)));
+}
+
+function HistoryUserRanking({rows, provider, metric, unit: billingUnit, rangeLabel, rangeKey, onSelect, standalone = true}) {
+  useConsoleLocale();
   const create = y.createElement;
-  const connected = Om(state => state.connectionStatus) === "connected";
-  const [range, setRange] = y.useState(() => historyRange({preset: "24h"}));
-  const refresh = y.useCallback(() => setRange(historyRange({preset: "24h"})), []);
-  ng(refresh, connected);
+  const [search, setSearch] = y.useState("");
+  const [all, setAll] = y.useState(false);
+  const [active, setActive] = y.useState(null);
+  const [pinned, setPinned] = y.useState(false);
+  const [position, setPosition] = y.useState({left: 8, top: 8});
+  const anchor = y.useRef(null), tip = y.useRef(null);
+  const tooltipID = y.useId();
+  const chargeMetric = metric === "charged";
+  const zero = chargeMetric ? 0n : 0;
+  const formatValue = value => chargeMetric ? quotaPretty(quotaDecimal(value)) : quotaNumber.format(value);
+  const groups = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.attribution, row.tenant_id, row.client_id]);
+    const value = historyRankValue(row, metric, billingUnit);
+    const incomplete = !chargeMetric && historyRankIncomplete(row, metric, value);
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, {...row, key, value, incomplete});
+      continue;
+    }
+    if (value != null) group.value = (group.value ?? zero) + value;
+    group.incomplete ||= incomplete;
+  }
+  const entries = [...groups.values()].sort((a, b) => {
+    const av = a.value ?? -1, bv = b.value ?? -1;
+    return av > bv ? -1 : av < bv ? 1 : a.key.localeCompare(b.key);
+  });
+  const filtered = entries.filter(row => [row.user_name, row.client_id, row.tenant_name, row.tenant_id].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const total = rows => rows.reduce((sum, row) => row.value == null ? sum : (sum ?? zero) + row.value, null);
+  const partial = row => row.incomplete || row.value == null;
+  const tenantTotals = new Map();
+  for (const row of entries) {
+    const key = JSON.stringify([row.attribution, row.tenant_id]);
+    if (!tenantTotals.has(key)) tenantTotals.set(key, {name: row.tenant_name || row.tenant_id || consoleText("history.unknownIdentity"), value: null, unknown: false});
+    const sum = tenantTotals.get(key);
+    if (row.value != null) sum.value = (sum.value ?? zero) + row.value;
+    sum.unknown ||= partial(row);
+  }
+  const peak = entries.reduce((max, row) => Math.max(max, Number(row.value ?? zero)), chargeMetric ? 0 : 1) || 1;
+  const visible = all ? filtered : filtered.slice(0, 10);
+  const rest = all ? [] : filtered.slice(10);
+  const current = filtered.find(row => row.key === active);
+  const unit = chargeMetric ? billingUnit : metric === "tokens" ? "Token" : consoleText("history.callsUnit");
+  const formatTotal = value => value == null && chargeMetric ? consoleText("history.noChargeRecorded") : formatValue(value ?? zero) + " " + unit;
+  function close() {setActive(null); setPinned(false); anchor.current = null;}
+  function locate() {
+    if (!anchor.current?.isConnected || !tip.current) return;
+    const rect = (anchor.current.querySelector("[data-rank-fill]") || anchor.current).getBoundingClientRect();
+    const box = tip.current.getBoundingClientRect();
+    const clip = anchor.current.closest(".tenant-rank-scroll")?.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight || (clip && (rect.bottom <= clip.top || rect.top >= clip.bottom))) {close(); return;}
+    const next = {left: Math.max(8, Math.min(window.innerWidth - box.width - 8, rect.left + rect.width / 2 - box.width / 2)),
+      top: Math.max(8, rect.top - box.height - 12)};
+    setPosition(old => old.left === next.left && old.top === next.top ? old : next);
+  }
+  y.useLayoutEffect(locate);
+  y.useEffect(close, [rangeKey, metric, unit]);
   y.useEffect(() => {
-    if (!connected) return;
-    const timer = window.setInterval(refresh, 60000);
-    return () => window.clearInterval(timer);
-  }, [connected, refresh]);
-  const state = usePanelRead("/usage-history/summary?from=" + encodeURIComponent(range.from) + "&to=" + encodeURIComponent(range.to), connected);
-  return create(PanelSection, {title: "客户端 Token 用量"},
-    create(PanelNote, null, "最近 24 小时 · 每根柱子代表一个客户端"),
-    create(HistoryProviderCharts, {state, dashboard: true, from: range.from}));
+    if (!active) return;
+    const key = event => {if (event.key === "Escape") close();};
+    const outside = event => {if (!anchor.current?.contains(event.target) && !tip.current?.contains(event.target)) close();};
+    window.addEventListener("resize", locate); document.addEventListener("scroll", locate, true);
+    document.addEventListener("keydown", key); document.addEventListener("pointerdown", outside);
+    return () => {window.removeEventListener("resize", locate); document.removeEventListener("scroll", locate, true);
+      document.removeEventListener("keydown", key); document.removeEventListener("pointerdown", outside);};
+  }, [active]);
+  const color = row => row.attribution !== "captured" ? "#8791a5" :
+    ["#4f77e8", "#a061dd", "#249c82", "#bd8c52"][Array.from(row.tenant_id || "").reduce((sum, c) => sum + c.charCodeAt(0), 0) % 4];
+  const ranking = create("div", {className: "tenant-rank history-rank"},
+    create("div", {className: "tenant-rank-totals", "aria-label": consoleText("history.tenantTotals")}, ...Array.from(tenantTotals, ([key, row]) =>
+      create("span", {key}, row.name + ": " + formatTotal(row.value) + (row.unknown && (!chargeMetric || row.value != null) ? " (" + consoleText("history.knownSubtotal") + ")" : "")))),
+    create("div", {className: "tenant-rank-toolbar"},
+      create("label", null, consoleText("history.searchRank"), create("input", {className: "input", type: "search", value: search,
+        "aria-label": consoleText("history.searchProviderRank", {provider: provider.name}), placeholder: consoleText("history.searchRankPlaceholder"),
+        onChange: event => {setSearch(event.target.value); close();}})),
+      filtered.length > 10 && create("button", {type: "button", className: "console-button", "aria-expanded": all, onClick: () => {setAll(!all); close();}},
+        all ? consoleText("history.showTop") : consoleText("history.showAllWithCount", {count: consoleNumber(filtered.length)}))),
+    create("p", {className: "history-range"}, consoleText("history.rankingSummary", {users: consoleNumber(new Set(filtered.map(row => row.client_id)).size), groups: consoleNumber(filtered.length)}) + " · " + consoleText(filtered.some(partial) ? "history.matchSubtotal" : "history.matchTotal") + " " + formatTotal(total(filtered))),
+    filtered.length === 0 && create(PanelNote, null, consoleText("history.noMatchingHistory")),
+    create("ol", {className: "tenant-rank-list" + (all ? " tenant-rank-scroll" : ""), "aria-label": consoleText("history.userRanking", {provider: provider.name})},
+      visible.map((row, index) => create("li", {key: row.key, className: "tenant-rank-row"},
+        create("span", {className: "tenant-rank-position"}, index + 1),
+        create("div", {className: "tenant-rank-identity"},
+          create("strong", null, row.user_name || row.client_id),
+          row.user_name && row.user_name !== row.client_id && create("span", null, row.client_id),
+          create("span", null, row.tenant_name || row.tenant_id || consoleText("history.unknownIdentity"))),
+        create("div", {className: "tenant-rank-chart"},
+          create("div", null, create("strong", null, row.value == null ? consoleText(chargeMetric ? "history.noChargeRecorded" : metric === "calls" ? "history.unknownCalls" : "history.unreported") : formatValue(row.value)), row.value == null ? "" : " " + unit,
+            row.incomplete && create("small", null, " · " + consoleText("history.knownSubtotal"))),
+          create("button", {type: "button", className: "tenant-rank-track", "data-rank-tooltip-button": true,
+            "aria-label": consoleText("history.openUsageTip", {user: (row.user_name || row.client_id) + " · " + row.client_id}),
+            "aria-describedby": active === row.key ? tooltipID : undefined,
+            onPointerEnter: event => {if (!pinned) {anchor.current = event.currentTarget; setActive(row.key);}},
+            onPointerLeave: event => {if (!pinned && document.activeElement !== event.currentTarget) close();},
+            onFocus: event => {anchor.current = event.currentTarget; setActive(row.key);},
+            onBlur: () => {if (!pinned) close();},
+            onClick: event => {anchor.current = event.currentTarget; setActive(row.key); setPinned(true);}},
+            create("span", {key: metric, "data-rank-fill": true, style: {transform: "scaleX(" + Math.max(row.value === zero ? .003 : 0, Number(row.value ?? zero) / peak) + ")", background: color(row)}})),
+          onSelect && create("button", {type: "button", className: "console-button history-rank-details", onClick: () => onSelect(row)}, consoleText("history.viewDetails")))))),
+    rest.length > 0 && create("div", {className: "tenant-rank-other"}, consoleText("history.otherGroups", {count: consoleNumber(rest.length),
+      total: formatTotal(total(rest))}) + (rest.some(partial) ? " · " + consoleText("history.knownSubtotal") : "") + " · " + consoleText("history.groupedUsers")),
+    entries.length > 0 && create("details", {className: "history-rank-help"}, create("summary", null, consoleText("history.tenantTotals")), create("p", null, consoleText("history.rankingHelp"))),
+    current && S.createPortal(create("div", {id: tooltipID, ref: tip, role: "tooltip", className: "tenant-rank-tooltip history-rank-tooltip", style: position},
+      create("strong", null, current.user_name || current.client_id),
+      create("span", null, (current.tenant_name || current.tenant_id || consoleText("history.unknownIdentity")) + " · " + current.client_id),
+      create("span", null, (current.value == null ? consoleText(chargeMetric ? "history.noChargeRecorded" : metric === "calls" ? "history.unknownCalls" : "history.unknownTokens") : formatValue(current.value) + " " + unit) + (current.incomplete ? " · " + consoleText("history.knownSubtotal") : "")),
+      create("small", null, rangeLabel + " · " + consoleText("history.pinTip"))), document.body));
+  return standalone ? create(PanelSection, {title: consoleText("history.providerUsage", {provider: provider.name})}, ranking) : ranking;
+}
+
+function historyReadMessage(key, state) {
+  const message = consoleText(key);
+  if (Number.isInteger(state.status)) return message + " (HTTP " + state.status + ")";
+  return state.timedOut ? message + " " + consoleText("history.requestTimedOut") : message;
+}
+
+function HistoryProviderCharts({state, provider, catalog = [], onSelect, metric = "calls", rangeLabel = "", rangeKey = "", dashboard = false, from}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  if (state.pending && !state.data) return create(PanelNote, null, consoleText("history.loadingUsage"));
+  if (!state.data) return create(PanelNote, {error: state.error}, historyReadMessage("history.usageUnavailable", state));
+  const rows = state.data.tenant_clients || (state.data.clients || []).map(row => ({...row, attribution: "unknown", tenant_id: null, user_name: row.client_id}));
+  const hasCharges = metric !== "charged" || rows.some(row => historyRankValue(row, metric, provider?.billingUnit) != null);
+  const labels = new Map(catalog.map(entry => [entry.historyId, entry.name]));
+  const providers = provider ? [provider] : [...new Set(rows.map(row => row.provider).filter(id => labels.has(id)))]
+    .map(id => ({id, historyId: id, name: labels.get(id)}));
+  return create(y.Fragment, null,
+    state.error && create(PanelNote, {error: true}, historyReadMessage("history.staleResults", state)),
+    dashboard && (state.data.incomplete_since || (state.data.coverage_start && Date.parse(from) < Date.parse(state.data.coverage_start))) &&
+      create(PanelNote, null, consoleText("history.partialCoverage")),
+    !hasCharges && create(PanelNote, null, consoleText("history.noChargesInScope")),
+    hasCharges && providers.map(entry => create(HistoryUserRanking, {key: entry.id, provider: entry, metric, unit: entry.billingUnit, rangeLabel, rangeKey, standalone: dashboard,
+      // A scoped summary already filters by pool and may return rows labeled with its protocol.
+      rows: provider ? rows : rows.filter(row => (row.provider || "") === entry.historyId), onSelect})));
+}
+
+function dashboardHistoryTraffic(summary) {
+  const start = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  start.setUTCMinutes(0, 0, 0);
+  const outcomes = (row = {}) => ({success: row.succeeded ?? 0,
+    failed: (row.failed ?? 0) + (row.rejected ?? 0) + (row.canceled ?? 0)});
+  const hours = new Map((summary.timeline ?? []).map(row => [Date.parse(row.at), row]));
+  const formatHour = new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai"});
+  const buckets = Array.from({length: 25}, (_, i) => {
+    const at = start.getTime() + i * 3600000;
+    return {time: formatHour.format(at) + " - " + formatHour.format(at + 3600000), ...outcomes(hours.get(at))};
+  });
+  const {success: totalSuccess, failed: totalFailure} = outcomes(summary.totals);
+  const total = totalSuccess + totalFailure;
+  const peaks = buckets.map(bucket => bucket.success + bucket.failed);
+  const peakTotal = Math.max(...peaks);
+  return {buckets, totalSuccess, totalFailure, total, successRate: total ? totalSuccess / total * 100 : null,
+    peakTotal, peakIndex: peakTotal ? peaks.indexOf(peakTotal) : -1, windowMinutes: 24 * 60};
+}
+
+function dashboardHistoryProviders(summary, runtime, previous) {
+  const rows = new Map();
+  const previousByID = new Map(previous.map(row => [historyProviderID(row.id), row]));
+  for (const provider of runtime ?? []) {
+    const id = historyProviderID(provider.id);
+    rows.set(id, {...previousByID.get(id), id, credentials: provider.credentials.length, buckets: [], success: 0, failure: 0});
+  }
+  for (const client of summary.clients ?? []) {
+    const row = rows.get(client.provider || "");
+    if (!row) continue;
+    row.success += client.succeeded ?? 0;
+    row.failure += (client.failed ?? 0) + (client.rejected ?? 0) + (client.canceled ?? 0);
+  }
+  return [...rows.values()].map(row => {
+    const total = row.success + row.failure;
+    return {...row, total, successRate: total ? row.success / total * 100 : null};
+  }).sort((a, b) => b.total - a.total || a.id.localeCompare(b.id));
+}
+
+function ProviderUsageOverview({state, catalog}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  const range = historyRange({preset: "24h"});
+  return create(PanelSection, {title: consoleText("history.dashboardTitle")},
+    create(PanelNote, null, consoleText("history.dashboardPeriod")),
+    create(HistoryProviderCharts, {state, catalog: catalog.providers, dashboard: true, from: range.from, rangeKey: range.from, rangeLabel: consoleText("history.dashboardRange")}));
 }
 
 function PanelHistoryPage() {
@@ -113,114 +305,274 @@ function PanelHistoryPage() {
   return y.createElement(PanelHistory, {key: search, search});
 }
 
-function PanelHistory({search}) {
+function HistoryUsageBoardSettings({connected}) {
   const create = y.createElement;
-  const connected = Om(state => state.connectionStatus) === "connected";
-  const initialProvider = new URLSearchParams(search).get("provider");
-  const [draft, setDraft] = y.useState({
-    preset: "24h", startDate: "", endDate: "", provider: historyProviders.some(item => item.id === initialProvider) ? initialProvider : "",
-    client: new URLSearchParams(search).get("client") ?? "", model: "", outcome: ""
-  });
-  const [filter, setFilter] = y.useState(draft);
-  const [query, setQuery] = y.useState(() => historyQuery(draft));
-  const [page, setPage] = y.useState(0);
-  const [notice, setNotice] = y.useState("");
-  const [view, setView] = y.useState("clients");
-  const clientOptions = y.useId();
-  const inventory = usePanelRead(panelOverviewPath, connected);
-  const summary = usePanelRead("/usage-history/summary?" + query.params + "&bucket=" + query.bucket, connected);
-  const detail = usePanelRead("/usage-history/requests?" + query.params + "&limit=" + historyLimit + "&offset=" + page * historyLimit, connected);
-  const refresh = y.useCallback(() => { void summary.refresh(); void detail.refresh(); }, [summary.refresh, detail.refresh]);
-  ng(refresh, connected);
-  const clients = [...new Set([...(inventory.data?.clients ?? []).map(client => client.id),
-    ...(summary.data?.clients ?? []).map(client => client.client_id)].filter(Boolean))].sort();
-  function apply(next, keepRange = false) {
-    const nextQuery = historyQuery(next);
-    if (!nextQuery) {
-      setNotice("请选择有效的北京时间日期，范围最多 400 天。");
-      return;
+  const path = "/usage-board/providers";
+  const settings = usePanelRead(path, connected);
+  const [saving, setSaving] = y.useState(false);
+
+  async function toggle(provider) {
+    setSaving(true);
+    try {
+      await op.patch(path, {
+        expected_revision: settings.data.revision,
+        provider: provider.id,
+        enabled: !provider.enabled
+      });
+      await settings.refresh();
+      consoleNotify("history.boardSaved", {}, "success");
+    } catch {
+      await settings.refresh();
+      consoleNotify("history.boardSaveFailed", {}, "error");
+    } finally {
+      setSaving(false);
     }
-    if (keepRange) {
-      const params = new URLSearchParams(nextQuery.params);
-      for (const field of ["from", "to"]) params.set(field, query[field]);
-      Object.assign(nextQuery, {from: query.from, to: query.to, bucket: query.bucket, params: params.toString()});
-    }
-    if (nextQuery.params === query.params && page === 0) refresh();
-    setNotice("");
-    setPage(0);
-    setFilter(next);
-    setDraft(next);
-    setQuery(nextQuery);
   }
+
+  if (!connected) return null;
+  const providers = settings.data?.providers || [];
+  const busy = saving || settings.pending;
+  return create(PanelSection, {title: consoleText("history.boardTitle")},
+    settings.error && create(PanelNote, {error: true}, consoleText("history.boardReadFailed")),
+    settings.pending && !settings.data && create(PanelNote, null, consoleText("history.boardLoading")),
+    settings.data && !providers.length && create(PanelNote, null, consoleText("quota.noConfiguredProviders")),
+    providers.length > 0 && create("div", {className: "console-table-wrap"},
+      create("table", {className: "console-table", "aria-label": consoleText("history.boardTitle")},
+        create("thead", null, create("tr", null,
+          create("th", {scope: "col"}, consoleText("history.provider")),
+          create("th", {scope: "col"}, consoleText("history.boardAllow")))),
+        create("tbody", null, providers.map(provider => {
+          const name = provider.name || provider.id;
+          return create("tr", {key: provider.id},
+            create("td", null, name),
+            create("td", null, create("button", {
+              type: "button", className: "console-button", role: "switch",
+              "aria-checked": provider.enabled,
+              "aria-label": consoleText("history.boardProvider", {provider: name}),
+              disabled: busy || settings.error || !settings.data?.revision,
+              onClick: () => toggle(provider)
+            }, consoleText(provider.enabled ? "history.boardOn" : "history.boardOff"))));
+        })))));
+}
+
+function PanelHistory({search}) {
+  useConsoleLocale();
+  const create = y.createElement, initial = new URLSearchParams(search);
+  const connected = Om(state => state.connectionStatus) === "connected";
+  const catalog = useProviderCatalog(connected);
+  const overview = catalog.runtime;
+  const [filter, setFilter] = y.useState(() => ({
+    preset: historyPresets.some(([value]) => value === initial.get("preset")) ? initial.get("preset") : "7d",
+    startDate: initial.get("startDate") || "", endDate: initial.get("endDate") || "",
+    provider: initial.get("provider")?.trim() || "", tenant: initial.get("tenant") || "", attribution: initial.get("attribution") || "",
+    client: initial.get("client") || "", model: initial.get("model") || "", outcome: initial.get("outcome") || "",
+    request_id: initial.get("request_id") || "", billing_status: initial.get("billing_status") || "", unit: initial.get("unit") || ""
+  }));
+  const [draft, setDraft] = y.useState(filter);
+  const [query, setQuery] = y.useState(() => {
+    const from = initial.get("from"), to = initial.get("to"), days = (Date.parse(to) - Date.parse(from)) / historyDay;
+    return historyQuery(filter, from && to && days > 0 && days <= 400 ?
+      {from, to, bucket: days <= 1 ? "hour" : days <= 31 ? "day" : "month"} : undefined) ||
+      historyQuery(filter, historyRange({preset: "7d"}));
+  });
+  const [page, setPage] = y.useState(0), [notice, setNotice] = y.useState("");
+  const [detailsOpen, setDetailsOpen] = y.useState(() => Boolean(filter.request_id));
+  const [view, setView] = y.useState("clients");
+  const [metric, setMetric] = y.useState(() => historyComparisonMetrics.find(([value]) => value === initial.get("metric"))?.[0] ?? "calls");
+  const metricRef = y.useRef(metric); metricRef.current = metric;
+  const version = y.useRef(0);
+  const validating = y.useRef(null);
+  const byProviderID = new Map();
+  for (const entry of catalog.providers) {
+    const historyId = entry.historyId ?? historyProviderID(entry.id);
+    const {name, billingUnit} = entry;
+    if (!historyId) continue;
+    const existing = byProviderID.get(historyId);
+    if (existing) {
+      const label = name === existing.name ? name + " (" + entry.id + ")" : name;
+      const sharedNames = [...new Set([...(existing.sharedNames ?? [existing.name]), label])];
+      byProviderID.set(historyId, {...existing, sharedNames, billingUnit: existing.billingUnit === billingUnit ? billingUnit : null});
+      continue;
+    }
+    // The API strips one compatibility prefix before looking up stored records.
+    const id = historyId.startsWith("openai-compatible-") ? entry.id : historyId;
+    byProviderID.set(historyId, {id, historyId, name, billingUnit});
+  }
+  const historyId = byProviderID.has(filter.provider) ? filter.provider : catalog.providers.find(entry => entry.id === filter.provider)?.historyId;
+  const providers = [...byProviderID.values()];
+  const provider = byProviderID.get(historyId);
+  const historyEnabled = connected && Boolean(provider);
+  const summary = usePanelRead("/usage-history/summary?" + query.params + "&bucket=" + query.bucket, historyEnabled);
+  const detail = usePanelRead("/usage-history/requests?" + query.params + "&limit=" + historyLimit + "&offset=" + page * historyLimit,
+    historyEnabled && detailsOpen);
+  const directory = usePanelRead("/tenants", historyEnabled);
+  const scopeParams = historyScopeParams(query, filter.client);
+  const scope = usePanelRead("/usage-history/clients?" + scopeParams,
+    historyEnabled && (Boolean(filter.client) || !summary.pending || Boolean(summary.data)));
+  const refresh = y.useCallback(() => {void summary.refresh(); void detail.refresh(); void scope.refresh();}, [summary.refresh, detail.refresh, scope.refresh]);
+  ng(refresh, historyEnabled);
+  useConsoleReadNotice(scope.error, "history.scopeError");
+  useConsoleReadNotice(directory.error, "history.tenantsUnavailable");
+  useConsoleReadNotice(summary.error, "history.usageUnavailable");
+  useConsoleReadNotice(detail.error, "history.detailsError");
+  const tenantMap = new Map((directory.data?.tenants || []).map(row => [row.id, row.name]));
+  for (const row of scope.data?.tenant_options || []) if (row.id != null && !tenantMap.has(row.id)) tenantMap.set(row.id, row.name || row.id);
+  const tenants = [{value: "", label: consoleText("users.allTenants")}, ...Array.from(tenantMap, ([value, label]) => ({value, label})),
+    {value: "__unknown__", label: consoleText("history.unknownIdentity")}];
+  const scopeKeyParams = historyScopeParams(query); scopeKeyParams.delete("selected_client");
+  const scopeKey = scopeKeyParams.toString();
+  const loadUsers = async q => {const params = new URLSearchParams(scopeKey); params.set("q", q); return op.get("/usage-history/clients?" + params);};
+  function showNotice(key, tone = "error") {
+    setNotice(key);
+    consoleNotify(key, {}, tone);
+  }
+  function saveURL(next, nextQuery, nextMetric = metricRef.current) {
+    const address = new URLSearchParams(nextQuery.params);
+    for (const field of ["preset", "startDate", "endDate"]) if (next[field]) address.set(field, next[field]);
+    address.set("metric", nextMetric);
+    window.history.replaceState(null, "", "#/usage-history?" + address);
+  }
+  async function apply(next, keepRange = false) {
+    const call = ++version.current;
+    validating.current?.abort();
+    validating.current = null;
+    let nextQuery = historyQuery(next, keepRange ? {from: query.from, to: query.to, bucket: query.bucket} : undefined);
+    if (!nextQuery) {showNotice("history.invalidDates"); return;}
+    const changedScope = ["provider", "tenant", "attribution", "preset", "startDate", "endDate", "model", "outcome", "request_id", "billing_status", "unit"].some(key => next[key] !== filter[key]);
+    if (next.client && changedScope) {
+      const request = new AbortController();
+      validating.current = request;
+      try {
+        const check = await op.get("/usage-history/clients?" + historyScopeParams(nextQuery, next.client), {signal: request.signal});
+        if (call !== version.current) return;
+        if (check.selected_in_scope === false) {next = {...next, client: ""}; nextQuery = historyQuery(next, nextQuery);}
+      } catch {if (call === version.current) showNotice("history.scopeCheckFailed"); return;}
+      finally {if (validating.current === request) validating.current = null;}
+    }
+    if (call !== version.current) return;
+    if (nextQuery.params === query.params && page === 0) refresh();
+    if (next.request_id) setDetailsOpen(true);
+    setNotice(""); setPage(0); setFilter(next); setDraft(next); setQuery(nextQuery); saveURL(next, nextQuery);
+  }
+  y.useEffect(() => {
+    if (filter.client && scope.data?.selected_in_scope === false) {
+      showNotice("history.userOutOfScope", "warning");
+      const next = {...filter, client: ""}, nextQuery = historyQuery(next, query);
+      setFilter(next); setDraft(next); setQuery(nextQuery); setPage(0); saveURL(next, nextQuery);
+    }
+  }, [scope.data]);
+  y.useEffect(() => () => {version.current++; validating.current?.abort();}, []);
   const bind = field => ({name: field, value: draft[field], onChange: event => setDraft({...draft, [field]: event.target.value})});
   const input = (field, label, props) => create("label", null, label,
     create("input", {className: "input", "aria-label": label, style: {display: "block"}, ...bind(field), ...props}));
   const select = (field, label, options) => create("label", null, label,
-    create("select", {className: "input", "aria-label": label, style: {display: "block"}, ...bind(field)}, create("option", {value: ""}, "全部"),
+    create("select", {className: "input", "aria-label": label, ...bind(field)}, create("option", {value: ""}, consoleText("history.all")),
       options.map(([value, name]) => create("option", {key: value, value}, name))));
-  const button = (label, props) => create("button", {type: "button", className: eN.actionPill, ...props}, label);
-  const totals = summary.data?.totals;
-  const coverage = summary.data?.coverage_start ?? detail.data?.coverage_start;
+  const button = (label, props) => create("button", {type: "button", className: "console-button", ...props}, label);
+  const totals = summary.data?.totals, coverage = summary.data?.coverage_start ?? detail.data?.coverage_start;
   const incomplete = summary.data?.incomplete_since ?? detail.data?.incomplete_since;
   const callsKnown = !(coverage && Date.parse(query.to) <= Date.parse(coverage)) && filter.outcome !== "imported";
   const maxPage = Math.max(0, Math.ceil((detail.data?.total ?? 0) / historyLimit) - 1);
-  const byTime = historyBars(summary.data?.timeline ?? [], row => query.bucket === "month"
-    ? new Date(row.at).toLocaleDateString("zh-CN", {year: "numeric", month: "numeric", timeZone: "Asia/Shanghai"})
-    : query.bucket === "day" ? new Date(row.at).toLocaleDateString("zh-CN", {month: "numeric", day: "numeric", timeZone: "Asia/Shanghai"})
-      : quotaTime.format(new Date(row.at)), row => row.at);
-  return create("div", {className: E9.page},
-    create("h1", null, "用量历史"),
-    create("form", {onSubmit: event => { event.preventDefault(); apply(draft); }},
-      create("fieldset", {style: {border: 0, padding: 0, margin: "0 0 12px"}},
-        create("legend", {className: tN.quotaAmount}, "查询时段（北京时间）"),
-        create("div", {style: quotaControls}, historyPresets.map(([preset, label]) => button(label, {
-          key: preset, "aria-pressed": draft.preset === preset, style: {fontWeight: draft.preset === preset ? 700 : 400},
-          onClick: () => preset === "custom" ? setDraft({...draft, preset}) : apply({...draft, preset})
-        }))),
-        draft.preset === "custom" && create("div", {style: {...quotaControls, marginTop: 8}},
-          input("startDate", "开始日期", {type: "date", required: true}), input("endDate", "结束日期（含）", {type: "date", required: true, min: draft.startDate}))),
-      create("div", {style: {...quotaControls, alignItems: "end"}},
-        select("provider", "供应商", historyProviders.map(item => [item.id, item.name])),
-        input("client", "客户端 ID", {list: clientOptions, placeholder: "全部"}),
-        create("datalist", {id: clientOptions}, clients.map(id => create("option", {key: id, value: id}))),
-        input("model", "模型", {placeholder: "全部模型"}),
-        select("outcome", "结果", Object.entries(historyOutcomes)),
-        create("button", {type: "submit", className: eN.actionPill}, "查询")),
-      notice && create(PanelNote, {error: true}, notice)),
-    create(PanelNote, null, historyStamp(query.from) + " 至 " + historyStamp(query.to) + "（结束时刻不含）"),
-    coverage && Date.parse(query.from) < Date.parse(coverage) && create(PanelNote, null, "完整调用记录自 " + historyStamp(coverage) + " 起。此前只显示可以回填的 Token 用量。"),
-    incomplete && Date.parse(incomplete) < Date.parse(query.to) && create(PanelNote, {error: true}, "自 " + historyStamp(incomplete) + " 起曾出现记录中断；此时段的统计可能不完整。"),
-    totals && create("p", {className: tN.quotaAmount}, historyMetrics(totals, callsKnown).join(" · ") +
-      (!callsKnown ? "" :
-        " · 成功 " + (totals.succeeded ?? 0) + " · 失败 " + (totals.failed ?? 0) +
-        " · 拒绝 " + (totals.rejected ?? 0) + " · 取消 " + (totals.canceled ?? 0))),
-    create(PanelSection, {title: "用量柱状图", action: create("div", {style: quotaControls},
-      button("按客户端", {"aria-pressed": view === "clients", onClick: () => setView("clients")}),
-      button("按时间", {"aria-pressed": view === "time", onClick: () => setView("time")}))},
-      view === "time" && summary.data ? create(PanelUsageBars, {rows: byTime, label: "用量趋势"}) :
-        create(HistoryProviderCharts, {state: summary, providerId: filter.provider,
-          onSelect: (provider, client) => apply({...filter, provider, client}, true)})),
-    create(PanelSection, {title: "调用明细"},
-      detail.error && create(PanelNote, {error: true}, "无法读取明细。"),
-      detail.pending && !detail.data && create(PanelNote, null, "正在读取明细。"),
-      detail.data && !detail.data.rows?.length && create(PanelNote, null, "没有符合条件的记录。"),
-      detail.data?.rows?.length > 0 && create(HistoryTable, {rows: detail.data.rows}),
-      detail.data?.total > 0 && create("div", {style: quotaControls},
-        button("上一页", {disabled: page === 0 || detail.pending, onClick: () => setPage(page - 1)}),
-        create("span", {role: "status"}, "第 " + (page + 1) + " / " + (maxPage + 1) + " 页 · 共 " + quotaNumber.format(detail.data.total) + " 条"),
-        button("下一页", {disabled: page >= maxPage || detail.pending, onClick: () => setPage(page + 1)}))));
+  const billingUnit = provider?.billingUnit;
+  const knownUnits = [...new Set([billingUnit, filter.unit, ...(summary.data?.billing || []).map(row => row.unit)].filter(Boolean))];
+  const byTime = historyBars(summary.data?.timeline || [], row => historyStamp(row.at), row => row.at, metric, billingUnit);
+  const timeChartLabel = consoleText(historyComparisonMetrics.find(([value]) => value === metric)[2]);
+  const rangeLabel = consoleText("history.range", {from: historyStamp(query.from), to: historyStamp(query.to)});
+  function exportPage() {
+    if (!detail.data) return;
+    const blob = new Blob([JSON.stringify({filter: {...filter, ...query, metric}, summary: summary.data, page: detail.data}, null, 2)], {type: "application/json;charset=utf-8"});
+    const url = URL.createObjectURL(blob), link = document.createElement("a");
+    link.href = url; link.download = "cliproxy-usage-page-" + (page + 1) + ".json"; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+  const providerChooser = create("section", {className: "history-provider-section", "aria-labelledby": "history-provider-label"},
+    create("h2", {id: "history-provider-label"}, consoleText("history.chooseProvider")),
+    create("div", {className: "history-segments history-provider-options", role: "group", "aria-labelledby": "history-provider-label"},
+      providers.map(entry => button(entry.sharedNames ? consoleText("history.sharedProviderName", {name: entry.name}) : entry.name, {key: entry.id, "aria-pressed": entry === provider,
+        onClick: () => {if (entry !== provider) return apply({...filter, provider: entry.id}, true);}}))),
+    connected && catalog.pending && create(PanelNote, null, consoleText("providers.catalogLoading")),
+    catalog.error && create(PanelNote, {error: true}, consoleText("providers.catalogFailed")),
+    overview.error && create(PanelNote, {error: true}, consoleText("quota.could_not_refresh_the_provider_overview")),
+    !providers.length && !catalog.pending && !overview.pending && create(PanelNote, null, consoleText("quota.noConfiguredProviders")));
+  const results = provider && create("div", {className: "history-data"},
+    provider.sharedNames && create(PanelNote, null, consoleText("history.sharedProvider", {names: provider.sharedNames.join(", ")})),
+    create(PanelTenantFilters, {filters: filter,
+      tenants, selectedUser: scope.data?.selected?.client_id === filter.client ? scope.data.selected : null,
+      scopeKey, loadUsers, contextNote: scope.pending ? consoleText("history.checkingUsers") : consoleText("history.searchScope"),
+      onChange: patch => apply({...filter, ...patch}, !Object.hasOwn(patch, "preset"))}),
+    scope.error && create(PanelNote, {error: true}, historyReadMessage("history.scopeError", scope)),
+    directory.error && create(PanelNote, {error: true}, consoleText("history.tenantsUnavailable")),
+    create("form", {className: "history-more-filters", onSubmit: event => {
+      event.preventDefault();
+      const keepRange = draft.preset === filter.preset && (draft.preset !== "custom" ||
+        (draft.startDate === filter.startDate && draft.endDate === filter.endDate));
+      void apply(draft, keepRange);
+    }},
+      create("details", null, create("summary", null, consoleText("history.moreFilters")),
+        create("div", {className: "console-toolbar"},
+          create("label", null, consoleText("history.timeRange"), create("select", {className: "input", ...bind("preset")},
+            historyPresets.map(([value, key]) => create("option", {key: value, value}, consoleText(key))))),
+          draft.preset === "custom" && create(y.Fragment, null, input("startDate", consoleText("history.startDate"), {type: "date", required: true}),
+            input("endDate", consoleText("history.endDate"), {type: "date", required: true, min: draft.startDate})),
+          input("model", consoleText("history.model"), {placeholder: consoleText("history.allModels")}), select("outcome", consoleText("history.result"), Object.entries(historyOutcomes).map(([id, key]) => [id, consoleText(key)])),
+          input("request_id", consoleText("history.requestNumber"), {placeholder: consoleText("history.fullID")}), select("billing_status", consoleText("history.billingState"), Object.entries(historyBillingStates).map(([id, key]) => [id, consoleText(key)])),
+          select("unit", consoleText("history.unit"), knownUnits.map(unit => [unit, unit])),
+          create("button", {type: "submit", className: "console-primary"}, consoleText("history.apply"))))),
+    create("p", {className: "history-range"}, rangeLabel),
+    coverage && Date.parse(query.from) < Date.parse(coverage) && create(PanelNote, null, consoleText("history.completeFrom", {date: historyStamp(coverage)})),
+    incomplete && Date.parse(incomplete) < Date.parse(query.to) && create(PanelNote, {error: true}, consoleText("history.interrupted")),
+    summary.data?.identity_coverage?.incomplete_since && create(PanelNote, {error: true}, consoleText("history.identityInterrupted")),
+    (summary.data?.identity_coverage?.unknown_calls > 0 || summary.data?.identity_coverage?.unknown_usage) &&
+      create(PanelNote, null, consoleText("history.unknownAttribution", {count: consoleNumber(summary.data.identity_coverage.unknown_calls || 0)})),
+    summary.data?.billing_projection?.incomplete_since && create(PanelNote, {error: true}, consoleText("history.billingInterrupted")),
+    totals && create("ul", {className: "history-totals"}, historyMetrics(totals, callsKnown).map(label => create("li", {key: label}, label))),
+    create(PanelSection, {title: consoleText("history.comparison"), action: create("div", {className: "history-chart-controls"},
+      create("div", {className: "history-segments", role: "group", "aria-label": consoleText("history.comparison")},
+        button(consoleText("history.byUser"), {"aria-pressed": view === "clients", onClick: () => setView("clients")}),
+        button(consoleText("history.byTime"), {"aria-pressed": view === "time", onClick: () => setView("time")})),
+      create("div", {className: "history-segments", role: "group", "aria-label": consoleText("history.metric")},
+        ...historyComparisonMetrics.map(([value, label]) => button(consoleText(label), {"aria-pressed": metric === value,
+          onClick: () => {setMetric(value); saveURL(filter, query, value);}}))))},
+      metric === "charged" && !billingUnit ? create(PanelNote, null, consoleText("history.noBillingUnit")) :
+      view === "time" && summary.data ? create("div", {className: "history-timeline"}, create(PanelUsageBars, {rows: byTime, metric, label: timeChartLabel, unit: billingUnit})) :
+        create(HistoryProviderCharts, {state: summary, provider, metric, rangeLabel, rangeKey: query.params,
+          onSelect: row => apply({...filter, client: row.client_id,
+            tenant: row.attribution === "captured" ? row.tenant_id || "" : "", attribution: row.attribution === "captured" ? "" : "unknown"}, true)})),
+    create(PanelSection, {title: consoleText("history.details"), action: detailsOpen ?
+      button(consoleText("history.export"), {onClick: exportPage, disabled: !detail.data || detail.pending}) :
+      button(consoleText("history.loadDetails"), {onClick: () => setDetailsOpen(true)})},
+      detail.error && create(PanelNote, {error: true}, historyReadMessage("history.detailsError", detail)),
+      detail.pending && !detail.data && create(PanelNote, null, consoleText("history.detailsLoading")),
+      detail.data && !detail.data.rows?.length && create(PanelNote, null, consoleText("history.noRecords")),
+      detail.data?.rows?.length > 0 && create(HistoryTable, {rows: detail.data.rows, providers}),
+      detail.data?.total > 0 && create("div", {className: "history-pagination"},
+        button(consoleText("history.prevPage"), {disabled: page === 0 || detail.pending, onClick: () => setPage(page - 1)}),
+        create("span", {role: "status"}, consoleText("history.page", {page: consoleNumber(page + 1), pages: consoleNumber(maxPage + 1), total: quotaNumber.format(detail.data.total)})),
+        button(consoleText("history.nextPage"), {disabled: page >= maxPage || detail.pending, onClick: () => setPage(page + 1)}))));
+  return create("div", {className: E9.page + " console-page tenant-history-page"},
+    create(ConsolePageHeader, {title: consoleText("nav.usageHistory")}),
+    create(HistoryUsageBoardSettings, {connected}),
+    providerChooser,
+    notice && create(PanelNote, {error: notice !== "history.userOutOfScope"}, consoleText(notice)),
+    results);
 }
 
-function HistoryTable({rows}) {
+function HistoryTable({rows, providers}) {
+  useConsoleLocale();
   const create = y.createElement;
-  const columns = ["时间（北京时间）", "客户端", "供应商", "模型", "结果", "输入", "输出", "缓存命中", "请求 ID"];
-  const cellStyle = {textAlign: "left", padding: "9px 12px", borderBottom: "1px solid var(--border-color)", whiteSpace: "nowrap"};
-  return create("div", {style: {overflowX: "auto", marginBottom: 12}},
-    create("table", {"aria-label": "调用明细", style: {width: "100%", borderCollapse: "collapse", fontSize: "0.85rem"}},
-      create("thead", null, create("tr", null, columns.map(name => create("th", {key: name, scope: "col", style: cellStyle}, name)))),
+  const columns = [consoleText("history.beijingTimeLabel"), consoleText("history.userAndTenant"), consoleText("history.provider"), consoleText("history.model"), consoleText("history.result"), consoleText("history.input"), consoleText("history.output"), consoleText("history.cached"), consoleText("history.requestNumber"), "Trace ID", consoleText("history.billingDetails")];
+  return create("div", {className: "console-table-wrap history-table-wrap"},
+    create("table", {className: "console-table history-table", "aria-label": consoleText("history.details")},
+      create("thead", null, create("tr", null, columns.map(name => create("th", {key: name, scope: "col"}, name)))),
       create("tbody", null, rows.map((row, index) => create("tr", {key: (row.request_id || row.at) + ":" + index}, [
-        historyStamp(row.at), row.client_id || "—", historyTitle(row.provider), row.model || "—",
-        (row.usage_only ? "仅用量 · " : "") + (historyOutcomes[row.outcome] ?? row.outcome) + (row.status_code ? " · " + row.status_code : ""),
-        historyValue(row.input_tokens), historyValue(row.output_tokens), historyValue(row.cached_tokens), row.request_id || "—"
-      ].map((value, column) => create("td", {key: column, style: cellStyle}, value)))))));
+        historyStamp(row.at), (row.user_name || row.client_id || "—") + " · " + (row.tenant_name || row.tenant_id || consoleText("history.unknownIdentity")), historyTitle(row.provider, providers), row.model || "—",
+        (row.usage_only ? consoleText("history.usageOnly") + " · " : "") + (historyOutcomes[row.outcome] ? consoleText(historyOutcomes[row.outcome]) : row.outcome) + (row.status_code ? " · " + row.status_code : ""),
+        historyValue(row.input_tokens), historyValue(row.output_tokens), historyValue(row.cached_tokens), row.request_id || "—", row.trace_id || consoleText("history.noTrace"),
+        row.billing?.length ? create("div", null, row.billing.map(attempt => create("details", {key: attempt.attempt_id},
+          create("summary", null, quotaPretty(attempt.charged) + " " + (attempt.unit === "points" ? consoleText("history.points") : attempt.unit) + " · " + (historyBillingStates[attempt.state] ? consoleText(historyBillingStates[attempt.state]) : attempt.state)),
+          create("p", null, consoleText("history.attempt", {id: attempt.attempt_id, reserved: quotaPretty(attempt.reserved)})),
+          create("p", null, consoleText("history.billingPool", {account: attempt.account_id, pool: attempt.pool_id, cycle: attempt.cycle_id})),
+          create("p", null, consoleText("history.dispatchedAt", {date: historyStamp(attempt.dispatch_at)})),
+          attempt.reason && create("p", null, attempt.reason),
+          create("pre", null, JSON.stringify({usage: attempt.usage, rate_snapshot: attempt.policy?.rates}, null, 2))))) : consoleText("history.unmetered")
+      ].map((value, column) => create("td", {key: column, "data-label": columns[column]}, value)))))));
 }

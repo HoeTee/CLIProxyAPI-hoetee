@@ -4,14 +4,24 @@ import (
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 )
 
 //go:embed client_quota_panel.js
 var clientQuotaPanelJS []byte
+
+//go:embed provider_catalog.js
+var providerCatalogJS []byte
+
+//go:embed console_panel.css
+var consolePanelCSS []byte
 
 //go:embed usage_history_panel.js
 var usageHistoryPanelJS []byte
@@ -19,52 +29,128 @@ var usageHistoryPanelJS []byte
 //go:embed client_management_panel.js
 var clientManagementPanelJS []byte
 
-func serveClientQuotaPanel(c *gin.Context, path string) bool {
+//go:embed client_import_panel.js
+var clientImportPanelJS []byte
+
+//go:embed management_controls/dist/controls.js
+var managementControlsJS []byte
+
+//go:embed management_controls/dist/controls.css
+var managementControlsCSS []byte
+
+//go:embed tenant_management_panel.js
+var tenantManagementPanelJS []byte
+
+//go:embed extensions_panel.js
+var extensionsPanelJS []byte
+
+//go:embed console_i18n.js
+var consoleI18nJS []byte
+
+//go:embed console_feedback.js
+var consoleFeedbackJS []byte
+
+//go:embed quota_locale.js
+var quotaLocaleJS []byte
+
+//go:embed quota_bulk_panel.js
+var quotaBulkPanelJS []byte
+
+//go:embed quick_start_panel.js
+var quickStartPanelJS []byte
+
+//go:embed quick_start_panel.css
+var quickStartCSS []byte
+
+//go:embed api_reference_panel.js
+var apiReferencePanelJS []byte
+
+//go:embed api_reference_data.js
+var apiReferenceDataJS []byte
+
+//go:embed api_reference_panel.css
+var apiReferenceCSS []byte
+
+func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) bool {
 	panel, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	// shortcut: The quota adapter targets the pinned CPAMC v1.24.2 bundle; update the adapter before upgrading the panel.
-	const panelSHA256 = "51b24db8170a5414875602c2f4e35017185b1c1dd7e9a6b1c0de69905a81e997"
-	if fmt.Sprintf("%x", sha256.Sum256(panel)) != panelSHA256 {
+	if fmt.Sprintf("%x", sha256.Sum256(panel)) != managementasset.PinnedManagementSHA256 {
 		return false
 	}
+	catalog := make([][2]string, 0, len(routes))
+	for _, route := range routes {
+		catalog = append(catalog, [2]string{route.Method, route.Path})
+	}
+	routeJSON, err := json.Marshal(catalog)
+	if err != nil {
+		return false
+	}
+	apiReferenceScript := "const apiReferenceRoutes=" + string(routeJSON) + ";\n" +
+		string(apiReferenceDataJS) + "\n" + string(apiReferencePanelJS)
 	patches := []struct{ marker, replacement string }{
-		{"function Dee(){", string(clientQuotaPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + "function Dee(){let panel=useQuotaPanel(Om(e=>e.connectionStatus)===`connected`);"},
-		{"&&ON.has(e)", "&&(ON.has(e)||quotaProviderTabs.has(e))"},
-		{"types:FN,counts:I", "types:[`all`,`codex`,`DeepSeek`,`GLM`,...FN.filter(type=>type!==`all`&&type!==`codex`)],counts:panelQuotaCounts(I,panel)"},
+		{"e.forEach(e=>{let t=e.id?.trim();t&&n.set(t.toLowerCase(),{...e,id:t})}),OT(o.current)", "e.forEach(e=>{let t=(e.upstream_id||e.id)?.trim();t&&n.set(t.toLowerCase(),{...e,id:t})}),OT(o.current)"},
+		{"function tee({render:e,getRouteOrder:t,getTransitionVariant:n,scrollContainerRef:r}){let i=dr()", "function tee({render:e,getRouteOrder:t,getTransitionVariant:n,scrollContainerRef:r}){let activeLocation=dr(),i=activeLocation"},
+		{"children:e(t.location)})},t.key)", "children:e(t.status===`current`&&t.location.pathname===activeLocation.pathname?activeLocation:t.location)})},t.key)"},
+		{"let{patch:t,errors:n}=WN(_,h.configFields,e);", "let{patch:t,errors:n}=WN(_,h.configFields,e);t=panelPluginConfigPatch(h.id,t);"},
+		{"h.configFields.map(e=>re(e))", "h.configFields.map(e=>panelQuotaFieldReadOnly(h,e)?(0,H.jsx)(PanelReadOnlyQuotaField,{plugin:h,field:e,value:_.values[e.name]},e.name):re(e))"},
+		{"{path:`/plugin-store`,element:(0,H.jsx)(AP,{})}", "{path:`/plugin-store`,element:(0,H.jsx)(ti,{to:`/plugins?view=directory`,replace:!0})}"},
+		{"{path:`/plugins`,element:(0,H.jsx)(tP,{})}", "{path:`/plugins`,element:(0,H.jsx)(PanelExtensionsPage,{})}"},
+		{"{id:`observe`,labelKey:`nav_groups.observe`,items:[{path:`/quota`,labelKey:`nav.quota_management`,metaKey:`nav_meta.quota_management`,icon:K9.quota},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs}]},{id:`control`,labelKey:`nav_groups.control`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},...o?[{path:`/plugins`,labelKey:`nav.plugins`,metaKey:`nav_meta.plugins`,icon:K9.plugins},{path:`/plugin-store`,labelKey:`nav.plugin_store`,metaKey:`nav_meta.plugin_store`,icon:K9.pluginStore}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}", "{id:`observe`,labelKey:`console:nav.usageGroup`,items:[{path:`/usage-history`,labelKey:`console:nav.usageHistory`,icon:K9.quota},{path:`/quota`,labelKey:`console:nav.quota`,metaKey:`nav_meta.quota_management`,icon:K9.quota}]},{id:`identity`,labelKey:`console:nav.identityGroup`,items:[{path:`/clients`,labelKey:`console:nav.users`,icon:K9.authFiles}]},{id:`control`,labelKey:`console:nav.settingsGroup`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs},...o?[{path:`/plugins`,labelKey:`console:nav.extensions`,metaKey:`nav_meta.plugins`,icon:K9.plugins}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}"},
+		{"</head>", "<style data-tenant-management>" + string(managementControlsCSS) + "</style></head>"},
+		{"{id:s,type:c,message:l,duration:u=Gc,isExiting:d}=e,f=Im[c];", "{id:s,type:c,message:hostMessage,duration:u=Gc,isExiting:d}=e,l=e.consoleMessage?consoleText(e.consoleMessage.key,e.consoleMessage.params):hostMessage,f=Im[c];"},
+		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
 		{"className:JA.tabIconWrap,style:KD(e)?", "className:JA.tabIconWrap,\"aria-hidden\":!0,style:KD(e)?"},
-		{"JM(qM(F,l),h)", "JM(qM(F,l).filter(e=>l!==`all`||e.type!==`codex`),h)"},
-		{"ng(T),(0,y.useEffect)(()=>(T(),", "(0,y.useEffect)(()=>(T(),"},
-		{"b||(he.current=x,T())},[b,T,x]);(0,y.useEffect)", "b||(he.current=x,T(),panel.refresh())},[b,T,x,panel.refresh]);ng(_e,!b);(0,y.useEffect)"},
 		{"WM(t,x,S,!!s,b)&&de(z))}},[b,s,S,a,de,z,x])", "WM(t,x,S,!!s,b)&&de(F.filter(entry=>!entry.file.disabled)))}},[b,s,S,a,de,F,x])"},
-		{"totalCount:F.length,loadedCount:le,attentionCount:B,refreshing:a||ue", "totalCount:panelQuotaCounts(I,panel).all,loadedCount:le+panelQuotaReady(panel),attentionCount:B,refreshing:a||ue||panel.upstream.slice(1).some(item=>item.pending)"},
-		{"s(`quota_management.refresh_all_credentials`)]})", "`刷新全部额度`]})"},
-		{"l(`auth_files.quota_refresh_single`)]})", "(t.type===`codex`?`刷新额度`:l(`auth_files.quota_refresh_single`))]})"},
-		{"(0,H.jsxs)(`div`,{className:PN.toolbar", "...panelQuotaSections(l,panel,F.filter(entry=>entry.type===`codex`),renderCodexQuota(F.filter(entry=>entry.type===`codex`),ee,n,ve,fe,pe,me)),...(!quotaProviderTabs.has(l)&&(l!==`all`||F.some(entry=>entry.type!==`codex`))?[(0,H.jsxs)(`div`,{className:PN.toolbar"},
-		{"(0,H.jsx)(bN,{entries:z,quotaFor:ee,displayNameFor:LN,resolvedTheme:n})]})]})}", "(0,H.jsx)(bN,{entries:z,quotaFor:ee,displayNameFor:LN,resolvedTheme:n})]:[])]})]})}"},
-		{"function vD({fixedBrand:e}={}){", "function vD({fixedBrand:e}={}){let providerOverview=usePanelRead(panelOverviewPath,Om(state=>state.connectionStatus)===`connected`),codexOAuth=e?[]:codexOAuthCredentials(providerOverview);"},
-		{"function CS({groups:e,activeBrand:t,onSelect:n}){", "function CS({groups:e,activeBrand:t,onSelect:n,codexOAuth=[]}){"},
-		{"let i=e.id===t,a=e.resources.length,o=e.resources.filter(e=>!e.disabled).length,s=yS[e.id]", "let i=e.id===t,a=e.resources.length+(e.id===`codex`?codexOAuth.length:0),o=e.resources.filter(e=>!e.disabled).length+(e.id===`codex`?codexOAuth.filter(item=>!item.disabled).length:0),s=yS[e.id]"},
-		{"totalActive:F,totalResources:P,providerFamilies:I,updatedAtLabel:R", "totalActive:F+codexOAuth.filter(item=>!item.disabled).length,totalResources:P+codexOAuth.length,providerFamilies:I+Number(codexOAuth.length>0&&!S.some(group=>group.id===`codex`&&group.resources.length)),updatedAtLabel:R"},
-		{"groups:S,activeBrand:k.id,onSelect:e=>", "groups:S,activeBrand:k.id,codexOAuth,onSelect:e=>"},
-		{"function Mw({group:e,filter:t,onFilterChange:n,filteredResources:r,selectedId:i,disableMutations:a,usageByProvider:o,toolbarControls:s,onView:c,onEdit:l,onDelete:u,onToggleDisabled:d,onCreate:f})", "function Mw({group:e,filter:t,onFilterChange:n,filteredResources:r,selectedId:i,disableMutations:a,usageByProvider:o,toolbarControls:s,onView:c,onEdit:l,onDelete:u,onToggleDisabled:d,onCreate:f,codexOAuth=[]})"},
-		{"S=p(v?`providersPage.sponsor.emptyRegisterHint`:`providersPage.table.empty`),C=[jw.logo", "S=e.id===`codex`&&!_?`尚未配置 Codex 上游 API Key。`:p(v?`providersPage.sponsor.emptyRegisterHint`:`providersPage.table.empty`),C=[jw.logo"},
-		{"className:jw.panel,children:[(0,H.jsxs)(`div`,{className:jw.header", "className:jw.panel,children:[e.id===`codex`&&(0,H.jsx)(CodexOAuthList,{credentials:codexOAuth}),(0,H.jsxs)(`div`,{className:jw.header"},
-		{"(0,H.jsx)(Mw,{group:k,filter:E,onFilterChange:", "(0,H.jsx)(Mw,{group:k,codexOAuth,filter:E,onFilterChange:"},
-		{"await Promise.allSettled([c.refetch(),h().catch(()=>void 0)])},[h,c])", "await Promise.allSettled([c.refetch(),h().catch(()=>void 0),providerOverview.refresh()])},[h,c,providerOverview.refresh])"},
-		{"onNew:z}),re,(0,H.jsxs)(`div`,{className:`${pD.layout}", "onNew:z}),re,!e&&(0,H.jsx)(ProviderInventory,{overview:providerOverview}),!e&&(0,H.jsx)(`h3`,{children:`上游 API Key 配置`}),(0,H.jsxs)(`div`,{className:`${pD.layout}"},
-		{"function Lb(){let e=Om(e=>e.connectionStatus)", "function Lb(){let providerOverview=usePanelRead(panelOverviewPath,Om(e=>e.connectionStatus)===`connected`);let e=Om(e=>e.connectionStatus)"},
+		{"s(`quota_management.refresh_all_credentials`)]})", "consoleText(`quota.refreshAll`)]})"},
+		{"l(`auth_files.quota_refresh_single`)]})", "(t.type===`codex`?consoleText(`quota.refreshOne`):l(`auth_files.quota_refresh_single`))]})"},
+		{"z=(0,y.useCallback)(()=>{f({open:!0,brand:w,mode:`create`,resource:null})},[w])", "z=(0,y.useCallback)(brand=>{f({open:!0,brand:brand===`glm-coding-plan`?`openaiCompatibility`:typeof brand===`string`?brand:w,mode:`create`,resource:null,preset:brand===`glm-coding-plan`})},[w])"},
+		{"eyebrow:e.mode===`detail`?l(`providersPage.detail.title`):e.mode===`create`?l(`providersPage.form.createEyebrow`):l(`providersPage.form.editEyebrow`),title:w,description:l(`providersPage.table.description`,{route:e.brand===`openaiCompatibility`?`/ai-providers/openai`:e.brand===`apikeyFun`?`/quick-start`:e.brand===`fennoAI`?`/ai-providers/fennoai`:e.brand===`qiniuCloud`?`/ai-providers/qiniu`:e.brand===`kimi`?`/ai-providers/kimi`:`/ai-providers/${e.brand}`}),", "title:e.preset?l(`providersPage.form.createEyebrow`)+` GLM Coding Plan`:w,"},
+		{"async fetchModelsViaApiCall(e,t,n={},r){let i=Gp(e);if(!i)throw Error(`Invalid base url`);let a=r?.trim()||void 0,o={...n};t&&!Xp(o,`authorization`)?o.Authorization=`Bearer ${t}`:a&&!Xp(o,`authorization`)&&(o.Authorization=`Bearer $TOKEN$`);let s=await Rp.request({authIndex:a,method:`GET`,url:i,header:Object.keys(o).length?o:void 0});if(s.statusCode<200||s.statusCode>=300)throw Error(Lp(s));return Pp(s.body??s.bodyText,{dedupe:!0})", "async fetchModelsViaApiCall(e,t,n={},r){let i=Gp(e);if(!i)throw Error(`Invalid base url`);let a=r?.trim()||void 0,o={...n};t&&!Xp(o,`authorization`)?o.Authorization=`Bearer ${t}`:a&&!Xp(o,`authorization`)&&(o.Authorization=`Bearer $TOKEN$`);let s=await Rp.request({authIndex:a,method:`GET`,url:i,header:Object.keys(o).length?o:void 0});if(panelGLMCodingPlan(e)&&[404,405].includes(s.statusCode))return panelGLMModelSuggestions();if(s.statusCode<200||s.statusCode>=300)throw Error(Lp(s));return Pp(s.body??s.bodyText,{dedupe:!0})"},
+		{"let m=JT(i,a);if(!m)return D(e,{state:`error`,message:t.modelRequired}),!1;let h={\"Content-Type\":`application/json`,...sp(o)};cp(h,`authorization`)||(f?h.Authorization=`Bearer ${f}`:p&&(h.Authorization=`Bearer $TOKEN$`)),D(e,{state:`loading`,message:``}),S(e=>e+1);try{let t=await Rp.request({authIndex:p,method:`POST`,url:l,header:h,data:JSON.stringify({model:m,messages:[{role:`user`,content:`Hi`}],stream:!1,max_tokens:5})},{timeout:WT});", "let m=JT(i,a);let h={\"Content-Type\":`application/json`,...sp(o)};cp(h,`authorization`)||(f?h.Authorization=`Bearer ${f}`:p&&(h.Authorization=`Bearer $TOKEN$`)),D(e,{state:`loading`,message:``}),S(e=>e+1);try{if(!m)m=(await Qp.fetchModelsViaApiCall(c,f,h,p))[0]?.name;if(!m)throw Error(t.modelRequired);let t=await Rp.request({authIndex:p,method:`POST`,url:l,header:h,data:JSON.stringify({model:m,messages:[{role:`user`,content:`Hi`}],stream:!1,max_tokens:5})},{timeout:WT});"},
+		{"(0,H.jsx)(fE,{brand:e.brand,resource:e.resource,mode:e.mode,mutating:b,formId:d", "(0,H.jsx)(fE,{brand:e.brand,resource:e.resource,mode:e.mode,mutating:b,formId:d,preset:e.preset"},
+		{"return(0,H.jsxs)(`form`,{id:i,className:q.form,onSubmit:ee,noValidate:!0", "return(0,H.jsxs)(`form`,{id:i,className:q.form+` console-provider-editor`,onSubmit:ee,noValidate:!0"},
+		{"function fE({brand:e,resource:t,mode:n,mutating:r,formId:i,onSubmit:a,onDirtyChange:o})", "function fE({brand:e,resource:t,mode:n,mutating:r,formId:i,onSubmit:a,onDirtyChange:o,preset})"},
+		{"[u,d]=(0,y.useState)(()=>dE(e,t,n)),[f]=(0,y.useState)(()=>JSON.stringify(dE(e,t,n)))", "[u,d]=(0,y.useState)(()=>panelProviderDraft(dE(e,t,n),preset)),[f]=(0,y.useState)(()=>JSON.stringify(panelProviderDraft(dE(e,t,n),preset)))"},
+		{"let n=t.replace(/\\/+$/g,``);return/\\/models$/i.test(n)?n:`${n}/models`", "let n=t.replace(/\\/+$/g,``).replace(/\\/chat\\/completions$/i,``);return/\\/models$/i.test(n)?n:`${n}/models`"},
+		{"D=(0,y.useMemo)(()=>{let e=new Set,t=[];u.models.forEach(n=>", "autoDiscovery=e===`openaiCompatibility`,D=(0,y.useMemo)(()=>{let e=new Set,t=[];[...u.models,...C.models].forEach(n=>"},
+		{"s(`providersPage.form.testModelAutoEmpty`)}];t.forEach", "autoDiscovery?consoleText(`providers.autoDiscover`):s(`providersPage.form.testModelAutoEmpty`)}];t.forEach"},
+		{"r},[u.models,u.testModel,s]),O=()=>{T(!0)", "r},[C.models,autoDiscovery,u.models,u.testModel,s]),O=()=>{T(!0)"},
+		{"C.available&&w?(0,H.jsx)(Uw,{loading:C.loading,error:C.error,models:C.models", "C.available&&w&&C.models.some(model=>model.suggested)&&(0,H.jsx)(PanelNote,{children:consoleText(`providers.glmSuggestions`)}),C.available&&w?(0,H.jsx)(Uw,{loading:C.loading,error:C.error,models:C.models"},
+		{"function vD({fixedBrand:e}={}){", "function vD({fixedBrand:e}={}){let [chooseNewProvider,setChooseNewProvider]=y.useState(false);"},
+		{"{title:ne,totalActive:F,totalResources:P,providerFamilies:I,updatedAtLabel:R", "{title:e?ne:consoleText(`nav.apiUpstreams`),totalActive:F,totalResources:P,providerFamilies:I,updatedAtLabel:R"},
+		{"S=p(v?`providersPage.sponsor.emptyRegisterHint`:`providersPage.table.empty`),C=[jw.logo", "S=e.id===`codex`&&!_?consoleText(`providers.codexEmpty`):p(v?`providersPage.sponsor.emptyRegisterHint`:`providersPage.table.empty`),C=[jw.logo"},
+		{"i(t(`providersPage.toast.created`),`success`),oe()},[oe,i,t])", "i(t(`providersPage.toast.created`),`success`),oe(),void g()},[oe,i,t,g])"},
+		{"i(t(`providersPage.toast.updated`),`success`),oe()},[oe,i,t])", "i(t(`providersPage.toast.updated`),`success`),oe(),void g()},[oe,i,t,g])"},
+		{"onNew:z}),re,(0,H.jsxs)(`div`,{className:`${pD.layout}", "onNew:e?z:()=>setChooseNewProvider(value=>!value)}),re,chooseNewProvider&&!e&&(0,H.jsx)(ProviderCreatePicker,{groups:S,onChoose:brand=>{setChooseNewProvider(false);z(brand)},text:t}),(0,H.jsxs)(`div`,{className:`${pD.layout}"},
+		{"title:e(`nav.ai_providers`),description:e(`dashboard.cta_providers_desc`)", "title:consoleText(`nav.apiUpstreams`),description:e(`dashboard.cta_providers_desc`)"},
+		{"c&&await Promise.allSettled([r(!0),m(),h(),d()])},[c,r,m,h,d])", "c&&await Promise.allSettled([r(!0),m(),h(),d(),historyState.refresh()])},[c,r,m,h,d,historyState.refresh])"},
+		{"traffic:v,providers:b,credentials:x,refresh:g", "traffic:historyState.data?dashboardHistoryTraffic(historyState.data):v,providers:historyState.data?dashboardHistoryProviders(historyState.data,providerOverview.data?.providers,b):b,credentials:x,refresh:g"},
+		{"children:e(`dashboard.hero_window_meta`,{window:b})", "children:historyState.data?consoleText(`dashboard.hourlyHistory`):e(`dashboard.hero_window_meta`,{window:b})"},
+		{"function Lb(){let e=Om(e=>e.connectionStatus)", "function Lb(){let dashboardConnected=Om(e=>e.connectionStatus)===`connected`,providerCatalog=useProviderCatalog(dashboardConnected),providerOverview=providerCatalog.runtime,historyState=usePanelRead(`/usage-history/summary?bucket=hour`,dashboardConnected,30000);let e=Om(e=>e.connectionStatus)"},
 		{"h=(0,y.useCallback)(async()=>{if(!(!c||!t))try{let e=await l();await s(t,e[0])}catch{}},[c,t,l,s])", "h=providerOverview.refresh"},
 		{"managementKeys:n?n.apiKeys?.length??0:null,providerKeys:_?Object.values(_).reduce((e,t)=>e+t,0):null,credentials:f?f.length:null,models:a||o?null:i.length}),[n,_,f,i.length,a,o])", "managementKeys:providerOverview.data?providerOverview.data.clients.length+providerOverview.data.legacy_api_key_count:null,providerKeys:_?Object.values(_).reduce((e,t)=>e+t,0):null,credentials:f?f.length:null,models:providerOverview.data?.model_count??null}),[_,f,providerOverview.data])"},
-		{"label:e(`dashboard.runtime_management_keys`),value:s.managementKeys", "label:`客户端 API Key`,value:s.managementKeys"},
-		{"(0,H.jsxs)(`section`,{className:K.section,ref:m,children:", "(0,H.jsx)(ProviderUsageOverview,{}),(0,H.jsxs)(`section`,{className:K.section,ref:m,children:"},
-		{"{path:`/quota`,element:(0,H.jsx)(Dee,{})}", "{path:`/quota`,element:(0,H.jsx)(Dee,{})},{path:`/usage-history`,element:(0,H.jsx)(PanelHistoryPage,{})},{path:`/clients`,element:(0,H.jsx)(PanelClientsPage,{})}"},
-		{"items:[{path:`/quota`,labelKey:`nav.quota_management`", "items:[{path:`/usage-history`,label:`用量历史`,icon:K9.quota},{path:`/quota`,labelKey:`nav.quota_management`"},
-		{"items:[{path:`/config`,labelKey:`nav.config_management`", "items:[{path:`/clients`,label:`客户端`,icon:K9.authFiles},{path:`/config`,labelKey:`nav.config_management`"},
+		{"label:e(`dashboard.runtime_management_keys`),value:s.managementKeys", "label:consoleText(`dashboard.clientKeys`),value:s.managementKeys"},
+		{"return{connectionStatus:e,connected:c,config:n,counts:", "return{providerOverview,providerCatalog,historyState,connectionStatus:e,connected:c,config:n,counts:"},
+		{"credentials:u,refresh:d}=Lb()", "credentials:u,refresh:d,providerOverview,providerCatalog,historyState}=Lb()"},
+		{"(0,H.jsxs)(`section`,{className:K.section,ref:m,children:", "(0,H.jsx)(ProviderInventory,{overview:providerOverview}),(0,H.jsx)(ProviderQuotaOverview,{catalog:providerCatalog}),(0,H.jsx)(ProviderUsageOverview,{state:historyState,catalog:providerCatalog}),(0,H.jsxs)(`section`,{className:K.section,ref:m,children:"},
+		{"{path:`/quota`,element:(0,H.jsx)(Dee,{})}", "{path:`/quota`,element:(0,H.jsx)(PanelManagedQuotaPage,{})},{path:`/usage-history`,element:(0,H.jsx)(PanelHistoryPage,{})},{path:`/clients`,element:(0,H.jsx)(PanelClientsPage,{})}"},
+		{"{path:`/quick-start`,element:(0,H.jsx)(vD,{fixedBrand:`apikeyFun`})}", "{path:`/quick-start`,element:(0,H.jsx)(PanelQuickStart,{})}"},
+		{"...fe?[]:[pe]]},{id:`gateway`", "...fe?[]:[pe],{path:`/api-reference`,labelKey:`console:nav.apiReference`,icon:K9.logs}]},{id:`gateway`"},
+		{"{path:`/quick-start/*`,element:", "{path:`/api-reference`,element:(0,H.jsx)(PanelAPIReference,{})},{path:`/quick-start/*`,element:"},
+		{"{path:`/auth-files`,element:(0,H.jsx)(Bj,{})}", "{path:`/auth-files`,element:(0,H.jsx)(PanelAuthPage,{})}"},
+		{"{path:`/oauth`,element:(0,H.jsx)(RM,{})}", "{path:`/oauth`,element:(0,H.jsx)(PanelOAuthPage,{})}"},
+		{"{path:`/system`,element:(0,H.jsx)(Yte,{})}", "{path:`/system`,element:(0,H.jsx)(PanelVersionPage,{})}"},
+		{"{path:`/ai-providers`,labelKey:`nav.ai_providers`", "{path:`/ai-providers`,labelKey:`console:nav.apiUpstreams`"},
+		{"{path:`/system`,labelKey:`nav.system_info`", "{path:`/system`,labelKey:`console:nav.version`"},
+		{"(0,H.jsxs)(`div`,{className:`sidebar-brand`,title:`CLI Proxy API Management Center`,children:[(0,H.jsx)(`img`,{src:x,alt:`CPAMC logo`,className:`sidebar-brand-logo`}),re&&(0,H.jsxs)(`span`,{className:`sidebar-brand-text`,children:[(0,H.jsx)(`span`,{className:`sidebar-brand-title`,children:L}),(0,H.jsx)(`span`,{className:`sidebar-brand-subtitle`,children:e(`sidebar.subtitle`)})]})]})", "(0,H.jsx)(ConsoleSidebarBrand,{logo:x,title:L,subtitle:e(`sidebar.subtitle`),expanded:re})"},
+		{"return e===`source`?`source`:`visual`}function dB", "return e===`visual`?`visual`:`source`}function dB"},
 		{"(0,H.jsxs)(`div`,{className:E9.toolbar,\"data-reveal\":!0,children:[x===`visual`", "(0,H.jsxs)(PanelAdvancedSettings,{field:r,children:[(0,H.jsxs)(`div`,{className:E9.toolbar,\"data-reveal\":!0,children:[x===`visual`"},
 		{"theme:c,editable:!A&&!O.loading}),(0,H.jsx)(c1,", "theme:c,editable:!A&&!O.loading})]}),(0,H.jsx)(c1,"},
 	}
+	patches = append(patches, codexOAuthPanelPatches...)
 	for _, patch := range patches {
 		marker := []byte(patch.marker)
 		if bytes.Count(panel, marker) != 1 {
@@ -72,7 +158,17 @@ func serveClientQuotaPanel(c *gin.Context, path string) bool {
 		}
 		panel = bytes.Replace(panel, marker, []byte(patch.replacement), 1)
 	}
-	c.Header("Cache-Control", "no-store")
-	c.Data(200, "text/html; charset=utf-8", panel)
+	if bytes.Count(panel, []byte("</head>")) != 1 {
+		return false
+	}
+	style := append([]byte("<style id=\"console-workflow-styles\">"), consolePanelCSS...)
+	style = append(style, quickStartCSS...)
+	style = append(style, apiReferenceCSS...)
+	style = append(style, []byte("</style></head>")...)
+	panel = bytes.Replace(panel, []byte("</head>"), style, 1)
+	c.Header("Cache-Control", "private, no-cache")
+	c.Header("Content-Type", "text/html; charset=utf-8")
+	c.Header("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256(panel)))
+	http.ServeContent(c.Writer, c.Request, "management.html", time.Time{}, bytes.NewReader(panel))
 	return true
 }

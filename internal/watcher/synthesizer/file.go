@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	kimiauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/kimi"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -49,6 +50,9 @@ func (s *FileSynthesizer) Synthesize(ctx *SynthesisContext) ([]*coreauth.Auth, e
 			continue
 		}
 		full := filepath.Join(ctx.AuthDir, name)
+		if baseauth.IsProtectedPlanPath(full) {
+			continue
+		}
 		data, errRead := os.ReadFile(full)
 		if errRead != nil || len(data) == 0 {
 			continue
@@ -73,13 +77,22 @@ func SynthesizeAuthFile(ctx *SynthesisContext, fullPath string, data []byte) ([]
 }
 
 func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([]*coreauth.Auth, error) {
+	if baseauth.IsProtectedPlanPath(fullPath) {
+		return nil, nil
+	}
 	if ctx == nil || len(data) == 0 {
+		return nil, nil
+	}
+	if absolute, err := filepath.Abs(fullPath); err == nil && baseauth.IsInternalAuthStatePath(ctx.AuthDir, absolute) {
 		return nil, nil
 	}
 	now := ctx.Now
 	cfg := ctx.Config
 	var metadata map[string]any
 	if errUnmarshal := json.Unmarshal(data, &metadata); errUnmarshal != nil {
+		return nil, nil
+	}
+	if baseauth.IsProtectedPlanMetadata(metadata) {
 		return nil, nil
 	}
 	coreauth.NormalizeCredentialMetadata(metadata)
@@ -110,6 +123,12 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 				if auth == nil {
 					continue
 				}
+				profileMetadata := make(map[string]any, len(auth.Metadata)+4)
+				for key, value := range auth.Metadata {
+					profileMetadata[key] = value
+				}
+				auth.Metadata = profileMetadata
+				coreauth.RestoreOAuthSourceProfile(auth, metadata)
 				coreauth.NormalizeCredentialMetadata(auth.Metadata)
 				if len(auths) > 1 {
 					coreauth.MarkPluginVirtualAuth(auth, fullPath, index)

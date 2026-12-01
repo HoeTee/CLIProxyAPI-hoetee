@@ -69,6 +69,10 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
 
 // HttpRequest injects Codex credentials into the request and executes it.
 func (e *CodexExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth, req *http.Request) (*http.Response, error) {
+	return nil, statusErr{code: http.StatusForbidden, msg: "direct Codex HTTP calls are not admitted; use the verified managed Plan Responses interface"}
+}
+
+func (e *CodexExecutor) httpRequestLegacy(ctx context.Context, auth *cliproxyauth.Auth, req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, fmt.Errorf("codex executor: request is nil")
 	}
