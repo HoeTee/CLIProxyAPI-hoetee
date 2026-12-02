@@ -1,4 +1,4 @@
-﻿const assert = require("node:assert/strict");
+const assert = require("node:assert/strict");
 const {execFileSync} = require("node:child_process");
 const {mkdirSync, readFileSync} = require("node:fs");
 const path = require("node:path");
@@ -16,6 +16,19 @@ mkdirSync(evidence, {recursive: true});
 
 function dataURL(name) {
   return "data:image/png;base64," + readFileSync(path.join(root, name)).toString("base64");
+}
+
+function luminance(hex) {
+  const [r, g, b] = hex.match(/[a-f\d]{2}/gi).map(byte => {
+    const channel = parseInt(byte, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(left, right) {
+  const pair = [luminance(left), luminance(right)].sort((a, b) => b - a);
+  return (pair[0] + 0.05) / (pair[1] + 0.05);
 }
 
 async function waitForServer() {
@@ -85,7 +98,7 @@ async function assertLoginBrand(browser, expectedLogo, name) {
   await page.getByText(loginTitle, {exact: true}).waitFor();
   const logo = page.locator('img[class*="LoginPage-module__logo"]');
   assert.equal(await logo.getAttribute("src"), expectedLogo);
-  assert.equal(await logo.evaluate(img => img.complete && img.naturalWidth), 24);
+  assert.equal(await logo.evaluate(async img => {await img.decode(); return img.naturalWidth;}), 24);
   assert.deepEqual(await page.locator('[class*="LoginPage-module__brandWord"]').allTextContents(), artwork);
   assert.ok(await page.locator("[name=cpa-management-key]").isVisible());
   await screenshot(page, name);
@@ -180,7 +193,7 @@ async function run(browser) {
     if (!save) await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
     else {
       const write = desktop.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/auth-files/fields"));
-      await sheet.getByRole("button", {name: "Save", exact: true}).click();
+      await sheet.getByRole("button", {name: "Save provider", exact: true}).click();
       const response = await write;
       assert.equal(response.status(), 200, await response.text());
     }
@@ -192,6 +205,8 @@ async function run(browser) {
   assert.equal(await oauth.locator('[name="prefix"]').inputValue(), "fixtureupdated");
   const oauthBox = await oauth.boundingBox();
   assert.ok(oauthBox.width <= 650 && oauthBox.x > 700);
+  await desktop.getByText("Provider settings saved.", {exact: true}).waitFor({state: "hidden"});
+  await oauth.getByText(/Loading models/).first().waitFor({state: "hidden"});
   await screenshot(desktop, "desktop-oauth-sheet");
   await oauth.getByRole("button", {name: "Cancel", exact: true}).click();
   await oauth.waitFor({state: "hidden"});
@@ -212,14 +227,35 @@ async function run(browser) {
   console.log("Inventory displayed one column with both public model ID forms");
 
   for (const [page, size] of [[desktop, "desktop"], [phone, "phone"]]) {
+    const compatible = page.getByRole("button", {name: /^OpenAI Compatible/});
+    await nav(page, "/ai-providers", compatible);
+    await compatible.click();
+    await page.getByRole("button", {name: "Edit", exact: true}).first().click();
+    const providerSheet = page.getByRole("dialog", {name: "Edit · OpenAI Compatible"});
+    await providerSheet.getByText("API key entries", {exact: true}).waitFor();
+    await screenshot(page, size + "-api-upstream-editor");
+    await providerSheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    await providerSheet.waitFor({state: "hidden"});
+
     const quick = page.locator(".quick-start-steps");
     await nav(page, "/quick-start", quick);
     const connect = page.getByRole("link", {name: "Connect OAuth"});
     assert.equal(await quick.evaluate(node => getComputedStyle(node).fontSize), "16px");
     assert.equal(await connect.evaluate(node => getComputedStyle(node).fontSize), "16px");
     assert.ok((await connect.boundingBox()).height >= 44);
+    const colors = await quick.evaluate(node => {
+      const style = getComputedStyle(node);
+      return ["surface", "subtle", "text", "muted", "accent", "action"].map(key => style.getPropertyValue("--console-" + key).trim());
+    });
+    const [surface, subtle, ink, muted, accent, action] = colors;
+    for (const background of [surface, subtle]) {
+      for (const foreground of [ink, muted, accent]) assert.ok(contrast(foreground, background) >= 4.5);
+    }
+    assert.ok(contrast("#ffffff", action) >= 4.5);
     await page.emulateMedia({reducedMotion: "reduce"});
     await page.addStyleTag({content: "html { font-size: 150% !important; }"});
+    await page.getByRole("option", {name: "Prefixed Fixture"}).waitFor({state: "attached"});
+    await page.evaluate(() => window.scrollTo({top: 0, behavior: "instant"}));
     await screenshot(page, size + "-quick-start-enlarged");
     assert.equal(await quick.evaluate(node => getComputedStyle(node).fontSize), "24px");
     await nav(page, "/clients", page.getByRole("heading", {name: "Tenants and users"}));
@@ -257,7 +293,7 @@ async function run(browser) {
   await reload(desktop);
   await desktop.locator(".sidebar-brand").getByText(sidebarTitle, {exact: true}).waitFor();
   await assertLoginBrand(browser, dataURL("login.png"), "private-login-separate-logo");
-  execFileSync("docker", ["compose", "-p", "cliproxyapi-modify-management-console", "-f", path.join(root, "compose.yaml"), "restart"], {stdio: "inherit"});
+  execFileSync("docker", ["compose", "-p", "cliproxyapi-modify-management-console", "-f", path.join(root, "compose.yaml"), "restart"]);
   await waitForServer();
   await assertLoginBrand(browser, dataURL("login.png"), "private-login-after-restart");
   assert.deepEqual(errors, []);

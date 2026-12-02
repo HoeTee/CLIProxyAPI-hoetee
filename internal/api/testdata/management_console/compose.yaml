@@ -1,4 +1,4 @@
-﻿services:
+services:
   console:
     image: ${CONSOLE_PREVIEW_IMAGE:-cliproxyapi:modify-management-console}
     container_name: cliproxyapi-modify-management-console
