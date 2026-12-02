@@ -15,8 +15,23 @@ type quotaObservation struct {
 }
 
 type quotaRefresh struct {
-	done chan struct{}
-	err  error
+	done      chan struct{}
+	checkedAt time.Time
+	err       error
+}
+
+type RefreshResult struct {
+	State     string    `json:"state"`
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	Error     string    `json:"error,omitempty"`
+}
+
+func (r *Runtime) RefreshResult(ctx context.Context, s Settings, client *http.Client) RefreshResult {
+	checkedAt, err := r.refresh(ctx, s, client)
+	if err != nil {
+		return RefreshResult{State: "failed", CheckedAt: checkedAt, Error: err.Error()}
+	}
+	return RefreshResult{State: "succeeded", CheckedAt: checkedAt}
 }
 
 func (state *quotaObservation) nextRefresh(ttl time.Duration) time.Time {
@@ -70,15 +85,20 @@ func (r *Runtime) RefreshIfDue(ctx context.Context, s Settings, client *http.Cli
 }
 
 func (r *Runtime) Refresh(ctx context.Context, s Settings, client *http.Client) error {
+	_, err := r.refresh(ctx, s, client)
+	return err
+}
+
+func (r *Runtime) refresh(ctx context.Context, s Settings, client *http.Client) (time.Time, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	flight, _ := r.startRefresh(ctx, s, client, true)
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return time.Time{}, ctx.Err()
 	case <-flight.done:
-		return flight.err
+		return flight.checkedAt, flight.err
 	}
 }
 
@@ -113,7 +133,7 @@ func (r *Runtime) startRefresh(ctx context.Context, s Settings, client *http.Cli
 			o.LastError = err.Error()
 		}
 		state.observation, state.checkedAt, state.inFlight = o, time.Now(), nil
-		flight.err = err
+		flight.checkedAt, flight.err = state.checkedAt, err
 		close(flight.done)
 		r.mu.Unlock()
 		r.NotifyRefreshScheduler()

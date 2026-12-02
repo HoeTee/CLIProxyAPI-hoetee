@@ -162,6 +162,10 @@ func TestArkQuotaRenewalFailurePreservesExpiryAndBacksOff(t *testing.T) {
 
 		time.Sleep(time.Second)
 		synctest.Wait()
+		_, state, latest := s.arkRuntime.QuotaStatus(settings, time.Now())
+		if state != "stale" || latest.State != "failed" || !latest.CheckedAt.After(initial.CollectedAt) {
+			t.Fatalf("expired snapshot or separate refresh result lost: %s, %+v", state, latest)
+		}
 		if got := arkQuotaAdmissionCode(t, s.arkRuntime, settings); got != "ark_quota_unknown" {
 			t.Fatalf("expired observation admitted under deny policy: %s", got)
 		}

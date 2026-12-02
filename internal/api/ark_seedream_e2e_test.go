@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,7 +42,8 @@ func TestArkSeedreamGateway(t *testing.T) {
 	t.Setenv("ARK_FIXTURE_SK", "fixture-sk")
 	const localPassword = "fixture-admin"
 	const provider = "openai-compatible-ark-fixture"
-	const publicModel = "design-seedream"
+	const second = "openai-compatible-other-ark"
+	publicModel := "design-seedream"
 
 	var calls, catalogs atomic.Int32
 	var failNext atomic.Bool
@@ -97,11 +99,14 @@ remote-management: {secret-key: fixture-admin}
 clients:
   - {id: designer, api-key: fixture-designer, tenant-id: studio, allowed-providers: [%s]}
   - {id: outsider, api-key: fixture-outsider, tenant-id: elsewhere, allowed-providers: [codex]}
+  - {id: neighbor, api-key: fixture-neighbor, tenant-id: elsewhere, allowed-providers: [%s]}
   - {id: race, api-key: fixture-race, tenant-id: studio, allowed-providers: [%s]}
 tenants:
   - {id: studio, name: Studio}
   - {id: elsewhere, name: Elsewhere}
-`, filepath.ToSlash(filepath.Join(dir, "auths")), provider, provider)
+usage-board:
+  providers: {%s: true}
+`, filepath.ToSlash(filepath.Join(dir, "auths")), provider, second, provider, provider)
 	// The provider must exist before config validates its allowed-providers references.
 	entry := fmt.Sprintf(`{"name":"ark-fixture","protocol":"ark-agent-plan","prefix":"design","base-url":%q,
 	  "api-key-entries":[{"api-key":"fixture-key-1"},{"api-key":"fixture-key-2"}],
@@ -109,6 +114,8 @@ tenants:
 	  "ark-plan":{"account-id":"fixture-large","access-key-env":"ARK_FIXTURE_AK","secret-key-env":"ARK_FIXTURE_SK","unknown-quota":"allow",
 	    "monthly-allocations":{"designer":"600","race":"60"}}}`, upstream.URL+"/api/plan/v3", arkplan.Model)
 	initial += "\nopenai-compatibility:\n  - " + strings.ReplaceAll(entry, "\n", "") + "\n"
+	otherEntry := strings.NewReplacer("ark-fixture", "other-ark", "\"design\"", "\"other\"", "fixture-large", "other-large").Replace(entry)
+	initial += "  - " + strings.ReplaceAll(otherEntry, "\n", "") + "\n"
 	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +125,56 @@ tenants:
 	}
 	configaccess.Register(&cfg.SDKConfig)
 	manager := coreauth.NewManager(nil, &coreauth.FillFirstSelector{}, nil)
-	server := NewServer(cfg, manager, sdkaccess.NewManager(), path, WithLocalManagementPassword(localPassword), WithUsageHistory(filepath.Join(dir, "history.db")))
+	var server *Server
+	registered := map[string]bool{}
+	apply := func(current *config.Config) {
+		t.Helper()
+		manager.SetConfig(current)
+		credentials, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{
+			Config: current, Now: time.Now(), AuthDir: current.AuthDir, IDGenerator: synthesizer.NewStableIDGenerator(),
+		})
+		if err != nil {
+			t.Errorf("could not synthesize fixture credentials: %v", err)
+			return
+		}
+		for _, credential := range credentials {
+			idx := slices.IndexFunc(current.OpenAICompatibility, func(item config.OpenAICompatibility) bool {
+				return item.ProviderKey() == credential.Provider
+			})
+			if idx < 0 {
+				continue
+			}
+			entry := current.OpenAICompatibility[idx]
+			manager.RegisterExecutor(executor.NewOpenAICompatExecutor(credential.Provider, current))
+			var models []*registry.ModelInfo
+			for _, model := range entry.Models {
+				name := model.Alias
+				if name == "" {
+					name = model.Name
+				}
+				if entry.Prefix != "" {
+					name = entry.Prefix + "-" + name
+				}
+				models = append(models, &registry.ModelInfo{ID: name, Type: registry.OpenAIImageModelType, Object: "model"})
+			}
+			registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, models)
+			if !registered[credential.ID] {
+				id := credential.ID
+				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+				registered[id] = true
+			}
+			if _, err := manager.Register(context.Background(), credential); err != nil {
+				t.Errorf("could not register fixture credential: %v", err)
+				return
+			}
+		}
+		manager.RefreshSchedulerAll()
+	}
+	server = NewServer(cfg, manager, sdkaccess.NewManager(), path, WithLocalManagementPassword(localPassword), WithUsageHistory(filepath.Join(dir, "history.db")),
+		WithConfigReloadHook(func(_ context.Context, next *config.Config) {
+			server.UpdateClients(next)
+			apply(next)
+		}))
 	t.Cleanup(func() {
 		configaccess.Register(nil)
 		if err := server.Stop(context.Background()); err != nil {
@@ -126,25 +182,14 @@ tenants:
 		}
 	})
 	entryConfig := cfg.OpenAICompatibility[0]
-	credentials, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{
-		Config: cfg, Now: time.Now(), AuthDir: cfg.AuthDir, IDGenerator: synthesizer.NewStableIDGenerator(),
-	})
-	if err != nil || len(credentials) != 2 {
-		t.Fatalf("credentials=%d err=%v", len(credentials), err)
-	}
-	manager.SetConfig(cfg)
-	manager.RegisterExecutor(executor.NewOpenAICompatExecutor(provider, cfg))
-	for _, credential := range credentials {
-		registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, []*registry.ModelInfo{{ID: publicModel, Type: registry.OpenAIImageModelType, Object: "model"}})
-		id := credential.ID
-		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
-		if _, err := manager.Register(context.Background(), credential); err != nil {
-			t.Fatal(err)
-		}
-	}
-	manager.RefreshSchedulerAll()
+	apply(cfg)
+	var managementUnavailable atomic.Bool
+	var fixtureTransport *http.Client
 	do := func(method, path, key, payload string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, path, strings.NewReader(payload))
+		if fixtureTransport != nil && strings.HasSuffix(path, "/refresh-quota") {
+			request = request.WithContext(context.WithValue(request.Context(), "cliproxy.roundtripper", fixtureTransport.Transport))
+		}
 		request.RemoteAddr = "127.0.0.1:12345"
 		request.Header.Set("Authorization", "Bearer "+key)
 		request.Header.Set("Content-Type", "application/json")
@@ -164,8 +209,11 @@ tenants:
 	}
 	mgmt := "/v0/management"
 	probe := mgmt + "/ark-upstreams/" + provider
+	alloc := probe + "/allocations/designer"
+	change := func(url, key, payload string) *httptest.ResponseRecorder {
+		return do(http.MethodPatch, url, key, payload)
+	}
 	patch := fmt.Sprintf(`{"name":"ark-fixture","value":%s}`, entry)
-	has(do(http.MethodPatch, mgmt+"/openai-compatibility", localPassword, patch), 200, "ok")
 	has(get(mgmt+"/openai-compatibility", localPassword), 200, `"operations":["image-generation"]`)
 	has(get(mgmt+"/provider-overview", localPassword), 200, `"unit":"AFP"`)
 	has(post(probe+"/catalog", localPassword, `{"key_index":1}`), 200, `"status":401`)
@@ -196,6 +244,9 @@ tenants:
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "HMAC-SHA256 Credential=fixture-ak/") || r.Method != http.MethodPost {
 				t.Error("expected signed Ark management request")
 			}
+			if managementUnavailable.Load() {
+				return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("fixture confidential body"))}, nil
+			}
 			now := time.Now().UTC()
 			switch r.URL.Query().Get("Action") {
 			case "GetPersonalPlan":
@@ -217,6 +268,7 @@ tenants:
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
+	fixtureTransport = client
 	ctx := context.Background()
 	refresh := func() {
 		t.Helper()
@@ -229,11 +281,87 @@ tenants:
 	}
 	refresh()
 	has(get(probe, localPassword), 200, `"state":"fresh"`)
+	has(get(probe, "fixture-designer"), 401, "management key")
+	has(change(alloc, "fixture-board", `{"expected_allocation":"600","allocation":"0"}`), 403, "usage board credential")
+	has(change(alloc, localPassword, `{"expected_allocation":"600","allocation":"0"}`), 200, `"allocation":"0"`)
+	staleConfig := get(mgmt+"/config.yaml", localPassword).Body.String()
+	has(generate("fixture-designer", "zero allocation"), 429, "ark_allocation_exhausted")
+	has(change(alloc, localPassword, `{"expected_allocation":"600","allocation":null}`), 409, "allocation changed")
+	has(change(alloc, localPassword, `{"expected_allocation":"0","allocation":null}`), 200, `"allocation":null`)
+	has(generate("fixture-designer", "unset allocation"), 403, "ark_allocation_missing")
+	has(change(alloc, localPassword, `{"expected_allocation":null,"allocation":"0.0000000001"}`), 400, "up to nine fractional digits")
+	has(change(alloc, localPassword, `{"expected_allocation":null,"allocation":"60.000000001"}`), 200, `"allocation":"60.000000001"`)
+	has(change(mgmt+"/openai-compatibility", localPassword, patch), 200, "ok")
+	has(get(probe, localPassword), 200, `"designer":"60.000000001"`)
+	has(get(mgmt+"/ark-upstreams/"+second, localPassword), 200, `"designer":"600"`)
+	has(generate("fixture-neighbor", "provider deny"), 403, "provider_not_allowed")
+	if calls.Load() != 1 {
+		t.Fatalf("allocation and provider denials reached inference: %d calls", calls.Load())
+	}
+	// A direct raw Config save from an old editor cannot bring an old allocation back.
+	has(do(http.MethodPut, mgmt+"/config.yaml", localPassword, staleConfig), 200, `"ok":true`)
+	has(get(probe, localPassword), 200, `"designer":"60.000000001"`)
+	latest := post(probe+"/refresh-quota", localPassword, `{}`)
+	has(latest, 200, `"refresh":{"state":"succeeded"`)
+	captured := gjson.Get(latest.Body.String(), "observation.collected_at").String()
+	managementUnavailable.Store(true)
+	latest = post(probe+"/refresh-quota", localPassword, `{}`)
+	has(latest, 200, `"refresh":{"state":"failed"`)
+	has(latest, 200, "authentication failed (HTTP 401)")
+	has(latest, 200, `"state":"fresh"`)
+	if strings.Contains(latest.Body.String(), "fixture confidential body") || strings.Contains(latest.Body.String(), "fixture-ak") ||
+		gjson.Get(latest.Body.String(), "observation.collected_at").String() != captured {
+		t.Fatal("failed refresh changed the snapshot or disclosed a credential or raw response")
+	}
+	managementUnavailable.Store(false)
+	has(change(alloc, localPassword, `{"expected_allocation":"60.000000001","allocation":"600"}`), 200, `"allocation":"600"`)
+	var concurrent [3]*httptest.ResponseRecorder
+	var edits sync.WaitGroup
+	edits.Go(func() {
+		concurrent[0] = change(alloc, localPassword, `{"expected_allocation":"600","allocation":"601"}`)
+	})
+	edits.Go(func() {
+		concurrent[1] = change(probe+"/allocations/race", localPassword, `{"expected_allocation":"60","allocation":"60.000000001"}`)
+	})
+	edits.Go(func() { concurrent[2] = change(mgmt+"/openai-compatibility", localPassword, patch) })
+	edits.Wait()
+	for _, response := range concurrent {
+		has(response, 200, "")
+	}
+	has(get(probe, localPassword), 200, `"designer":"601","race":"60.000000001"`)
+	has(change(alloc, localPassword, `{"expected_allocation":"601","allocation":"600"}`), 200, `"allocation":"600"`)
+
 	before := calls.Load()
-	failNext.Store(true)
-	has(generate("fixture-designer", "new image"), 200, "https://fixture.invalid/generated.png")
-	if calls.Load() != before+2 {
-		t.Fatalf("expected fixture retry and success, got %d upstream calls", calls.Load()-before)
+	browser := os.Getenv("ARK_BROWSER_VERIFY") == "1"
+	if browser {
+		preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodPost && req.URL.Path == "/ark-fixture/management-failure" {
+				managementUnavailable.Store(req.URL.Query().Get("enabled") == "1")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if strings.HasSuffix(req.URL.Path, "/refresh-quota") {
+				req = req.WithContext(context.WithValue(req.Context(), "cliproxy.roundtripper", client.Transport))
+			}
+			server.Handler().ServeHTTP(w, req)
+		}))
+		defer preview.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "node", "test/fixtures/ark_seedream/browser.mjs", preview.URL, dir)
+		cmd.Dir = filepath.Join("..", "..")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("browser acceptance: %v\n%s", err, output)
+		}
+		t.Logf("browser acceptance:\n%s", output)
+		publicModel = "design-browser-seedream"
+	} else {
+		failNext.Store(true)
+		has(generate("fixture-designer", "new image"), 200, "https://fixture.invalid/generated.png")
+		if calls.Load() != before+2 {
+			t.Fatalf("expected fixture retry and success, got %d upstream calls", calls.Load()-before)
+		}
 	}
 	has(get("/v0/usage-board/options?tenant=studio", "fixture-board"), 200, `"unit":"AFP"`)
 	query := "?provider=" + provider + "&tenant=studio&unit=AFP&billing_status=settled"
@@ -253,20 +381,6 @@ tenants:
 	if strings.Contains(other.Body.String(), `"charged":"60"`) {
 		t.Fatalf("cross-tenant AFP leaked: %s", other.Body)
 	}
-	if os.Getenv("ARK_BROWSER_VERIFY") == "1" {
-		preview := httptest.NewServer(server.Handler())
-		defer preview.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "node", "test/fixtures/ark_seedream/browser.mjs", preview.URL, upstream.URL, dir)
-		cmd.Dir = filepath.Join("..", "..")
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("browser acceptance: %v\n%s", err, output)
-		}
-		t.Logf("browser acceptance:\n%s", output)
-	}
-
 	for _, limit := range []struct {
 		quota *atomic.Int64
 		name  string
@@ -286,13 +400,23 @@ tenants:
 	has(get(mgmt+"/usage-history/requests"+strings.Replace(query, "settled", "pending", 1), localPassword), 200, "ark_output_unobserved")
 	has(get(mgmt+"/usage-history/requests"+query, localPassword), 200, `"charged":"0"`)
 	t.Setenv("ARK_FIXTURE_SK", "")
-	cfg.OpenAICompatibility[0].ArkPlan.UnknownQuota = "deny"
+	policy := func(value string) {
+		payload := fmt.Sprintf(`{"provider_id":%q,"value":%s}`, provider, strings.ReplaceAll(entry, `"unknown-quota":"allow"`, `"unknown-quota":"`+value+`"`))
+		if browser {
+			payload = strings.ReplaceAll(payload, `"alias":"seedream"`, `"alias":"browser-seedream"`)
+		}
+		has(change(mgmt+"/openai-compatibility", localPassword, payload), 200, "ok")
+		// An unchanged allocation save synchronously applies the complete current configuration.
+		current := gjson.Get(get(probe, localPassword).Body.String(), "allocations.designer").String()
+		has(change(alloc, localPassword, fmt.Sprintf(`{"expected_allocation":%q,"allocation":%q}`, current, current)), 200, "allocation")
+	}
+	policy("deny")
 	before = calls.Load()
 	has(generate("fixture-designer", "closed without identity"), 503, "ark_quota_unknown")
 	if calls.Load() != before {
 		t.Fatal("closed protection policy still called upstream")
 	}
-	cfg.OpenAICompatibility[0].ArkPlan.UnknownQuota = "allow"
+	policy("allow")
 	has(generate("fixture-designer", "unknown identity"), 200, "generated.png")
 	has(get(mgmt+"/usage-history/requests"+strings.Replace(query, "settled", "pending", 1), localPassword), 200, "ark_plan_unverified")
 	t.Setenv("ARK_FIXTURE_SK", "fixture-sk")
@@ -323,4 +447,20 @@ tenants:
 	if err := json.Unmarshal(race.Body.Bytes(), &record); err != nil || bytes.Count(race.Body.Bytes(), []byte(`"charged":"60"`)) != 1 {
 		t.Fatalf("duplicate concurrent billing: %s", race.Body)
 	}
+
+	has(change(alloc, localPassword, fmt.Sprintf(`{"expected_allocation":%q,"allocation":"0"}`, gjson.Get(get(probe, localPassword).Body.String(), "allocations.designer").String())), 200, "allocation")
+	if err := server.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager = coreauth.NewManager(nil, &coreauth.FillFirstSelector{}, nil)
+	server = NewServer(restarted, manager, sdkaccess.NewManager(), path, WithLocalManagementPassword(localPassword), WithUsageHistory(filepath.Join(dir, "history.db")))
+	apply(restarted)
+	has(get(probe, localPassword), 200, `"designer":"0"`)
+	has(get(probe, localPassword), 200, `"race":"60.000000001"`)
+	refresh()
+	has(generate("fixture-designer", "allocation after restart"), 429, "ark_allocation_exhausted")
 }

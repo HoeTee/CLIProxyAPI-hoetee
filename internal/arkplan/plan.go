@@ -147,15 +147,43 @@ func (r *Runtime) Observation(s Settings) Observation {
 }
 
 func (r *Runtime) Status(s Settings, at time.Time) (Observation, string) {
-	o := r.Observation(s)
+	o, state, _ := r.QuotaStatus(s, at)
+	return o, state
+}
+
+func (r *Runtime) QuotaStatus(s Settings, at time.Time) (Observation, string, RefreshResult) {
+	_, _, key := credentials(s)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	state := r.observations[key]
+	if state == nil {
+		return Observation{}, "unknown", RefreshResult{State: "unchecked"}
+	}
+	o := state.observation
+	latest := RefreshResult{State: "unchecked", CheckedAt: state.checkedAt, Error: o.LastError}
+	if o.LastError != "" {
+		latest.State = "failed"
+	} else if !state.checkedAt.IsZero() {
+		latest.State = "succeeded"
+	}
 	switch {
 	case o.CollectedAt.IsZero():
-		return o, "unknown"
-	case o.identityVerified(at, s.ttl()) && o.Daily.valid(at) && o.Monthly.valid(at):
-		return o, "fresh"
+		return o, "unknown", latest
+	case !at.Before(o.CollectedAt.Add(s.ttl())) || !at.Before(o.PlanEndsAt):
+		return o, "stale", latest
+	case o.Tier != "Large" || o.PlanStatus != "Running":
+		return o, "inactive", latest
+	case o.Daily.valid(at) && o.Monthly.valid(at):
+		return o, "fresh", latest
+	case o.Daily.expired(at) || o.Monthly.expired(at):
+		return o, "stale", latest
 	default:
-		return o, "stale"
+		return o, "unknown", latest
 	}
+}
+
+func (w *Window) expired(at time.Time) bool {
+	return w != nil && w.ResetTime > 0 && w.ResetTime <= at.UnixMilli()
 }
 
 func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSnapshot) (Reservation, error) {

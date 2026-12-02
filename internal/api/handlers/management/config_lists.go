@@ -917,9 +917,10 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		RequestScopedErrors   *[]config.RequestScopedErrorRule    `json:"request-scoped-errors"`
 	}
 	var body struct {
-		Name  *string            `json:"name"`
-		Index *int               `json:"index"`
-		Value *openAICompatPatch `json:"value"`
+		ProviderID string             `json:"provider_id"`
+		Name       *string            `json:"name"`
+		Index      *int               `json:"index"`
+		Value      *openAICompatPatch `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
 		c.JSON(400, gin.H{"error": "invalid body"})
@@ -929,10 +930,14 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.OpenAICompatibility) {
+	if body.ProviderID != "" {
+		targetIndex = slices.IndexFunc(h.cfg.OpenAICompatibility, func(entry config.OpenAICompatibility) bool {
+			return entry.ProviderKey() == body.ProviderID
+		})
+	} else if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.OpenAICompatibility) {
 		targetIndex = *body.Index
 	}
-	if targetIndex == -1 && body.Name != nil {
+	if body.ProviderID == "" && targetIndex == -1 && body.Name != nil {
 		match := strings.TrimSpace(*body.Name)
 		for i := range h.cfg.OpenAICompatibility {
 			if h.cfg.OpenAICompatibility[i].Name == match {
@@ -1042,6 +1047,10 @@ func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []con
 	next.OpenAICompatibility = entries
 	next.SanitizeOpenAICompatibility()
 	next.PreserveProviderIdentities(previous)
+	if err := preserveArkAllocations(next, previous); err != nil {
+		c.JSON(409, gin.H{"error": err.Error()})
+		return
+	}
 	if errModels := reconcileGLMModelIntent(previous, next); errModels != nil {
 		c.JSON(400, gin.H{"error": errModels.Error()})
 		return

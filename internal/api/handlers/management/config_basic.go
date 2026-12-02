@@ -156,6 +156,11 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 	}
 	h.mu.Lock()
 	cfg.PreserveProviderIdentities(h.cfg)
+	if err := preserveArkAllocations(&cfg, h.cfg); err != nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "invalid_config", "message": err.Error()})
+		return
+	}
 	if errNames := h.validateProviderNamespaces(&cfg, nil); errNames != nil {
 		h.mu.Unlock()
 		c.JSON(http.StatusConflict, gin.H{"error": "invalid_config", "message": errNames.Error()})
