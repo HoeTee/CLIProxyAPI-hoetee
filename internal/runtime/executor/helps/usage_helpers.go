@@ -113,7 +113,7 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 		}
 	}
 	reporter := &UsageReporter{
-		requestID:        internallogging.GetRequestID(ctx),
+		requestID:        usage.ExecutionIDFromContext(ctx),
 		clientID:         clientID,
 		codexWeeklyUSD:   codexWeeklyUSD,
 		deepseekLimitCNY: deepseekLimitCNY,
@@ -131,6 +131,9 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 		serviceTier:      usage.ServiceTierFromContext(ctx),
 		generate:         usage.GenerateFromContext(ctx),
 		stream:           usage.StreamFromContext(ctx),
+	}
+	if reporter.requestID == "" {
+		reporter.requestID = internallogging.GetRequestID(ctx)
 	}
 	if auth != nil {
 		reporter.authID = auth.ID

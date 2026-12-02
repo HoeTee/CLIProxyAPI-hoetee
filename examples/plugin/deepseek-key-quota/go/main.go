@@ -21,6 +21,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
 var state = newQuotaState()
@@ -106,6 +107,14 @@ func writeResponse(response *C.cliproxy_buffer, raw []byte) {
 }
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
+	if method == pluginabi.MethodPluginRegister || method == pluginabi.MethodPluginReconfigure {
+		if registration, managed, err := quotameter.ManagedRegistration(raw, "deepseek-key-quota"); managed || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return okEnvelope(registration)
+		}
+	}
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		if err := state.configure(raw); err != nil {

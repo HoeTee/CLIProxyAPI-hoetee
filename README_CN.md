@@ -130,19 +130,98 @@ PackyCode 为本软件用户提供了特别优惠：使用<a href="https://www.p
 
 CLIProxyAPI 用户手册： [https://help.router-for.me/](https://help.router-for.me/cn/)
 
+## 使用 deploy 迁移包在服务器启动
+
+服务器部署的完整步骤、浏览器访问地址和日常操作见 [deploy 部署说明](deploy/README_CN.md)。已有迁移包时，在服务器的 `deploy` 目录内执行：
+
+```bash
+docker load -i image.tar
+docker compose -f docker-compose.yaml up -d
+docker compose -f docker-compose.yaml ps
+```
+
+管理页面路径是 `/management.html`，API Base URL 的路径是 `/v1`。从自己电脑访问远程服务器时，使用服务器 IP，不使用 `localhost`；当前服务器的完整地址见部署说明。
+
+根目录的 [`docker-compose.yml`](docker-compose.yml) 是维护入口。准备新的部署包时，从仓库根目录生成两份服务器启动文件，把 `-image` 设为包里实际导出的镜像标签。
+
+```bash
+go run ./cmd/render-deploy-compose -image cli-proxy-api:v0.0.3
+```
+
+## 使用本地源码构建镜像并启动
+
+以下命令适用于 WSL/Linux Bash，在仓库根目录执行。Windows 上先启动 Docker Desktop，并使用 Linux 容器。
+
+保留现有 `config.yaml`；首次使用且文件不存在时再复制模板：
+
+```bash
+test -f config.yaml || cp config.example.yaml config.yaml
+```
+
+启动前检查配置：容器内 `host` 使用空字符串或 `0.0.0.0`，端口使用 `8317`。管理页面需要非空的 `remote-management.secret-key`；Docker 端口转发的访问通常被识别为非回环地址，因此需要 `remote-management.allow-remote: true`。保留现有密钥，不要用示例值覆盖。
+
+```bash
+export CLI_PROXY_IMAGE=cli-proxy-api:v0.0.0
+
+docker compose build cli-proxy-api
+docker compose up -d --no-build --pull never cli-proxy-api
+
+docker compose ps
+docker compose logs -f --tail 100 cli-proxy-api
+```
+
+`cli-proxy-api` 是 Compose 服务名。`cli-proxy-api:v0.0.0` 是镜像名称和标签。把 `CLI_PROXY_IMAGE` 保存到 `.env` 可在不同终端复用。Compose 构建默认以镜像标签作为程序版本，需要单独指定版本时设置 `VERSION`。
+
+PowerShell 中将 `export` 那一行替换为 `$env:CLI_PROXY_IMAGE = 'cli-proxy-api:v0.0.0'`，其余 Docker 命令相同。
+
+启动后打开 [管理页面](http://localhost:8317/management.html)，使用现有管理密钥登录。日志界面按 `Ctrl+C` 只会退出日志查看，服务继续在后台运行。
+
+在「版本信息」查看部署镜像和程序构建信息，也可修改管理台左上角的标题和图标。标题与图标保存在网关配置的 `remote-management.console-branding` 中。
+
+更新源码后，重复 `build` 和 `up`。停止服务使用：
+
+```bash
+docker compose stop cli-proxy-api
+```
+
+Compose 会持久化配置、认证、日志、插件与历史数据库。`docker compose down -v` 会删除历史数据卷，不要将它用于普通更新。镜像内匹配的额度插件位于 `/CLIProxyAPI/bundled-plugins`，不会自动覆盖挂载的已有插件；受管额度启用前请阅读下方的额度与迁移说明。
+
 ## 管理 API 文档
 
 请参见 [MANAGEMENT_API_CN.md](https://help.router-for.me/cn/management/api)
+
+## 模型调用示例
+
+部署包的 [API 调用示例](deploy/README_CN.md#api-调用示例) 包含用户 Key 获取、模型列表、普通对话、流式请求及从自己电脑建立 SSH 隧道的完整命令。服务器本机的 API Base URL 是 `http://127.0.0.1:8317/v1`，使用用户 API Key；请求无需填写租户。包内 Nginx 当前只代理管理页，模型 API 的外部入口需单独配置。
 
 ## 使用量统计
 
 本项目的管理面板内置「用量历史」。从 Dashboard 的供应商卡片进入，或在侧栏直接打开「用量历史」，可按日期、客户端、供应商、模型和结果查询请求。图表支持悬停查看 Token 和调用次数，点击柱子可筛选下方明细。「客户端」可发放、轮换或停用 Key，并设置供应商权限和本地配额。
 
-Docker Compose 将 SQLite 数据库存放在 `usage-history` 数据卷的 `/CLIProxyAPI/data/usage.sqlite`，默认保留 13 个月。重建容器会保留数据卷；`docker compose down -v` 会删除它。旧插件账本只回填有记录的 Token，调用次数从启用历史记录之日开始统计。额度规则和插件账本仍由各供应商插件管理。
+Docker Compose 将查询用 SQLite 数据库存放在 `usage-history` 数据卷的 `/CLIProxyAPI/data/usage.sqlite`，默认保留 13 个月。重建容器会保留数据卷；`docker compose down -v` 会删除它。配额由独立的持久账本负责；历史记录是可重建的查询投影。清理历史和运行日志不会清除累计费用或未决责任。新账本也必须配置持久化挂载并备份，不能只备份 SQLite。
 
-按客户端归集用量需要使用 `config.yaml` 的 `clients` 或在面板新建客户端。旧的 `api-keys` 仍可调用，但没有可供归集的客户端 ID。面板签发的 Key 只显示一次，配置文件保存它的 SHA-256 摘要。
+按客户端归集用量需要使用 `config.yaml` 的 `clients` 或在面板新建客户端。GLM、DeepSeek 和受管 Codex 必须使用有稳定 `client_id` 的客户端；旧全局 `api-keys` 不能绕过受管额度。其他供应商保留原有鉴权兼容。面板签发的 Key 只显示一次，配置文件保存它的 SHA-256 摘要。
 
-自定义页面使用 CPAMC v1.24.2 的面板文件。迁移到另一台机器时，一并复制 `static/management.html`，挂载到容器的 `/CLIProxyAPI/static`，并保持 `remote-management.disable-auto-update-panel: true`。
+### 三个服务的额度与接入
+
+DeepSeek 提取器的环境变量、费率来源与 Codex 模型目录实现见 [DeepSeek 提取器配置与数据来源](docs/deepseek-extractor_CN.md)。
+
+- GLM 使用积分：共享滑动 5 小时池和套餐周池，分别配置每个用户的分配。每笔消耗满 5 小时恢复，周边界跟随已核验的套餐周期。
+- Codex 使用 Credits：配置总周额度及每个用户的周分配，同时检查实际账号套餐状态。Pro 100 美元不推算固定周 Credits，也不新增 5 小时池。
+- DeepSeek 使用累计人民币额度：按用户创建后的累计费用扣减，不自动按周或按月清零。
+- GLM、Codex 的分配合计包含停用用户。停用保留分配与历史；调低或清零才释放分配。
+
+管理页「额度与分配」按「套餐与上限 → 用户分配」操作：选择已有上游连接，点击「读取套餐」，查看自动取得的额度和周重置时间；需要时设置更低的本地共享上限，再按租户筛选并分配用户预算。内部账号、套餐池、账本、预留与缓存参数由系统管理，不需要手填。历史排名与日期查询统一在「用量历史」。保存成功与服务实际可用分别显示。
+
+GLM、DeepSeek 的原生 Chat 接口保留上游业务字段与错误，旁路采集用量；客户端使用本项目签发的下游 Key。Codex Plan 使用单独的官方 Responses 连接和明确的 Chat 适配矩阵。旧 CLI Token 导入不等于完成官方 Plan 身份、权限和部署适用性核验。官方 Plan 的上游余量来源尚未核验时，保持暂停，不用付费生成请求探测。
+
+首次启用前请阅读 [受管额度与迁移说明](docs/managed-quotas.md)。新配置通过页面选择上游连接，系统生成内部配置；已有配置与账本保留，遇到迁移提示时先核对旧账。上游无法提供可靠套餐数据时，页面会明确显示待核验，不推算总额度。旧 Token、旧美元和旧估算积分不会自动转换。迁移工具只输出检查报告，不修改旧账：
+
+```bash
+go run ./cmd/quota-migrate --provider deepseek --ledger /backup/deepseek-usage.ndjson --account-id ACCOUNT_ID --pool-id POOL_ID --at 2026-11-16T12:00:00+08:00
+```
+
+自定义页面基于 CPAMC v1.24.2，已嵌入本项目编译的程序和镜像。使用 `deploy` 包迁移时无需额外复制或挂载 `static/management.html`；保持包内 `remote-management.disable-auto-update-panel: true`。
 
 上游 CLIProxyAPI 自 v6.10.0 起不再预置数据统计。其他工具包括：
 
@@ -165,6 +244,8 @@ Docker Compose 将 SQLite 数据库存放在 `usage-history` 数据卷的 `/CLIP
 ## 贡献
 
 欢迎贡献！请随时提交 Pull Request。
+
+动手前请阅读[项目设计偏好](DESIGN.md)，并查阅与本次改动相关的[架构决策记录](docs/adr/README.md)。
 
 1. Fork 仓库
 2. 创建您的功能分支（`git checkout -b feature/amazing-feature`）

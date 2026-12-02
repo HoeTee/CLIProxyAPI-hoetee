@@ -161,7 +161,7 @@ func newUnauthorizedRefreshFixture(t *testing.T, refreshFail bool) (*Manager, *u
 func TestManager_Execute_UnauthorizedRefreshesCurrentAuthBeforeFallback(t *testing.T) {
 	m, executor, primary, backup, model := newUnauthorizedRefreshFixture(t, false)
 
-	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("Execute error = %v, want success on refreshed primary", errExecute)
 	}
@@ -196,7 +196,7 @@ func TestManager_Execute_UnauthorizedRefreshesCurrentAuthBeforeFallback(t *testi
 func TestManager_ExecuteStream_UnauthorizedRefreshesCurrentAuthBeforeFallback(t *testing.T) {
 	m, executor, primary, backup, model := newUnauthorizedRefreshFixture(t, false)
 
-	stream, errStream := m.ExecuteStream(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	stream, errStream := m.ExecuteStream(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errStream != nil {
 		t.Fatalf("ExecuteStream error = %v, want success on refreshed primary", errStream)
 	}
@@ -230,7 +230,7 @@ func TestManager_ExecuteStream_UnauthorizedRefreshesCurrentAuthBeforeFallback(t 
 func TestManager_Execute_UnauthorizedRefreshFailureFallsBackToNextAuth(t *testing.T) {
 	m, executor, primary, backup, model := newUnauthorizedRefreshFixture(t, true)
 
-	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("Execute error = %v, want success via backup", errExecute)
 	}
@@ -297,7 +297,7 @@ func TestManager_Execute_UnauthorizedWithoutRefreshTokenDoesNotCallRefresh(t *te
 		t.Fatalf("register backup: %v", errRegister)
 	}
 
-	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("Execute error = %v, want success via backup", errExecute)
 	}
@@ -320,7 +320,7 @@ func TestManager_Execute_UnauthorizedRefreshThenRetryStillFailsFallsBackOnce(t *
 	executor.tokenInvalid["still-invalid-token"] = struct{}{}
 	executor.mu.Unlock()
 
-	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, cliproxyexecutor.Options{})
+	resp, errExecute := m.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: model}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if errExecute != nil {
 		t.Fatalf("Execute error = %v, want success via backup", errExecute)
 	}

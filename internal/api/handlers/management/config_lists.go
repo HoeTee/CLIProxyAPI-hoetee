@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -879,9 +880,7 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.cfg.OpenAICompatibility = filtered
-	h.cfg.SanitizeOpenAICompatibility()
-	h.persistLocked(c)
+	h.persistOpenAICompatibilityLocked(c, filtered)
 }
 func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	type openAICompatPatch struct {
@@ -928,6 +927,8 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	}
 
 	entry := h.cfg.OpenAICompatibility[targetIndex]
+	entry.ProviderID = entry.ProviderKey()
+	entry.APIKeyEntries = slices.Clone(entry.APIKeyEntries)
 	if body.Value.Name != nil {
 		entry.Name = strings.TrimSpace(*body.Value.Name)
 	}
@@ -946,9 +947,8 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	if body.Value.BaseURL != nil {
 		trimmed := strings.TrimSpace(*body.Value.BaseURL)
 		if trimmed == "" {
-			h.cfg.OpenAICompatibility = append(h.cfg.OpenAICompatibility[:targetIndex], h.cfg.OpenAICompatibility[targetIndex+1:]...)
-			h.cfg.SanitizeOpenAICompatibility()
-			h.persistLocked(c)
+			entries := slices.Clone(h.cfg.OpenAICompatibility)
+			h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, targetIndex, targetIndex+1))
 			return
 		}
 		entry.BaseURL = trimmed
@@ -975,9 +975,9 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		entry.RequestScopedErrors = append([]config.RequestScopedErrorRule(nil), *body.Value.RequestScopedErrors...)
 	}
 	normalizeOpenAICompatibilityEntry(&entry)
-	h.cfg.OpenAICompatibility[targetIndex] = entry
-	h.cfg.SanitizeOpenAICompatibility()
-	h.persistLocked(c)
+	entries := slices.Clone(h.cfg.OpenAICompatibility)
+	entries[targetIndex] = entry
+	h.persistOpenAICompatibilityLocked(c, entries)
 }
 
 func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
@@ -990,22 +990,41 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 				out = append(out, v)
 			}
 		}
-		h.cfg.OpenAICompatibility = out
-		h.cfg.SanitizeOpenAICompatibility()
-		h.persistLocked(c)
+		h.persistOpenAICompatibilityLocked(c, out)
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
 		var idx int
 		_, err := fmt.Sscanf(idxStr, "%d", &idx)
 		if err == nil && idx >= 0 && idx < len(h.cfg.OpenAICompatibility) {
-			h.cfg.OpenAICompatibility = append(h.cfg.OpenAICompatibility[:idx], h.cfg.OpenAICompatibility[idx+1:]...)
-			h.cfg.SanitizeOpenAICompatibility()
-			h.persistLocked(c)
+			entries := slices.Clone(h.cfg.OpenAICompatibility)
+			h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, idx, idx+1))
 			return
 		}
 	}
 	c.JSON(400, gin.H{"error": "missing name or index"})
+}
+
+func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) {
+	previous := h.cfg
+	next := previous.CloneForRuntime()
+	next.OpenAICompatibility = entries
+	next.SanitizeOpenAICompatibility()
+	next.PreserveProviderIdentities(previous)
+	if errModels := reconcileGLMModelIntent(previous, next); errModels != nil {
+		c.JSON(400, gin.H{"error": errModels.Error()})
+		return
+	}
+	if errNames := next.ValidateOpenAICompatibilityNames(); errNames != nil {
+		c.JSON(400, gin.H{"error": errNames.Error()})
+		return
+	}
+	h.cfg = next
+	if h.persistLocked(c) {
+		previous.OpenAICompatibility = next.OpenAICompatibility
+		previous.Plugins = next.Plugins
+	}
+	h.cfg = previous
 }
 
 // vertex-api-key: []VertexCompatKey

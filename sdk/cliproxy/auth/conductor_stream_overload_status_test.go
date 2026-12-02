@@ -30,7 +30,7 @@ func TestExecuteStream_AllCredentialsOverloaded_ReturnsStatusError(t *testing.T)
 	})
 
 	result, err := m.ExecuteStream(context.Background(), []string{"codex"},
-		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, cliproxyexecutor.Options{})
+		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 
 	if err == nil {
 		t.Fatalf("expected a hard error once every credential is overloaded, got result=%v", result)
@@ -70,7 +70,7 @@ func TestExecuteStream_UnbufferedOverload_StaysCommittedStream(t *testing.T) {
 	})
 
 	result, err := m.ExecuteStream(context.Background(), []string{"codex"},
-		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, cliproxyexecutor.Options{})
+		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 	if err != nil {
 		t.Fatalf("unbuffered path should hand back a committed stream, got error: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestExecuteStream_ErrorAsFirstChunk_IsDowngradedToCommittedStream(t *testin
 	})
 
 	result, err := m.ExecuteStream(context.Background(), []string{"codex"},
-		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, cliproxyexecutor.Options{})
+		cliproxyexecutor.Request{Model: "gpt-5.6-terra"}, managedQuotaFixtureOptions(cliproxyexecutor.Options{}))
 
 	if err != nil {
 		t.Logf("first-chunk error surfaced as a hard error: %v", err)

@@ -210,7 +210,7 @@ func TestWarnLogOnAuthUnavailable_SingleProvider(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "claude-3-5-sonnet"}
 	opts := cliproxyexecutor.Options{}
 
-	_, errExec := m.Execute(context.Background(), []string{"claude"}, req, opts)
+	_, errExec := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(opts))
 	if errExec == nil {
 		t.Fatal("expected error from Execute, got nil")
 	}
@@ -280,7 +280,7 @@ func TestWarnLogOnAuthUnavailable_SessionAffinityLegacyPath(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "claude-3-5-sonnet"}
 	opts := cliproxyexecutor.Options{}
 
-	_, errExec := m.Execute(context.Background(), []string{"claude"}, req, opts)
+	_, errExec := m.Execute(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(opts))
 	if errExec == nil {
 		t.Fatal("expected error from Execute, got nil")
 	}
@@ -359,7 +359,7 @@ func TestWarnLogOnAuthUnavailable_MixedProviders(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "gpt-5"}
 	opts := cliproxyexecutor.Options{}
 
-	_, errExec := m.Execute(context.Background(), []string{"claude", "codex"}, req, opts)
+	_, errExec := m.Execute(context.Background(), []string{"claude", "codex"}, req, managedQuotaFixtureOptions(opts))
 	if errExec == nil {
 		t.Fatal("expected error from Execute, got nil")
 	}
@@ -420,7 +420,7 @@ func TestWarnLogOnUpstreamFailure_NonStream(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "gpt-4o"}
 	opts := cliproxyexecutor.Options{}
 
-	_, errExec := m.Execute(context.Background(), []string{"codex"}, req, opts)
+	_, errExec := m.Execute(context.Background(), []string{"codex"}, req, managedQuotaFixtureOptions(opts))
 	if errExec == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -488,7 +488,7 @@ func TestWarnLogOnUpstreamFailure_401RefreshSuccess_DoesNotLogWarn(t *testing.T)
 	req := cliproxyexecutor.Request{Model: "gpt-4o"}
 	opts := cliproxyexecutor.Options{}
 
-	resp, errExec := m.Execute(context.Background(), []string{"codex"}, req, opts)
+	resp, errExec := m.Execute(context.Background(), []string{"codex"}, req, managedQuotaFixtureOptions(opts))
 	if errExec != nil {
 		t.Fatalf("unexpected error from Execute: %v", errExec)
 	}
@@ -546,7 +546,7 @@ func TestWarnLogOnUpstreamFailure_ClientCanceled_DoesNotLogWarn(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "gpt-4o"}
 	opts := cliproxyexecutor.Options{}
 
-	_, _ = m.Execute(ctx, []string{"codex"}, req, opts)
+	_, _ = m.Execute(ctx, []string{"codex"}, req, managedQuotaFixtureOptions(opts))
 
 	for _, entry := range hook.AllEntries() {
 		if entry.Level == log.WarnLevel && strings.Contains(entry.Message, "upstream execution failed") {
@@ -595,7 +595,7 @@ func TestWarnLogOnStreamUpstreamFailure(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "claude-sonnet-4"}
 	opts := cliproxyexecutor.Options{}
 
-	_, errStream := m.ExecuteStream(context.Background(), []string{"claude"}, req, opts)
+	_, errStream := m.ExecuteStream(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(opts))
 	if errStream == nil {
 		t.Fatal("expected error from ExecuteStream, got nil")
 	}
@@ -660,7 +660,7 @@ func TestWarnLogOnStreamBootstrapFailure(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "claude-sonnet-4"}
 	opts := cliproxyexecutor.Options{}
 
-	res, errStream := m.ExecuteStream(context.Background(), []string{"claude"}, req, opts)
+	res, errStream := m.ExecuteStream(context.Background(), []string{"claude"}, req, managedQuotaFixtureOptions(opts))
 	if errStream != nil {
 		t.Fatalf("unexpected ExecuteStream bootstrap error: %v", errStream)
 	}

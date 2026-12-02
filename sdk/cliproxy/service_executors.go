@@ -8,11 +8,13 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	log "github.com/sirupsen/logrus"
 )
 
 type openAICompatibilityRegistrationCache struct {
@@ -52,12 +54,8 @@ func (s *Service) newOpenAICompatibilityRegistrationCache() *openAICompatibility
 		}
 		compatName := strings.TrimSpace(compat.Name)
 		key := strings.ToLower(compatName)
-		providerName := strings.ToLower(compatName)
-		if providerName == "" {
-			providerName = "openai-compatibility"
-		}
 		entry := &openAICompatibilityRegistrationEntry{
-			providerKey: util.OpenAICompatibleProviderKey(providerName),
+			providerKey: compat.ProviderKey(),
 			models:      buildOpenAICompatibilityConfigModels(compat),
 		}
 		cache.byIndex[i] = entry
@@ -182,6 +180,9 @@ func (s *Service) registerAvailableExecutors(ctx context.Context, opts executorR
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if s.pluginHost != nil {
+		helps.SetManagedQuotaPluginLookup(s.pluginHost.ClientQuotaPlugin)
+	}
 	s.executorRegistrationMu.Lock()
 	defer s.executorRegistrationMu.Unlock()
 	if ctx.Err() != nil {
@@ -255,8 +256,8 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 		if !forceReplace {
 			existingExecutor, hasExecutor := s.coreManager.Executor("codex")
 			if hasExecutor {
-				_, isCodexAutoExecutor := existingExecutor.(*executor.CodexAutoExecutor)
-				if isCodexAutoExecutor {
+				existingCodexAutoExecutor, isCodexAutoExecutor := existingExecutor.(*executor.CodexAutoExecutor)
+				if isCodexAutoExecutor && existingCodexAutoExecutor.UsesConfig(cfg) {
 					return
 				}
 			}
@@ -343,7 +344,7 @@ func (s *Service) registerOpenAICompatProviderExecutor(providerKey string, auth 
 		providerKey = "openai-compatibility"
 	}
 	compatExecutor := executor.NewOpenAICompatExecutor(providerKey, cfg)
-	if providerKey == glmquota.ProviderKey {
+	if cfg.ProtocolProvider(providerKey) == glmquota.ProviderName {
 		host := s.pluginHost
 		compatExecutor.SetGLMQuotaPlugin(func() pluginapi.ClientQuotaPlugin {
 			return host.ClientQuotaPlugin(glmquota.PluginID)
@@ -352,7 +353,15 @@ func (s *Service) registerOpenAICompatProviderExecutor(providerKey string, auth 
 	nextExecutor := s.wrapOpenAICompatIfPluginAuth(compatExecutor, auth, cfg)
 	if !forceReplace {
 		if existingExecutor, hasExecutor := s.coreManager.Executor(providerKey); hasExecutor {
-			if shouldKeepExistingOpenAICompatExecutor(s, existingExecutor, nextExecutor, respectNonOwned) {
+			usesCurrentConfig := true
+			configuredExecutor := existingExecutor
+			if inner, wrapped := pluginhost.UnwrapPluginRefreshCompatExecutor(existingExecutor); wrapped {
+				configuredExecutor = inner
+			}
+			if configured, ok := configuredExecutor.(interface{ UsesConfig(*config.Config) bool }); ok {
+				usesCurrentConfig = configured.UsesConfig(cfg)
+			}
+			if usesCurrentConfig && shouldKeepExistingOpenAICompatExecutor(s, existingExecutor, nextExecutor, respectNonOwned) {
 				return
 			}
 		}
@@ -437,7 +446,12 @@ func (s *Service) registerResolvedModelsForAuth(a *coreauth.Auth, providerKey st
 	if a == nil || a.ID == "" {
 		return
 	}
+	if a.OAuthProviderSetupPending() {
+		GlobalModelRegistry().UnregisterClient(a.ID)
+		return
+	}
 	providerKey = strings.ToLower(strings.TrimSpace(providerKey))
+	models = s.modelsWithVerifiedRates(a, providerKey, models)
 	if providerKey == "" {
 		GlobalModelRegistry().UnregisterClient(a.ID)
 		return
@@ -459,7 +473,46 @@ func (s *Service) registerResolvedModelsForAuth(a *coreauth.Auth, providerKey st
 		GlobalModelRegistry().UnregisterClient(a.ID)
 		return
 	}
-	GlobalModelRegistry().RegisterClient(a.ID, providerKey, normalizedModels)
+	owner := s.modelOwnerForAuth(a, providerKey)
+	if errRegister := registry.GetGlobalRegistry().RegisterClientScoped(a.ID, providerKey, owner, normalizedModels); errRegister != nil {
+		log.WithField("provider", owner).Warn(errRegister)
+	}
+}
+
+func (s *Service) modelOwnerForAuth(a *coreauth.Auth, providerKey string) string {
+	if a == nil {
+		return providerKey
+	}
+	var cfg *config.Config
+	if s != nil {
+		s.cfgMu.RLock()
+		cfg = s.cfg
+		s.cfgMu.RUnlock()
+	}
+	if cfg != nil && strings.EqualFold(a.Provider, "codex") && a.AuthKind() != coreauth.AuthKindAPIKey {
+		account := strings.TrimSpace(a.Attributes["quota_account_id"])
+		if account == "" {
+			account = a.ID
+		}
+		if id, _, err := cfg.CodexPolicyForAccount(account); err == nil {
+			return id
+		}
+	}
+	if id := a.OAuthProviderID(); id != "" {
+		return id
+	}
+	if a.Attributes != nil && strings.TrimSpace(a.Attributes["compat_name"]) != "" {
+		if cfg != nil {
+			if index, errIndex := strconv.Atoi(a.Attributes["config_index"]); errIndex == nil && index >= 0 && index < len(cfg.OpenAICompatibility) {
+				return cfg.OpenAICompatibility[index].ProviderKey()
+			}
+		}
+		return providerKey
+	}
+	if a.AuthKind() == coreauth.AuthKindAPIKey {
+		return providerKey + ":" + strings.TrimSpace(a.Prefix)
+	}
+	return providerKey + ":" + a.ID
 }
 
 func (s *Service) pluginModelsForProvider(providerKey string) []*ModelInfo {

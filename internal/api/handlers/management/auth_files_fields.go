@@ -206,6 +206,9 @@ func (h *Handler) invokePostAuthPersistHooks(ctx context.Context, auths []*corea
 }
 
 func setSourceAuthFileDisabled(path string, disabled bool) error {
+	if protectedPlanAuthFile(path, nil) {
+		return fmt.Errorf("official Plan credentials are unavailable through legacy auth-file APIs")
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return fmt.Errorf("source auth path is empty")
@@ -256,6 +259,8 @@ func applyAuthDisabledState(auth *coreauth.Auth, disabled bool) {
 
 // PatchAuthFileFields updates arbitrary metadata fields of an auth file.
 func (h *Handler) PatchAuthFileFields(c *gin.Context) {
+	h.clientChangeMu.Lock()
+	defer h.clientChangeMu.Unlock()
 	if h.authManager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
@@ -311,21 +316,23 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	} else {
 		auths := h.authManager.List()
 		for _, auth := range auths {
-			if auth.FileName == name {
+			if auth.FileName == name || coreauth.IsPluginVirtualAuth(auth) && filepath.Base(authAttribute(auth, coreauth.AttributeVirtualSource)) == name {
 				targetAuth = auth
 				break
 			}
 		}
 	}
 
-	if targetAuth == nil {
+	if targetAuth == nil || coreauth.IsProtectedPlanAuth(targetAuth) || h.isNonCredentialAuth(targetAuth) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
 	if coreauth.IsPluginVirtualAuth(targetAuth) {
-		c.JSON(http.StatusConflict, gin.H{"error": errPluginVirtualAuth.Error()})
+		h.patchOAuthPluginSourceProfile(c, name, targetAuth, req, requestRetryPatch.Set)
 		return
 	}
+	previousProfile := targetAuth.Clone()
+	h.preserveLegacyOAuthProviderIdentity(previousProfile)
 	coreauth.NormalizeCredentialMetadata(targetAuth.Metadata)
 
 	changed := false
@@ -340,6 +347,22 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		if errDecode != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid field %s", fieldPath)})
 			return
+		}
+		if fieldPath == "provider_id" || strings.HasPrefix(fieldPath, "provider_id.") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "provider_id is managed by OAuth onboarding"})
+			return
+		}
+		if fieldPath == "provider_name" {
+			if v, ok := value.(string); !ok || strings.TrimSpace(v) == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "provider_name must be a nonempty string"})
+				return
+			}
+		}
+		if fieldPath == "prefix" && value != nil {
+			if _, ok := value.(string); !ok {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "prefix must be a string"})
+				return
+			}
 		}
 		if targetAuth.Metadata == nil {
 			targetAuth.Metadata = make(map[string]any)
@@ -393,10 +416,51 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no fields to update"})
 		return
 	}
+	if coreauth.IsProtectedPlanAuth(targetAuth) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "official Plan credentials cannot be created or edited through legacy auth-file APIs"})
+		return
+	}
 
+	if _, named := req["provider_name"]; named || targetAuth.OAuthProviderName() != "" {
+		name, _ := targetAuth.Metadata["provider_name"].(string)
+		draft := &oauthProviderDraft{Name: strings.TrimSpace(name), AuthID: targetAuth.ID, Prefix: targetAuth.Prefix}
+		ctx = context.WithValue(ctx, oauthOnboardingDraftKey{}, draft)
+		if err := h.prepareOAuthProviderRecord(ctx, targetAuth); err != nil {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+	}
+	h.mu.Lock()
+	errNamespace := h.validateProviderNamespaces(h.cfg, targetAuth)
+	h.mu.Unlock()
+	if errNamespace != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": errNamespace.Error()})
+		return
+	}
+
+	// Save and reload the provider policy while the original credential is
+	// still on disk. A file watcher must never see the edited profile in an
+	// intermediate pending state and publish it over the completed setup.
+	if errProvider := h.ensureOAuthProviderUnderClientLock(ctx, targetAuth); errProvider != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "credential saved; provider setup required: " + errProvider.Error(), "auth_id": targetAuth.ID, "provider_setup_required": true})
+		return
+	}
+	updateCtx := ctx
+	if targetAuth.OAuthProviderSetupPending() && targetAuth.OAuthProviderName() != "" {
+		delete(targetAuth.Metadata, "provider_setup_pending")
+		store := h.tokenStoreWithBaseDir()
+		if store == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential store unavailable"})
+			return
+		}
+		if _, err := store.Save(ctx, targetAuth); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "provider saved; unable to persist completed credential settings"})
+			return
+		}
+		updateCtx = coreauth.WithSkipPersist(ctx)
+	}
 	targetAuth.UpdatedAt = time.Now()
-
-	updatedAuth, err := h.authManager.Update(ctx, targetAuth)
+	updatedAuth, err := h.authManager.Update(updateCtx, targetAuth)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", err)})
 		return
@@ -407,6 +471,9 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 			hookAuth = targetAuth
 		}
 		if errHook := h.postAuthPersistHook(ctx, hookAuth); errHook != nil {
+			if errRestore := h.recoverOAuthProviderProfile(ctx, h.tokenStoreWithBaseDir(), hookAuth, previousProfile); errRestore != nil {
+				errHook = errors.Join(errHook, errRestore)
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("post-auth persist hook failed: %v", errHook)})
 			return
 		}
@@ -939,6 +1006,8 @@ func (h *Handler) mergeExistingAuthFileMetadata(record *coreauth.Auth) {
 }
 
 func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (string, error) {
+	h.clientChangeMu.Lock()
+	defer h.clientChangeMu.Unlock()
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
 	}
@@ -959,9 +1028,42 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 			return "", fmt.Errorf("post-auth hook failed: %w", err)
 		}
 	}
+	errProviderSetup := h.prepareOAuthProviderRecord(ctx, record)
+	var previousProfile *coreauth.Auth
+	if h.authManager != nil {
+		previousProfile, _ = h.authManager.GetByID(record.ID)
+		h.preserveLegacyOAuthProviderIdentity(previousProfile)
+	}
+	if state, _ := ctx.Value(oauthOnboardingStateKey{}).(string); state != "" {
+		if session, ok := oauthSessions.Get(state); ok {
+			if record.Metadata == nil {
+				record.Metadata = map[string]any{}
+			}
+			record.Metadata["oauth_provider"] = session.Provider
+			if setter, ok := record.Storage.(interface{ SetMetadata(map[string]any) }); ok {
+				setter.SetMetadata(record.Metadata)
+			}
+		}
+	}
+	if errProviderSetup != nil && record.OAuthProviderName() == "" {
+		if record.Metadata == nil {
+			record.Metadata = map[string]any{}
+		}
+		record.Metadata["provider_setup_pending"] = true
+		if setter, ok := record.Storage.(interface{ SetMetadata(map[string]any) }); ok {
+			setter.SetMetadata(record.Metadata)
+		}
+	}
 	savedPath, errSave := store.Save(coreauth.WithAuthCreationIntent(ctx), record)
 	if errSave != nil {
 		return savedPath, errSave
+	}
+	recordOAuthProviderResult(ctx, record)
+	if errProviderSetup != nil {
+		if errRestore := h.recoverOAuthProviderProfile(ctx, store, record, previousProfile); errRestore != nil {
+			errProviderSetup = errors.Join(errProviderSetup, errRestore)
+		}
+		return savedPath, fmt.Errorf("credentials saved; provider setup required: %w", errProviderSetup)
 	}
 	if legacyClaudeCredential != nil {
 		if strings.TrimSpace(savedPath) == "" {
@@ -975,7 +1077,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 			return savedPath, fmt.Errorf("canonical Claude credential saved but legacy credential cleanup failed: %w", errDelete)
 		}
 	}
-	if h.postAuthPersistHook != nil {
+	if h.postAuthPersistHook != nil || record.OAuthProviderName() != "" {
 		persistedRecord := record
 		if data, errRead := os.ReadFile(savedPath); errRead == nil && len(data) > 0 {
 			auths, errSynthesize := synthesizer.SynthesizeAuthFile(&synthesizer.SynthesisContext{
@@ -988,6 +1090,13 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 			if errSynthesize != nil {
 				return savedPath, fmt.Errorf("synthesize persisted auth failed: %w", errSynthesize)
 			}
+			if len(auths) > 1 {
+				if errPublish := h.publishOAuthOnboardingSource(ctx, savedPath, record, auths); errPublish != nil {
+					return savedPath, errPublish
+				}
+				recordOAuthProviderResult(ctx, record)
+				return savedPath, nil
+			}
 			for _, auth := range auths {
 				if auth != nil && (auth.ID == record.ID || len(auths) == 1) {
 					persistedRecord = auth
@@ -995,9 +1104,27 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 				}
 			}
 		}
-		if errHook := h.postAuthPersistHook(ctx, persistedRecord); errHook != nil {
-			return savedPath, fmt.Errorf("post-auth persist hook failed: %w", errHook)
+		if errProvider := h.ensureOAuthProviderUnderClientLock(ctx, persistedRecord); errProvider != nil {
+			if errRestore := h.recoverOAuthProviderProfile(ctx, store, persistedRecord, previousProfile); errRestore != nil {
+				errProvider = errors.Join(errProvider, errRestore)
+			}
+			return savedPath, fmt.Errorf("credentials saved; provider setup required: %w", errProvider)
 		}
+		if persistedRecord.OAuthProviderName() != "" && persistedRecord.OAuthProviderSetupPending() {
+			delete(persistedRecord.Metadata, "provider_setup_pending")
+			if _, err := store.Save(ctx, persistedRecord); err != nil {
+				return savedPath, fmt.Errorf("provider saved; activation requires retry: %w", err)
+			}
+		}
+		if h.postAuthPersistHook != nil {
+			if errHook := h.postAuthPersistHook(ctx, persistedRecord); errHook != nil {
+				if errRestore := h.recoverOAuthProviderProfile(ctx, store, persistedRecord, previousProfile); errRestore != nil {
+					errHook = errors.Join(errHook, errRestore)
+				}
+				return savedPath, fmt.Errorf("post-auth persist hook failed: %w", errHook)
+			}
+		}
+		recordOAuthProviderResult(ctx, persistedRecord)
 	}
 	return savedPath, nil
 }

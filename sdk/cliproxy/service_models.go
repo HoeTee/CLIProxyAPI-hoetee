@@ -11,7 +11,53 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
+
+func (s *Service) modelsWithVerifiedRates(a *coreauth.Auth, provider string, models []*ModelInfo) []*ModelInfo {
+	if s == nil {
+		return models
+	}
+	s.cfgMu.RLock()
+	cfg := s.cfg
+	s.cfgMu.RUnlock()
+	if cfg == nil || cfg.ProtocolProvider(provider) != "glm-coding-plan" {
+		return models
+	}
+	if cfg.GLMRateSource == nil {
+		return GlobalModelRegistry().GetModelsForClient(a.ID)
+	}
+	rates, err := cfg.GLMRateSource(time.Now())
+	if err != nil {
+		return GlobalModelRegistry().GetModelsForClient(a.ID)
+	}
+	verified := make([]*ModelInfo, 0, len(models))
+	for _, model := range models {
+		if model == nil {
+			continue
+		}
+		raw := strings.TrimSpace(model.MetadataModelID)
+		if raw == "" {
+			raw = model.ID
+			if prefix := strings.TrimSpace(a.Prefix); prefix != "" {
+				raw = strings.TrimPrefix(raw, prefix+"-")
+			}
+		}
+		if price, errPrice := rates.Price(raw, "standard"); errPrice == nil && validModelPrice(price) {
+			verified = append(verified, model)
+		}
+	}
+	return verified
+}
+
+func validModelPrice(price quotameter.Price) bool {
+	for _, value := range []string{price.Input, price.Cached, price.Output} {
+		if amount, err := quotameter.ParseAmount(value); err != nil || amount < 0 {
+			return false
+		}
+	}
+	return price.Divisor > 0
+}
 
 // registerModelsForAuth (re)binds provider models in the global registry using the core auth ID as client identifier.
 func (s *Service) registerModelsForAuth(ctx context.Context, a *coreauth.Auth) {
@@ -42,7 +88,19 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 			return
 		}
 	}
+	if s.retainVerifiedPlanModels(a) {
+		return
+	}
 	authKind := a.AuthKind()
+	if strings.EqualFold(strings.TrimSpace(a.Provider), "codex") && authKind != coreauth.AuthKindAPIKey && s.cfg != nil {
+		account := strings.TrimSpace(a.Attributes["quota_account_id"])
+		if account == "" {
+			account = a.ID
+		}
+		if _, _, errAccount := s.cfg.CodexPolicyForAccount(account); errAccount != nil {
+			return
+		}
+	}
 	// Unregister legacy client ID (if present) to avoid double counting
 	if a.Runtime != nil {
 		if idGetter, ok := a.Runtime.(interface{ GetClientID() string }); ok {
@@ -63,6 +121,9 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 		if val, ok := a.Attributes["excluded_models"]; ok && strings.TrimSpace(val) != "" {
 			excluded = strings.Split(val, ",")
 		}
+	}
+	if provider == "codex" && authKind != coreauth.AuthKindAPIKey && s.registerLiveCodexCatalog(a, excluded) {
+		return
 	}
 	if s.tryRegisterPluginModelsForAuth(ctx, a, provider, authKind, excluded) {
 		return
@@ -138,7 +199,7 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 			codexPlanType = strings.TrimSpace(a.Attributes["plan_type"])
 		}
 		switch strings.ToLower(codexPlanType) {
-		case "pro":
+		case "pro", "prolite":
 			models = registry.GetCodexProModels()
 		case "plus":
 			models = registry.GetCodexPlusModels()
@@ -147,7 +208,7 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 		case "free":
 			models = registry.GetCodexFreeModels()
 		default:
-			models = registry.GetCodexProModels()
+			return
 		}
 		models = applyExcludedModels(models, excluded)
 	case "kimi", "kimi-ai", "kimi.ai", "kimi.com":
@@ -619,14 +680,14 @@ func cloneModelInfoForCatalogRoute(model *ModelInfo) ModelInfo {
 	return clone
 }
 
-func applyModelPrefixes(models []*ModelInfo, prefix string, forceModelPrefix bool) []*ModelInfo {
+func applyModelPrefixes(models []*ModelInfo, prefix string, _ bool) []*ModelInfo {
 	trimmedPrefix := strings.TrimSpace(prefix)
 	if trimmedPrefix == "" || len(models) == 0 {
 		return models
 	}
 
-	out := make([]*ModelInfo, 0, len(models)*2)
-	seen := make(map[string]struct{}, len(models)*2)
+	out := make([]*ModelInfo, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
 
 	addModel := func(model *ModelInfo) {
 		if model == nil {
@@ -651,11 +712,9 @@ func applyModelPrefixes(models []*ModelInfo, prefix string, forceModelPrefix boo
 		if baseID == "" {
 			continue
 		}
-		if !forceModelPrefix || trimmedPrefix == baseID {
-			addModel(model)
-		}
 		clone := cloneModelInfoForCatalogRoute(model)
-		clone.ID = trimmedPrefix + "/" + baseID
+		clone.ID = trimmedPrefix + "-" + baseID
+		clone.RouteModelID = baseID
 		if clone.MetadataModelID == "" {
 			clone.MetadataModelID = baseID
 		}

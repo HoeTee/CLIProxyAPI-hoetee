@@ -39,6 +39,8 @@ type ModelInfo struct {
 	// MetadataModelID identifies the canonical model used to resolve client metadata.
 	// It is internal and must not be exposed in model-list responses.
 	MetadataModelID string `json:"-"`
+	// RouteModelID preserves the configured route before the provider namespace is applied.
+	RouteModelID string `json:"-"`
 	// ExplicitThinking indicates thinking/reasoning configuration was explicitly configured for this model.
 	ExplicitThinking bool `json:"-"`
 	// ExplicitInputModalities indicates input modalities were explicitly configured for this model.
@@ -181,7 +183,9 @@ type ModelRegistry struct {
 	// This preserves the original model info provided by each client
 	clientModelInfos map[string]map[string]*ModelInfo
 	// clientProviders maps client ID to its provider identifier
-	clientProviders map[string]string
+	clientProviders          map[string]string
+	clientOwners             map[string]string
+	clientRegistrationErrors map[string]error
 	// clientEpochs tracks monotonic registration epochs for each client ID
 	clientEpochs map[string]uint64
 	// clientGenerations tracks the latest generation applied for each client ID
@@ -429,6 +433,97 @@ func (r *ModelRegistry) triggerModelsUnregistered(provider, clientID string) {
 func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models []*ModelInfo) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
+	r.registerClientLocked(clientID, clientProvider, models)
+}
+
+func (r *ModelRegistry) ClientRouteModel(clientID, modelID string) string {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	if model := r.clientModelInfos[clientID][modelID]; model != nil {
+		return model.RouteModelID
+	}
+	return ""
+}
+
+func (r *ModelRegistry) ClientOriginalModel(clientID, modelID string) string {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	if model := r.clientModelInfos[clientID][modelID]; model != nil {
+		return model.MetadataModelID
+	}
+	return ""
+}
+
+// ModelProviderScope separates an executor protocol from its credential owner.
+type ModelProviderScope struct{ Provider, Owner string }
+
+func (r *ModelRegistry) GetModelProviderScopes(modelID string) []ModelProviderScope {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	scopes := []ModelProviderScope{}
+	seen := map[ModelProviderScope]bool{}
+	for clientID, infos := range r.clientModelInfos {
+		if infos[modelID] == nil {
+			continue
+		}
+		scope := ModelProviderScope{Provider: r.clientProviders[clientID], Owner: r.clientOwners[clientID]}
+		if !seen[scope] {
+			scopes = append(scopes, scope)
+			seen[scope] = true
+		}
+	}
+	return scopes
+}
+
+type ModelNamespaceConflictError struct {
+	Model string
+	Owner string
+}
+
+func (e *ModelNamespaceConflictError) Error() string {
+	return fmt.Sprintf("model %q is occupied by provider %q", e.Model, e.Owner)
+}
+
+func (r *ModelRegistry) ClientRegistrationError(clientID string) error {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	return r.clientRegistrationErrors[clientID]
+}
+
+// RegisterClientScoped preserves the published snapshot when another provider owns a model.
+func (r *ModelRegistry) RegisterClientScoped(clientID, clientProvider, owner string, models []*ModelInfo) error {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	for _, model := range models {
+		if model == nil || model.ID == "" {
+			continue
+		}
+		for existingID, existingModels := range r.clientModels {
+			if existingID == clientID || r.clientOwners[existingID] == "" || r.clientOwners[existingID] == owner {
+				continue
+			}
+			for _, existingModel := range existingModels {
+				if strings.EqualFold(existingModel, model.ID) {
+					err := &ModelNamespaceConflictError{Model: model.ID, Owner: r.clientOwners[existingID]}
+					if r.clientRegistrationErrors == nil {
+						r.clientRegistrationErrors = make(map[string]error)
+					}
+					r.clientRegistrationErrors[clientID] = err
+					return err
+				}
+			}
+		}
+	}
+	if r.clientOwners == nil {
+		r.clientOwners = make(map[string]string)
+	}
+	delete(r.clientRegistrationErrors, clientID)
+	r.clientOwners[clientID] = owner
+	r.registerClientLocked(clientID, clientProvider, models)
+	return nil
+}
+
+func (r *ModelRegistry) registerClientLocked(clientID, clientProvider string, models []*ModelInfo) {
 	r.ensureAvailableModelsCacheLocked()
 
 	if r.clientGenerations == nil {
@@ -826,6 +921,8 @@ func (r *ModelRegistry) UnregisterClient(clientID string) {
 
 // unregisterClientInternal performs the actual client unregistration (internal, no locking)
 func (r *ModelRegistry) unregisterClientInternal(clientID string) {
+	delete(r.clientOwners, clientID)
+	delete(r.clientRegistrationErrors, clientID)
 	if r.clientGenerations == nil {
 		r.clientGenerations = make(map[string]uint64)
 	}

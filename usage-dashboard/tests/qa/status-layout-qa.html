@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>用量状态区固定尺寸 QA（离线，合成数据）</title>
+  <style>
+    :root {
+      --bg: #f3ebe3; --paper: #fbf7f2; --ink: #2a241f; --muted: #6e655c;
+      --line: #e4dad0; --ok: #3d6b4f; --warn: #8a5a28; --accent: #b65a3c;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 16px; background: var(--bg); color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; }
+    h1 { font-size: 1.1rem; }
+    .note { color: var(--muted); font-size: 0.85rem; max-width: 52rem; }
+    .cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+    .col { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 0; overflow: hidden; }
+    .col .sheet-sim { background: var(--paper); padding: 16px; }
+    .col[data-width="320"] .sheet-sim { padding: 16px 10px; } /* matches official @media max-width 359px */
+    .col[data-width="320"] { /* viewport frame already 320; body inset is applied on the frame */
+      padding: 0 8px; background: var(--bg);
+    }
+    .col h2 { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+    .banner { background: #e6efe8; color: var(--ok); font-weight: 600; border: 1px solid #c9ddd0; }
+    .banner.snapshot { background: #f3e6d4; color: var(--warn); border: 1px solid #e4c9a8; }
+    .banner.fail { background: #f3e0d8; color: var(--accent); border: 1px solid #e4c4b8; }
+    .banner.loading { background: #eee7de; color: var(--muted); border: 1px solid #e4dad0; }
+    .status-grid {
+      display: grid; grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: 1.45em 2.4em 1.45em; row-gap: 6px;
+      width: 100%; min-width: 0;
+      height: calc(1.45em + 2.4em + 1.45em + 12px);
+      min-height: calc(1.45em + 2.4em + 1.45em + 12px);
+      max-height: calc(1.45em + 2.4em + 1.45em + 12px);
+      overflow: hidden;
+    }
+    .status-row {
+      display: grid;
+      grid-template-columns: 2rem 4rem minmax(0, 1fr) 2rem minmax(5.75ch, 5.75ch);
+      column-gap: 4px; align-items: center; margin: 0; min-width: 0; height: 100%;
+    }
+    .status-row > * { min-width: 0; overflow: hidden; text-overflow: clip; white-space: nowrap; }
+    .status-lab { margin: 0; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; line-height: 1; overflow: visible; min-width: auto; }
+    .status-slot { margin: 0; font-size: 0.8125rem; font-weight: 650; line-height: 1.45em; font-variant-numeric: tabular-nums lining-nums; }
+    .status-slot.kind { min-width: 0; }
+    .status-slot.dates { min-width: 0; }
+    .status-slot.time { box-sizing: content-box; min-width: 5.75ch; width: 5.75ch; max-width: 5.75ch; overflow: visible; text-align: right; font-variant-numeric: tabular-nums lining-nums; letter-spacing: 0; }
+    .status-row.banner { margin: 0; padding: 0 6px; border-radius: 12px; height: 2.4em; min-height: 2.4em; max-height: 2.4em; }
+    .status-row.banner .status-lab { color: inherit; opacity: 0.78; }
+    .help-slots { display: grid; grid-template-rows: repeat(7, 1.5em); margin: 8px 0 0; height: calc(7 * 1.5em); min-height: calc(7 * 1.5em); overflow: hidden; }
+    .help-row { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); column-gap: 8px; align-items: center; height: 1.5em; margin: 0; }
+    .help-row .help-lab { color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+    .help-row .slot { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.8125rem; }
+    table { border-collapse: collapse; margin-top: 16px; font-variant-numeric: tabular-nums; font-size: 13px; }
+    th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
+    .pass { color: var(--ok); font-weight: 700; }
+    .fail { color: var(--accent); font-weight: 700; }
+    .btns button { margin: 0 6px 6px 0; min-height: 44px; padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <h1>数据状态固定尺寸 QA</h1>
+  <p class="note">离线合成数据，不连接生产、不打上游。三个宽度下切换在线 / 离线 / 失败 / 加载，以及长短耗时与月度缺口，状态区和说明槽行数、高度应保持不变。这不是业务快照，也不是实时数据。</p>
+  <p class="btns" id="btns"></p>
+  <div class="cols" id="cols"></div>
+  <table id="out"><thead><tr><th>用例</th><th>320 高</th><th>390 高</th><th>桌面高</th><th>说明槽高</th><th>时间槽</th><th>结果</th></tr></thead><tbody></tbody></table>
+  <pre id="summary"></pre>
+  <script src="../client-logic.js"></script>
+  <script>
+    var L = UsageLiveLogic;
+    var WIDTHS = [320, 390, 430];
+    var WIDTH_LABEL = { 320: "320", 390: "390", 430: "桌面" };
+    var today = { period: "today", from: "2026-11-20T00:00:00+08:00", to: "2026-11-20T13:21:36+08:00", fetched_at: "2026-11-20T13:21:36+08:00", coverage_complete: true, recorded_from: "2026-11-20T00:00:00+08:00", upstream_ms: 80, cache_age_ms: 0 };
+    var longLive = Object.assign({}, today, { period: "week", from: "2026-11-16T00:00:00+08:00", upstream_ms: 51800, served_from_cache: true, cache_age_ms: 20900, consistency: { hours_sum_equals_calls: true } });
+    var monthGap = { period: "month", from: "2026-11-01T00:00:00+08:00", to: "2026-11-20T13:21:36+08:00", fetched_at: "2026-11-20T13:21:36+08:00", coverage_complete: false, recorded_from: "2026-11-11T14:48:56+08:00", upstream_ms: 9, consistency: { days_sum_equals_calls: false } };
+    var CASES = [
+      { id: "snapshot-short", kind: "snapshot", payload: today },
+      { id: "live-long", kind: "live", payload: longLive },
+      { id: "fail", kind: "fail", payload: today, lastOk: today.fetched_at },
+      { id: "loading", kind: "loading", payload: today },
+      { id: "month-gap", kind: "live", payload: monthGap }
+    ];
+
+    function statusMarkup() {
+      return '<section class="sect status"><div class="status-grid">' +
+        '<div class="status-row"><span class="status-lab">范围</span><span class="status-slot" data-k="period"></span><span class="status-slot dates" data-k="dates"></span><span class="status-lab">截止</span><span class="status-slot time" data-k="cutoff"></span></div>' +
+        '<div class="status-row banner" data-k="banner"><span class="status-lab">状态</span><span class="status-slot kind" data-k="kind"></span><span></span><span class="status-lab">更新</span><span class="status-slot time" data-k="updated"></span></div>' +
+        '<div class="status-row"><span class="status-lab">记录</span><span class="status-slot" data-k="coverage"></span><span></span><span></span><span></span></div>' +
+        '</div><div class="help-slots">' +
+        '<div class="help-row"><span class="help-lab">精确起</span><span class="slot" data-h="from"></span></div>' +
+        '<div class="help-row"><span class="help-lab">精确止</span><span class="slot" data-h="to"></span></div>' +
+        '<div class="help-row"><span class="help-lab">记录从</span><span class="slot" data-h="recorded"></span></div>' +
+        '<div class="help-row"><span class="help-lab">覆盖</span><span class="slot" data-h="coverage"></span></div>' +
+        '<div class="help-row"><span class="help-lab">取数</span><span class="slot" data-h="fetch"></span></div>' +
+        '<div class="help-row"><span class="help-lab">缓存</span><span class="slot" data-h="cache"></span></div>' +
+        '<div class="help-row"><span class="help-lab">校验</span><span class="slot" data-h="consistency"></span></div>' +
+        '</div></section>';
+    }
+
+    function apply(root, kind, payload, lastOk) {
+      var slots = L.statusSlots(kind, payload, lastOk);
+      var help = L.helpSlots(payload, { live: kind === "live" });
+      root.querySelectorAll("[data-k]").forEach(function (el) {
+        var k = el.getAttribute("data-k");
+        if (k === "banner") {
+          el.className = "status-row banner " + kind;
+          return;
+        }
+        el.textContent = slots[k];
+      });
+      root.querySelectorAll("[data-h]").forEach(function (el) {
+        el.textContent = help[el.getAttribute("data-h")];
+      });
+    }
+
+    var cols = document.getElementById("cols");
+    WIDTHS.forEach(function (w) {
+      var wrap = document.createElement("div");
+      wrap.className = "col";
+      wrap.style.width = w + "px";
+      wrap.innerHTML = "<h2>" + WIDTH_LABEL[w] + "px</h2><div class=\"sheet-sim\">" + statusMarkup() + "</div>";
+      wrap.setAttribute("data-width", String(w));
+      cols.appendChild(wrap);
+    });
+
+    function measureAll(kind, payload, lastOk) {
+      var byW = {};
+      WIDTHS.forEach(function (w) {
+        var root = document.querySelector('.col[data-width="' + w + '"]');
+        apply(root, kind, payload, lastOk);
+        var grid = root.querySelector(".status-grid");
+        var help = root.querySelector(".help-slots");
+        var sect = root.querySelector(".sect.status");
+        var gr = grid.getBoundingClientRect();
+        var hr = help.getBoundingClientRect();
+        var sr = sect.getBoundingClientRect();
+        var times = root.querySelectorAll(".status-slot.time");
+        var timeOk = true;
+        var timeDetail = [];
+        times.forEach(function (el) {
+          var cs = window.getComputedStyle(el);
+          var readable = el.scrollWidth <= el.clientWidth + 0.5 && el.textContent.length === 5 && el.getBoundingClientRect().width + 0.5 >= el.scrollWidth && cs.overflow !== "hidden";
+          // Require the glyph box to be wide enough for the full "HH:MM" text, not clipped.
+          var r = el.getBoundingClientRect();
+          var shown = r.width >= 5 * 0.7 * parseFloat(cs.fontSize); // loose fallback
+          var ok = el.textContent.length === 5 && el.scrollWidth <= Math.ceil(r.width) + 1 && parseFloat(cs.minWidth) > 0;
+          // tighter: client/scroll and measured width fits text
+          ok = el.textContent.length === 5 && el.scrollWidth <= r.width + 0.75;
+          timeOk = timeOk && ok;
+          timeDetail.push({ text: el.textContent, scroll: el.scrollWidth, width: Math.round(r.width * 100) / 100, overflow: cs.overflow, ok: ok });
+        });
+        byW[w] = {
+          grid: Math.round(gr.height * 100) / 100,
+          help: Math.round(hr.height * 100) / 100,
+          sect: Math.round(sr.height * 100) / 100,
+          rows: root.querySelectorAll(".status-row").length,
+          helpRows: root.querySelectorAll(".help-row").length,
+          timeOk: timeOk,
+          times: timeDetail
+        };
+      });
+      return byW;
+    }
+
+    function run() {
+      var rows = [];
+      var baseline = null;
+      var allPass = true;
+      CASES.forEach(function (c) {
+        var m = measureAll(c.kind, c.payload, c.lastOk);
+        if (!baseline) baseline = m;
+        var heights = WIDTHS.map(function (w) { return m[w].grid; });
+        var helpH = WIDTHS.map(function (w) { return m[w].help; });
+        var sameGrid = heights.every(function (h) { return Math.abs(h - heights[0]) < 0.5; });
+        var sameHelp = helpH.every(function (h) { return Math.abs(h - helpH[0]) < 0.5; });
+        var sameAsBase = WIDTHS.every(function (w) {
+          return Math.abs(m[w].grid - baseline[w].grid) < 0.5 && Math.abs(m[w].help - baseline[w].help) < 0.5;
+        });
+        var rowsOk = WIDTHS.every(function (w) { return m[w].rows === 3 && m[w].helpRows === 7; });
+        var timeOk = WIDTHS.every(function (w) { return m[w].timeOk; });
+        var ok = sameGrid && sameHelp && sameAsBase && rowsOk && timeOk;
+        if (!ok) allPass = false;
+        rows.push({ id: c.id, h320: m[320].grid, h390: m[390].grid, h430: m[430].grid, help: m[320].help, ok: ok, detail: m });
+      });
+      var tb = document.querySelector("#out tbody");
+      tb.textContent = "";
+      rows.forEach(function (r) {
+        var tr = document.createElement("tr");
+        var t320 = r.detail[320].timeOk && r.detail[390].timeOk && r.detail[430].timeOk;
+        tr.innerHTML = "<td>" + r.id + "</td><td>" + r.h320 + "</td><td>" + r.h390 + "</td><td>" + r.h430 + "</td><td>" + r.help + "</td><td>" + (t320 ? "可读" : "裁切") + "</td><td class='" + (r.ok ? "pass" : "fail") + "'>" + (r.ok ? "PASS" : "FAIL") + "</td>";
+        tb.appendChild(tr);
+      });
+      var report = { pass: allPass, cases: rows, baseline: baseline, note: "offline synthetic; not live data" };
+      document.getElementById("summary").textContent = JSON.stringify(report, null, 2);
+      document.documentElement.setAttribute("data-qa-pass", allPass ? "true" : "false");
+      document.title = (allPass ? "PASS" : "FAIL") + " 用量状态区固定尺寸 QA（离线，合成数据）";
+      window.__STATUS_QA__ = report;
+      return report;
+    }
+
+    var btnBar = document.getElementById("btns");
+    CASES.forEach(function (c) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = c.id;
+      b.addEventListener("click", function () {
+        WIDTHS.forEach(function (w) {
+          apply(document.querySelector('.col[data-width="' + w + '"]'), c.kind, c.payload, c.lastOk);
+        });
+      });
+      btnBar.appendChild(b);
+    });
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(run);
+    else run();
+  </script>
+</body>
+</html>

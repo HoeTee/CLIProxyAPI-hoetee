@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
@@ -118,7 +120,7 @@ func (h *OpenAIAPIHandler) ChatCompletions(c *gin.Context) {
 
 	// Some clients send OpenAI Responses-format payloads to /v1/chat/completions.
 	// Convert them to Chat Completions so downstream translators preserve tool metadata.
-	if shouldTreatAsResponsesFormat(rawJSON) {
+	if shouldTreatAsResponsesFormat(rawJSON) && !handlers.NativeChatModel(gjson.GetBytes(rawJSON, "model").String()) {
 		modelName := gjson.GetBytes(rawJSON, "model").String()
 		rawJSON = responsesconverter.ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName, rawJSON, stream)
 		stream = gjson.GetBytes(rawJSON, "stream").Bool()
@@ -435,7 +437,10 @@ func (h *OpenAIAPIHandler) handleNonStreamingResponse(c *gin.Context, rawJSON []
 
 	modelName := gjson.GetBytes(rawJSON, "model").String()
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
-	stopKeepAlive := h.StartNonStreamingKeepAlive(c, cliCtx)
+	stopKeepAlive := func() {}
+	if !handlers.NativeChatModel(modelName) {
+		stopKeepAlive = h.StartNonStreamingKeepAlive(c, cliCtx)
+	}
 	resp, upstreamHeaders, errMsg := h.ExecuteWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, h.GetAlt(c))
 	stopKeepAlive()
 	if errMsg != nil {
@@ -444,6 +449,14 @@ func (h *OpenAIAPIHandler) handleNonStreamingResponse(c *gin.Context, rawJSON []
 		return
 	}
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
+	if nativeStatus := upstreamHeaders.Get(handlers.NativeChatResponseHeader); nativeStatus != "" {
+		if contentType := upstreamHeaders.Get("Content-Type"); contentType != "" {
+			c.Header("Content-Type", contentType)
+		}
+		if status, errStatus := strconv.Atoi(nativeStatus); errStatus == nil && status >= 200 && status < 300 {
+			c.Status(status)
+		}
+	}
 	_, _ = c.Writer.Write(resp)
 	cliCancel()
 }
@@ -471,12 +484,18 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 	modelName := gjson.GetBytes(rawJSON, "model").String()
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
 	dataChan, upstreamHeaders, errChan := h.ExecuteStreamWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, h.GetAlt(c))
+	nativeChat := upstreamHeaders.Get(handlers.NativeChatResponseHeader) != ""
 
 	setSSEHeaders := func() {
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
 		c.Header("Connection", "keep-alive")
 		c.Header("Access-Control-Allow-Origin", "*")
+		if nativeChat {
+			if status, errStatus := strconv.Atoi(upstreamHeaders.Get(handlers.NativeChatResponseHeader)); errStatus == nil && status >= 200 && status < 300 {
+				c.Status(status)
+			}
+		}
 	}
 
 	// Peek at the first chunk to determine success or failure before setting headers
@@ -513,7 +532,9 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 				// Stream closed without data? Send DONE or just headers.
 				setSSEHeaders()
 				handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
-				_, _ = fmt.Fprintf(c.Writer, "data: [DONE]\n\n")
+				if !nativeChat {
+					_, _ = fmt.Fprintf(c.Writer, "data: [DONE]\n\n")
+				}
 				flusher.Flush()
 				cliCancel(nil)
 				return
@@ -523,11 +544,20 @@ func (h *OpenAIAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON []byt
 			setSSEHeaders()
 			handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 
-			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(chunk))
+			if nativeChat {
+				_, _ = c.Writer.Write(chunk)
+			} else {
+				_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(chunk))
+			}
 			flusher.Flush()
 
 			// Continue streaming the rest
-			h.handleStreamResult(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan)
+			if nativeChat {
+				disabledKeepAlive := time.Duration(0)
+				h.ForwardStream(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan, handlers.StreamForwardOptions{KeepAliveInterval: &disabledKeepAlive, WriteChunk: func(b []byte) { _, _ = c.Writer.Write(b) }})
+			} else {
+				h.handleStreamResult(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan)
+			}
 			return
 		}
 	}
@@ -698,7 +728,7 @@ func (h *OpenAIAPIHandler) handleStreamResult(c *gin.Context, flusher http.Flush
 			if errMsg.Error != nil && errMsg.Error.Error() != "" {
 				errText = errMsg.Error.Error()
 			}
-			body := handlers.BuildErrorResponseBody(status, errText)
+			body := handlers.BuildErrorResponseBodyWithError(status, errText, errMsg.Error)
 			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", string(body))
 		},
 		WriteDone: func() {

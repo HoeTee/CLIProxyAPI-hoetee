@@ -49,8 +49,10 @@ func (s *Service) Run(ctx context.Context) error {
 		s.homeMu.Unlock()
 	}()
 
+	s.initializeGLMRates()
 	usage.StartDefault(ctx)
 	homeEnabled := s.cfg != nil && s.cfg.Home.Enabled
+	s.codexCatalog = &codexCatalogRuntime{ctx: ctx, entries: make(map[string]*codexCatalogEntry)}
 	if homeEnabled {
 		forceHomeRuntimeConfig(s.cfg)
 		redisqueue.SetUsageStatisticsEnabled(true)
@@ -123,8 +125,18 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	// handlers no longer depend on legacy clients; pass nil slice initially
-	s.server = api.NewServer(s.cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
+	serverOptions := append([]api.ServerOption{}, s.serverOptions...)
+	serverOptions = append(serverOptions, api.WithGLMRateStore(s.glmRateStore))
+	s.server = api.NewServer(s.cfg, s.coreManager, s.accessManager, s.configPath, serverOptions...)
+	s.server.SetCodexCatalogRefreshHook(s.RefreshCodexOAuthCatalog)
+	s.configurePlanConnections(ctx)
 	s.syncPluginRuntimeConfig(ctx)
+	s.startCodexQuotaMonitor(ctx)
+	s.server.StartOfficialRateChecks(ctx, func() *config.Config {
+		s.cfgMu.RLock()
+		defer s.cfgMu.RUnlock()
+		return s.cfg.CloneForRuntime()
+	})
 	if homeEnabled {
 		s.syncPluginModelRuntime(ctx)
 	}
@@ -284,6 +296,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		s.homeLifecycleMu.Unlock()
 
 		// legacy refresh loop removed; only stopping core auth manager below
+		s.stopCodexQuotaMonitor()
 
 		if s.watcherCancel != nil {
 			s.watcherCancel()

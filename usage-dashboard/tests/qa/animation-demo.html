@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>用量统计 · 动画验收演示（合成数据）</title>
+  <style>
+    :root { --ink:#2a241f; --muted:#7a7168; --line:#e6ddd3; --paper:#fbf7f2; --bg:#f3eee8; --bar:#c4a484; --ok:#3d6b4f; --warn:#8a5a28; --accent:#b65a3c; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif; }
+    body { padding: 16px; }
+    .sheet { max-width: 430px; margin: 0 auto; background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 16px; }
+    .brand { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .04em; }
+    h1 { margin: 0 0 8px; font-size: 1.25rem; }
+    .warn { margin: 0 0 12px; padding: 8px 10px; border-radius: 12px; background: #f3e6d4; color: var(--warn); font-size: .8125rem; font-weight: 650; border: 1px solid #e4c9a8; }
+    .hint { margin: 0 0 12px; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+    .btns button {
+      min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line);
+      background: #fff; color: var(--ink); font: inherit; font-weight: 650; cursor: pointer;
+    }
+    .btns button:active { background: #f4ece4; }
+    .btns button[aria-pressed="true"] { background: #efe4d6; }
+    .total { margin: 0 0 8px; font-weight: 650; }
+    .row { display: grid; grid-template-columns: 72px minmax(0,1fr) 7.5em; gap: 8px; align-items: center; min-height: 46px; height: 46px; }
+    .name { font-size: 16px; font-weight: 600; }
+    .track { height: 10px; }
+    .bar { display: block; height: 10px; width: 0; border-radius: 0 4px 4px 0; background: var(--bar); }
+    .value { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; font-size: 15px; white-space: nowrap; }
+    .log { margin: 12px 0 0; color: var(--muted); font-size: 12px; min-height: 1.4em; }
+    @media (prefers-reduced-motion: reduce) { .row { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <main class="sheet">
+    <p class="brand">科技创新实验室 · api 中转站</p>
+    <h1>动画验收演示</h1>
+    <p class="warn">此页为动画验收演示，数据为合成样例，不是业务快照，不连接生产接口，也不会进入正式页面或 Docker 镜像。</p>
+    <p class="hint">用按钮触发增加、减少、相同和中断。柱长与数字从当前显示值连续变化；相同不动画；中断从半途接续到新目标。</p>
+    <div class="btns">
+      <button type="button" id="inc">增加</button>
+      <button type="button" id="dec">减少</button>
+      <button type="button" id="same">相同</button>
+      <button type="button" id="cut">中断</button>
+      <button type="button" id="metric">切换指标</button>
+      <button type="button" id="reduce" aria-pressed="false">模拟减弱动效</button>
+      <button type="button" id="hide">模拟隐藏并恢复</button>
+    </div>
+    <p class="total" id="total"></p>
+    <div id="rows"></div>
+    <p class="log" id="log"></p>
+  </main>
+  <script>
+/* Shared time + poll + period helpers. Copied into the HTML; tested from Node. */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.UsageLiveLogic = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  var SHANGHAI_LABEL = "Asia/Shanghai";
+  var SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
+  var PERIODS = ["today", "week", "month"];
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function hasExplicitZone(s) {
+    return /Z$/i.test(s) || /[+-]\d{2}:?\d{2}$/.test(s);
+  }
+
+  function shanghaiParts(iso) {
+    if (iso == null || iso === "") return null;
+    var s = String(iso).trim();
+    var ms, date, m;
+    if (hasExplicitZone(s)) {
+      ms = Date.parse(s);
+      if (isNaN(ms)) return null;
+      date = new Date(ms + SHANGHAI_OFFSET_MS);
+      return {
+        y: date.getUTCFullYear(),
+        mo: date.getUTCMonth() + 1,
+        d: date.getUTCDate(),
+        h: date.getUTCHours(),
+        mi: date.getUTCMinutes(),
+        s: date.getUTCSeconds()
+      };
+    }
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (m) {
+      return { y: +m[1], mo: +m[2], d: +m[3], h: +m[4], mi: +m[5], s: +(m[6] || 0) };
+    }
+    ms = Date.parse(s);
+    if (isNaN(ms)) return null;
+    date = new Date(ms + SHANGHAI_OFFSET_MS);
+    return {
+      y: date.getUTCFullYear(),
+      mo: date.getUTCMonth() + 1,
+      d: date.getUTCDate(),
+      h: date.getUTCHours(),
+      mi: date.getUTCMinutes(),
+      s: date.getUTCSeconds()
+    };
+  }
+
+  function formatShanghai(iso, withSeconds) {
+    var p = shanghaiParts(iso);
+    if (!p) return iso || "";
+    var core = p.y + "-" + pad2(p.mo) + "-" + pad2(p.d) + " " + pad2(p.h) + ":" + pad2(p.mi);
+    if (withSeconds !== false) core += ":" + pad2(p.s);
+    return core;
+  }
+
+  function formatShanghaiLabel(iso, withSeconds) {
+    var t = formatShanghai(iso, withSeconds);
+    return t ? t + "（" + SHANGHAI_LABEL + "）" : "";
+  }
+
+  function formatShanghaiRange(payload) {
+    var from = (payload && payload.from) || "";
+    var to = (payload && (payload.to || payload.fetched_at)) || "";
+    var a = shanghaiParts(from);
+    var b = shanghaiParts(to);
+    if (!a || !b) {
+      return formatShanghai(from, false) + "–" + formatShanghai(to, false) + "（" + SHANGHAI_LABEL + "）";
+    }
+    return a.y + "-" + pad2(a.mo) + "-" + pad2(a.d) + " " + pad2(a.h) + ":" + pad2(a.mi) + "–" + pad2(b.h) + ":" + pad2(b.mi) + "（" + SHANGHAI_LABEL + "）";
+  }
+
+  function nextPollDelayMs(opts) {
+    opts = opts || {};
+    var interval = opts.intervalMs == null ? 10000 : opts.intervalMs;
+    if (opts.visible === false) return null;
+    if (opts.failed) return opts.backoffMs == null ? interval : opts.backoffMs;
+    var started = opts.startedAt;
+    var ended = opts.endedAt;
+    if (started == null || ended == null) return interval;
+    return Math.max(0, interval - (ended - started));
+  }
+
+  function shouldClearOpenId(prevFrom, nextFrom) {
+    if (!prevFrom || !nextFrom) return false;
+    var a = shanghaiParts(prevFrom);
+    var b = shanghaiParts(nextFrom);
+    if (!a || !b) return String(prevFrom).slice(0, 10) !== String(nextFrom).slice(0, 10);
+    return a.y !== b.y || a.mo !== b.mo || a.d !== b.d;
+  }
+
+  function formatDurationMs(ms) {
+    if (ms == null || isNaN(ms)) return "";
+    var sec = ms / 1000;
+    if (sec < 10) return sec.toFixed(1).replace(/\.0$/, "") + " 秒";
+    return sec.toFixed(1) + " 秒";
+  }
+
+  function shanghaiMs(parts) {
+    return Date.UTC(parts.y, parts.mo - 1, parts.d, parts.h - 8, parts.mi || 0, parts.s || 0);
+  }
+
+  function periodWindow(period, nowIso) {
+    var p = shanghaiParts(nowIso);
+    if (!p) return null;
+    if (PERIODS.indexOf(period) < 0) return null;
+    var start = { y: p.y, mo: p.mo, d: p.d, h: 0, mi: 0, s: 0 };
+    if (period === "week") {
+      var dow = new Date(Date.UTC(p.y, p.mo - 1, p.d)).getUTCDay();
+      var mondayOffset = (dow + 6) % 7;
+      var mon = new Date(Date.UTC(p.y, p.mo - 1, p.d - mondayOffset));
+      start = { y: mon.getUTCFullYear(), mo: mon.getUTCMonth() + 1, d: mon.getUTCDate(), h: 0, mi: 0, s: 0 };
+    } else if (period === "month") {
+      start = { y: p.y, mo: p.mo, d: 1, h: 0, mi: 0, s: 0 };
+    }
+    return {
+      from: start.y + "-" + pad2(start.mo) + "-" + pad2(start.d) + "T00:00:00+08:00",
+      to: p.y + "-" + pad2(p.mo) + "-" + pad2(p.d) + "T" + pad2(p.h) + ":" + pad2(p.mi) + ":" + pad2(p.s) + "+08:00"
+    };
+  }
+
+  function coverageInfo(periodFrom, coverageStart) {
+    var a = shanghaiParts(periodFrom);
+    var c = coverageStart ? shanghaiParts(coverageStart) : null;
+    if (!a) return { coverageComplete: false, unknownBeforeCoverage: true };
+    if (!c) return { coverageComplete: true, unknownBeforeCoverage: false, recordedFrom: periodFrom };
+    var complete = shanghaiMs(c) <= shanghaiMs({ y: a.y, mo: a.mo, d: a.d, h: a.h, mi: a.mi, s: a.s });
+    return {
+      coverageComplete: complete,
+      unknownBeforeCoverage: !complete,
+      recordedFrom: complete ? periodFrom : coverageStart
+    };
+  }
+
+  function coverageNote(payload) {
+    if (!payload) return "";
+    var period = payload.period || "today";
+    var complete = payload.coverage_complete;
+    var recFrom = formatShanghaiLabel(payload.recorded_from || payload.coverage_start, true);
+    if (complete) {
+      if (period === "today") return "当日范围在已记录区间内。";
+      if (period === "week") return "本周范围在已记录区间内。";
+      return "已记录范围覆盖本次查询区间。";
+    }
+    return "查询从 " + formatShanghai(payload.from, false) + " 起，但系统已记录范围始於 " + recFrom + "，此前无法确认为零用量，本周期不能视为完整。";
+  }
+
+  function shouldApplyPayload(state, incoming, seq) {
+    if (!incoming) return false;
+    if (seq != null && state.seq != null && seq !== state.seq) return false;
+    if (incoming.period && state.period && incoming.period !== state.period) return false;
+    return true;
+  }
+
+  function parsePeriodParam(value) {
+    if (value == null) return null;
+    var t = String(value).trim().toLowerCase();
+    return PERIODS.indexOf(t) >= 0 ? t : null;
+  }
+
+  function bucketSumCalls(user, key) {
+    key = key || "hours";
+    var list = (user && user[key]) || [];
+    var sum = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].status === "outside_coverage") continue;
+      if (list[i].calls == null) continue;
+      sum += list[i].calls;
+    }
+    return sum;
+  }
+
+
+  function pad2md(n) { return pad2(n); }
+
+  function shortCutoff(iso) {
+    var p = shanghaiParts(iso);
+    if (!p) return "";
+    return pad2(p.h) + ":" + pad2(p.mi);
+  }
+
+  function shortPeriodRange(payload) {
+    if (!payload) return "";
+    var period = payload.period || "today";
+    var a = shanghaiParts(payload.from);
+    var b = shanghaiParts(payload.to || payload.fetched_at);
+    if (!a || !b) return "";
+    var cut = shortCutoff(payload.to || payload.fetched_at);
+    var start = pad2(a.mo) + "/" + pad2(a.d);
+    var end = pad2(b.mo) + "/" + pad2(b.d);
+    if (period === "today") return "今天 " + start + " · 截止 " + cut;
+    if (period === "week") return "本周 " + start + "–" + end + " · 截止 " + cut;
+    return "本月 " + start + "–" + end + " · 截止 " + cut;
+  }
+
+  function shortStatusLine(kind, fetchedAt, lastOkAt) {
+    var cut = shortCutoff(fetchedAt);
+    if (kind === "live") return "实时 · " + cut;
+    if (kind === "fail") {
+      var last = shortCutoff(lastOkAt || fetchedAt);
+      return last ? "连接失败 · 上次 " + last : "连接失败";
+    }
+    return cut ? "离线快照 · " + cut : "离线快照";
+  }
+
+  function shortCoverageLine(payload) {
+    if (!payload || payload.coverage_complete !== false) return "";
+    if (payload.period === "month") return "本月记录不完整";
+    if (payload.period === "week") return "本周记录不完整";
+    return "记录不完整";
+  }
+
+  function bucketNumeric(bucket, metric) {
+    if (!bucket || bucket.status === "outside_coverage") return null;
+    if (metric === "calls") {
+      return bucket.calls == null ? null : Number(bucket.calls);
+    }
+    if (metric === "points") {
+      var p = bucket.charged_points != null ? bucket.charged_points : bucket.points;
+      if (p == null || p === "") return null;
+      var n = Number(p);
+      return isNaN(n) ? null : n;
+    }
+    if (metric === "tokens") {
+      var t = bucket.total_tokens != null ? bucket.total_tokens : bucket.tokens;
+      if (t == null || t === "") return null;
+      var tn = Number(t);
+      return isNaN(tn) ? null : tn;
+    }
+    return null;
+  }
+
+  function formatBucketNumber(metric, value) {
+    if (value == null || isNaN(value)) return "";
+    if (metric === "points") {
+      var s = value.toFixed(2);
+      return s;
+    }
+    var n = Math.round(value);
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function bucketDisplay(bucket, metric) {
+    if (!bucket) return "";
+    if (bucket.status === "outside_coverage") return "无留存";
+    if (metric === "calls") return String(bucket.calls == null ? 0 : bucket.calls);
+    if ((bucket.calls || 0) === 0) return "无调用";
+    var n = bucketNumeric(bucket, metric);
+    if (n == null) return "无分时数据";
+    var text = formatBucketNumber(metric, n);
+    if (metric === "tokens" && bucket.tokens_partial) text += "（部分记录）";
+    if (metric === "points" && bucket.points_partial) text += "（部分记录）";
+    return text;
+  }
+
+  function detailTitle(period, metric) {
+    var unit = metric === "points" ? "已扣积分" : metric === "tokens" ? "总 Token" : "调用次数";
+    if (period === "today") return "当日逐小时" + unit;
+    if (period === "week") return "本周按日" + unit;
+    return "本月按日" + unit;
+  }
+
+  function detailBuckets(user, period, metric) {
+    var list = period === "today" ? ((user && user.hours) || []) : ((user && user.days) || []);
+    var max = 0;
+    for (var i = 0; i < list.length; i++) {
+      var v = bucketNumeric(list[i], metric);
+      if (v != null && v > max) max = v;
+    }
+    var scale = max || 1;
+    var rows = [];
+    for (var j = 0; j < list.length; j++) {
+      var b = list[j];
+      var num = bucketNumeric(b, metric);
+      var gap = b.status === "outside_coverage";
+      var missing = !gap && metric !== "calls" && num == null;
+      rows.push({
+        key: period === "today" ? b.hour : (b.date || b.label),
+        label: period === "today" ? b.hour : b.label,
+        display: bucketDisplay(b, metric),
+        value: num,
+        width: (gap || num == null) ? 0 : Math.round(1000 * num / scale) / 10,
+        gap: gap,
+        missing: missing,
+        inProgress: !!b.in_progress,
+        partial: b.status === "partial",
+        mark: b.in_progress ? "（进行中）" : (b.status === "partial" ? "（部分）" : "")
+      });
+    }
+    return { title: detailTitle(period, metric), max: max, rows: rows };
+  }
+
+
+  var MOTION_MS = 750;
+  var EASE_X1 = 0.22;
+  var EASE_Y1 = 1;
+  var EASE_X2 = 0.36;
+  var EASE_Y2 = 1;
+
+  function _bezX(t, x1, x2) {
+    return 3 * x1 * (1 - t) * (1 - t) * t + 3 * x2 * (1 - t) * t * t + t * t * t;
+  }
+  function _bezY(t, y1, y2) {
+    return 3 * y1 * (1 - t) * (1 - t) * t + 3 * y2 * (1 - t) * t * t + t * t * t;
+  }
+  function _bezXd(t, x1, x2) {
+    return 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * (1 - t) * t + 3 * (1 - x2) * t * t;
+  }
+
+  function easeApple(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    var x1 = EASE_X1, x2 = EASE_X2, y1 = EASE_Y1, y2 = EASE_Y2;
+    var u = t;
+    for (var i = 0; i < 8; i++) {
+      var d = _bezXd(u, x1, x2);
+      if (Math.abs(d) < 1e-6) break;
+      u -= (_bezX(u, x1, x2) - t) / d;
+      if (u < 0) u = 0;
+      else if (u > 1) u = 1;
+    }
+    return _bezY(u, y1, y2);
+  }
+
+  function lerp(from, to, t) {
+    return from + (to - from) * t;
+  }
+
+  function almostEqual(a, b, eps) {
+    if (a === b) return true;
+    if (a == null || b == null) return false;
+    return Math.abs(Number(a) - Number(b)) <= (eps == null ? 1e-9 : eps);
+  }
+
+  function numericEqual(a, b, metric) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    var x = Number(a), y = Number(b);
+    if (!isFinite(x) || !isFinite(y)) return false;
+    if (metric === "points") return Math.round(x * 100) === Math.round(y * 100);
+    return x === y;
+  }
+
+  function canTweenNumeric(fromVal, toVal, fromMetric, toMetric) {
+    if (fromMetric && toMetric && fromMetric !== toMetric) return false;
+    if (fromVal == null || toVal == null) return false;
+    return isFinite(Number(fromVal)) && isFinite(Number(toVal));
+  }
+
+  function formatInt(n) {
+    return Math.round(Number(n)).toLocaleString("zh-CN");
+  }
+
+  function formatPoints(n, d) {
+    var x = Number(n);
+    if (!isFinite(x)) return "—";
+    var digits = d == null ? 2 : d;
+    return x.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+
+  function formatTokens(n) {
+    if (n == null) return "无调用";
+    if (n >= 10000) return (n / 10000).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) + "万";
+    return formatInt(n);
+  }
+
+  function metricValue(user, key) {
+    if (!user) return null;
+    if (key === "calls") return user.calls || 0;
+    if (key === "points") return user.points == null ? null : Number(user.points);
+    return user.tokens == null ? null : Number(user.tokens);
+  }
+
+  function displayValue(user, key) {
+    var v = metricValue(user, key);
+    if (!user || user.calls === 0 || v == null) return "无调用";
+    if (key === "calls") return formatInt(v);
+    if (key === "points") return formatPoints(v, 2);
+    return formatTokens(v);
+  }
+
+  function formatMetricNumber(metric, value) {
+    if (value == null || !isFinite(Number(value))) return "无调用";
+    if (metric === "points") return formatPoints(value, 2);
+    if (metric === "tokens") return formatTokens(value);
+    return formatInt(value);
+  }
+
+  function canonicalDisplay(metric, rawValue, meta) {
+    if (meta && meta.missingText) return meta.missingText;
+    if (rawValue == null || (meta && meta.zeroCalls)) return "无调用";
+    if (metric === "points") return formatPoints(rawValue, 2);
+    if (metric === "tokens") return formatTokens(rawValue);
+    return formatInt(rawValue);
+  }
+
+  function sortUsers(users, key) {
+    return (users || []).slice().sort(function (a, b) {
+      var av = metricValue(a, key), bv = metricValue(b, key);
+      var am = av == null, bm = bv == null;
+      if (am !== bm) return am ? 1 : -1;
+      if (!am && !bm && av !== bv) return bv - av;
+      return 0;
+    });
+  }
+
+  function niceMax(max) {
+    if (max <= 0) return 1;
+    var pow = Math.pow(10, Math.floor(Math.log10(max)));
+    var n = max / pow;
+    var nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+    return nice * pow;
+  }
+
+  function barPct(value, top) {
+    if (value == null || top == null || top <= 0) return 0;
+    var n = Number(value);
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.max(0, Math.min(100, 100 * n / top));
+  }
+
+  function planTween(fromState, toState, flags) {
+    flags = flags || {};
+    fromState = fromState || {};
+    toState = toState || {};
+    var sameMetric = !fromState.metric || !toState.metric || fromState.metric === toState.metric;
+    var sameValue = sameMetric && numericEqual(fromState.value, toState.value, toState.metric);
+    var samePct = almostEqual(fromState.pct || 0, toState.pct || 0, 0.05);
+    var sameText = fromState.text === toState.text;
+    if (sameMetric && sameValue && samePct && sameText) {
+      return { animate: false, reason: "unchanged", tweenValue: false, tweenPct: false, snapText: false, end: toState };
+    }
+    if (flags.reducedMotion || flags.hidden) {
+      return { animate: false, reason: flags.hidden ? "hidden" : "reduced", tweenValue: false, tweenPct: false, snapText: true, end: toState };
+    }
+    var tweenValue = canTweenNumeric(fromState.value, toState.value, fromState.metric, toState.metric);
+    var tweenPct = isFinite(Number(fromState.pct)) && isFinite(Number(toState.pct));
+    var needsPct = !samePct && tweenPct;
+    var needsVal = tweenValue && !sameValue;
+    if (!needsPct && !needsVal) {
+      return { animate: false, reason: "snap", tweenValue: false, tweenPct: false, snapText: true, end: toState };
+    }
+    return {
+      animate: true,
+      reason: "tween",
+      tweenValue: needsVal,
+      tweenPct: needsPct,
+      snapText: !needsVal,
+      from: fromState,
+      end: toState,
+      durationMs: flags.durationMs == null ? MOTION_MS : flags.durationMs
+    };
+  }
+
+  function tweenFrame(plan, t) {
+    var p = t >= 1 ? 1 : easeApple(t);
+    var end = plan.end;
+    var from = plan.from || {};
+    var value = end.value;
+    var pct = end.pct;
+    var text = end.text;
+    if (t < 1 && plan.tweenValue) value = lerp(Number(from.value), Number(end.value), p);
+    if (t < 1 && plan.tweenPct) pct = lerp(Number(from.pct) || 0, Number(end.pct) || 0, p);
+    if (t >= 1) {
+      value = end.value;
+      pct = end.pct;
+      text = end.text;
+    } else if (plan.snapText) {
+      text = end.text;
+    } else if (plan.tweenValue) {
+      text = formatMetricNumber(end.metric, value);
+    }
+    return { value: value, pct: pct, text: text, metric: end.metric, done: t >= 1 };
+  }
+
+  function createMotionRuntime(hooks) {
+    hooks = hooks || {};
+    var gen = 0;
+    var rafId = 0;
+    var tracks = {};
+    function now() {
+      return hooks.now ? hooks.now() : (typeof performance !== "undefined" ? performance.now() : Date.now());
+    }
+    function raf(fn) {
+      return hooks.raf ? hooks.raf(fn) : requestAnimationFrame(fn);
+    }
+    function caf(id) {
+      if (hooks.caf) hooks.caf(id);
+      else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    }
+    function flags() {
+      return {
+        reducedMotion: hooks.reducedMotion ? !!hooks.reducedMotion() : false,
+        hidden: hooks.hidden ? !!hooks.hidden() : false,
+        durationMs: hooks.durationMs == null ? MOTION_MS : hooks.durationMs
+      };
+    }
+    function stopLoop() {
+      if (rafId) {
+        caf(rafId);
+        rafId = 0;
+      }
+    }
+    function applyPresented(track, presented, done) {
+      track.presented = {
+        value: presented.value,
+        pct: presented.pct,
+        text: presented.text,
+        metric: presented.metric
+      };
+      if (track.onFrame) track.onFrame(track.presented, done);
+    }
+    function snapTrack(track) {
+      if (!track || !track.to) return;
+      applyPresented(track, {
+        value: track.to.value,
+        pct: track.to.pct,
+        text: track.to.text,
+        metric: track.to.metric
+      }, true);
+      track.plan = null;
+      track.running = false;
+    }
+    function tick() {
+      rafId = 0;
+      var my = gen;
+      var tnow = now();
+      var any = false;
+      Object.keys(tracks).forEach(function (key) {
+        if (my !== gen) return;
+        var track = tracks[key];
+        if (!track.running || !track.plan) return;
+        var dur = track.plan.durationMs || MOTION_MS;
+        var t = dur <= 0 ? 1 : (tnow - track.start) / dur;
+        if (t >= 1) {
+          snapTrack(track);
+          return;
+        }
+        any = true;
+        applyPresented(track, tweenFrame(track.plan, t), false);
+      });
+      if (my === gen && any) rafId = raf(tick);
+    }
+    function startLoop() {
+      if (!rafId) rafId = raf(tick);
+    }
+    function retarget(key, toState, onFrame) {
+      var fl = flags();
+      var track = tracks[key];
+      if (!track) {
+        track = tracks[key] = {
+          key: key,
+          presented: { value: null, pct: 0, text: "", metric: null },
+          initialized: false,
+          running: false,
+          token: 0
+        };
+      }
+      if (onFrame) track.onFrame = onFrame;
+      if (!track.initialized) {
+        track.initialized = true;
+        track.to = toState;
+        applyPresented(track, {
+          value: toState.value,
+          pct: toState.pct,
+          text: toState.text,
+          metric: toState.metric
+        }, true);
+        track.running = false;
+        track.plan = null;
+        return { animated: false, reason: "initial" };
+      }
+      var from = {
+        value: track.presented.value,
+        pct: track.presented.pct,
+        text: track.presented.text,
+        metric: track.presented.metric
+      };
+      var plan = planTween(from, toState, fl);
+      track.to = toState;
+      if (!plan.animate) {
+        snapTrack(track);
+        return { animated: false, reason: plan.reason };
+      }
+      track.token += 1;
+      track.plan = plan;
+      track.plan.from = from;
+      track.from = from;
+      track.start = now();
+      track.running = true;
+      startLoop();
+      return { animated: true, reason: "tween", token: track.token };
+    }
+    function presented(key) {
+      return tracks[key] ? tracks[key].presented : null;
+    }
+    function snapAll() {
+      gen += 1;
+      stopLoop();
+      Object.keys(tracks).forEach(function (key) {
+        snapTrack(tracks[key]);
+      });
+    }
+    function cancel() {
+      gen += 1;
+      stopLoop();
+      Object.keys(tracks).forEach(function (key) {
+        tracks[key].running = false;
+        tracks[key].plan = null;
+      });
+    }
+    function hasRunning() {
+      return Object.keys(tracks).some(function (key) { return tracks[key].running; });
+    }
+    return {
+      retarget: retarget,
+      presented: presented,
+      snapAll: snapAll,
+      cancel: cancel,
+      hasRunning: hasRunning,
+      generation: function () { return gen; },
+      tracks: tracks
+    };
+  }
+
+  function reconcileIds(existingOrder, nextOrder) {
+    var prev = existingOrder || [];
+    var next = nextOrder || [];
+    var prevSet = {};
+    prev.forEach(function (id) { prevSet[id] = true; });
+    var nextSet = {};
+    next.forEach(function (id) { nextSet[id] = true; });
+    var kept = next.filter(function (id) { return prevSet[id]; });
+    var inserted = next.filter(function (id) { return !prevSet[id]; });
+    var removed = prev.filter(function (id) { return !nextSet[id]; });
+    var sameOrder = prev.length === next.length && prev.every(function (id, i) { return id === next[i]; });
+    return { kept: kept, inserted: inserted, removed: removed, sameOrder: sameOrder, next: next };
+  }
+
+  return {
+    SHANGHAI_LABEL: SHANGHAI_LABEL,
+    PERIODS: PERIODS,
+    shanghaiParts: shanghaiParts,
+    formatShanghai: formatShanghai,
+    formatShanghaiLabel: formatShanghaiLabel,
+    formatShanghaiRange: formatShanghaiRange,
+    nextPollDelayMs: nextPollDelayMs,
+    shouldClearOpenId: shouldClearOpenId,
+    formatDurationMs: formatDurationMs,
+    periodWindow: periodWindow,
+    coverageInfo: coverageInfo,
+    coverageNote: coverageNote,
+    shouldApplyPayload: shouldApplyPayload,
+    parsePeriodParam: parsePeriodParam,
+    bucketSumCalls: bucketSumCalls,
+    shortCutoff: shortCutoff,
+    shortPeriodRange: shortPeriodRange,
+    shortStatusLine: shortStatusLine,
+    shortCoverageLine: shortCoverageLine,
+    bucketNumeric: bucketNumeric,
+    bucketDisplay: bucketDisplay,
+    detailTitle: detailTitle,
+    detailBuckets: detailBuckets,
+    MOTION_MS: MOTION_MS,
+    easeApple: easeApple,
+    lerp: lerp,
+    numericEqual: numericEqual,
+    canTweenNumeric: canTweenNumeric,
+    planTween: planTween,
+    tweenFrame: tweenFrame,
+    createMotionRuntime: createMotionRuntime,
+    reconcileIds: reconcileIds,
+    formatInt: formatInt,
+    formatPoints: formatPoints,
+    formatTokens: formatTokens,
+    metricValue: metricValue,
+    displayValue: displayValue,
+    formatMetricNumber: formatMetricNumber,
+    canonicalDisplay: canonicalDisplay,
+    sortUsers: sortUsers,
+    niceMax: niceMax,
+    barPct: barPct
+  };
+});
+
+  </script>
+  <script>
+(function () {
+  var L = window.UsageLiveLogic;
+  var metric = "calls";
+  var reduced = false;
+  var hidden = false;
+  var users = [
+    { id: "demo_alpha", name: "示例甲", calls: 40, points: "12.50", tokens: 8000 },
+    { id: "demo_beta", name: "示例乙", calls: 25, points: "8.25", tokens: 5200 },
+    { id: "demo_gamma", name: "示例丙", calls: 10, points: "2.00", tokens: 900 },
+    { id: "demo_delta", name: "示例丁", calls: 0, points: null, tokens: null }
+  ];
+  var rowsEl = document.getElementById("rows");
+  var totalEl = document.getElementById("total");
+  var logEl = document.getElementById("log");
+  var rowMap = {};
+  var motion = L.createMotionRuntime({
+    reducedMotion: function () { return reduced || !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); },
+    hidden: function () { return hidden; },
+    durationMs: L.MOTION_MS
+  });
+  users.forEach(function (u) {
+    var row = document.createElement("div");
+    row.className = "row";
+    row.setAttribute("data-id", u.id);
+    row.innerHTML = '<span class="name"></span><span class="track"><span class="bar"></span></span><span class="value"></span>';
+    row.querySelector(".name").textContent = u.name;
+    rowsEl.appendChild(row);
+    rowMap[u.id] = { el: row, bar: row.querySelector(".bar"), valueEl: row.querySelector(".value") };
+  });
+  function paint(label) {
+    var ordered = L.sortUsers(users, metric);
+    var max = 0;
+    ordered.forEach(function (u) { var v = L.metricValue(u, metric); if (v != null && v > max) max = v; });
+    var top = L.niceMax(max);
+    ordered.forEach(function (u) {
+      rowsEl.appendChild(rowMap[u.id].el);
+      var v = L.metricValue(u, metric);
+      var quiet = u.calls === 0 || v == null;
+      var rec = motion.retarget("row:" + u.id, {
+        metric: metric,
+        value: quiet ? null : v,
+        pct: L.barPct(quiet ? null : v, top),
+        text: L.displayValue(u, metric)
+      }, function (p) {
+        rowMap[u.id].bar.style.width = (p.pct || 0) + "%";
+        rowMap[u.id].valueEl.textContent = p.text;
+      });
+      if (label && u.id === "demo_alpha") logEl.textContent = label + " · 示例甲 " + (rec.animated ? "补间" : rec.reason);
+    });
+    var t = { calls: 0, points: 0, tokens: 0 };
+    users.forEach(function (u) {
+      t.calls += u.calls || 0;
+      if (u.points != null) t.points += Number(u.points);
+      if (u.tokens != null) t.tokens += u.tokens;
+    });
+    if (metric === "calls") totalEl.textContent = "合计 " + L.formatInt(t.calls) + " 次（合成）";
+    else if (metric === "points") totalEl.textContent = "合计 " + L.formatPoints(t.points, 2) + " 积分（合成）";
+    else totalEl.textContent = "合计 " + L.formatInt(t.tokens) + " Token（合成）";
+  }
+  document.getElementById("inc").onclick = function () {
+    users[0].calls += 15; users[0].points = String(Number(users[0].points) + 3.25); users[0].tokens += 1200;
+    users[1].calls += 8; users[1].points = String(Number(users[1].points) + 1.5); users[1].tokens += 400;
+    if (users[3].calls === 0) { users[3].calls = 5; users[3].points = "0.80"; users[3].tokens = 300; }
+    paint("增加");
+  };
+  document.getElementById("dec").onclick = function () {
+    users[0].calls = Math.max(0, users[0].calls - 18);
+    users[0].points = users[0].calls ? String(Math.max(0, Number(users[0].points) - 4)) : null;
+    users[0].tokens = users[0].calls ? Math.max(0, users[0].tokens - 2000) : null;
+    users[1].calls = Math.max(0, users[1].calls - 10);
+    users[1].points = users[1].calls ? String(Math.max(0, Number(users[1].points) - 2)) : null;
+    users[1].tokens = users[1].calls ? Math.max(0, users[1].tokens - 800) : null;
+    paint("减少");
+  };
+  document.getElementById("same").onclick = function () { paint("相同"); };
+  document.getElementById("cut").onclick = function () {
+    users[0].calls += 30; users[0].tokens += 3000; users[0].points = String(Number(users[0].points || 0) + 6);
+    paint("中断-先增");
+    setTimeout(function () {
+      users[0].calls = Math.max(0, users[0].calls - 40);
+      users[0].tokens = Math.max(0, users[0].tokens - 4000);
+      users[0].points = users[0].calls ? String(Math.max(0, Number(users[0].points) - 8)) : null;
+      paint("中断-改向减少");
+    }, 220);
+  };
+  document.getElementById("metric").onclick = function () {
+    metric = metric === "calls" ? "points" : metric === "points" ? "tokens" : "calls";
+    paint("切换指标 " + metric);
+  };
+  document.getElementById("reduce").onclick = function () {
+    reduced = !reduced;
+    this.setAttribute("aria-pressed", reduced ? "true" : "false");
+    this.textContent = reduced ? "已模拟减弱动效" : "模拟减弱动效";
+    if (reduced) motion.snapAll();
+    paint("减弱动效 " + (reduced ? "开" : "关"));
+  };
+  document.getElementById("hide").onclick = function () {
+    hidden = true;
+    motion.snapAll();
+    logEl.textContent = "已模拟页面隐藏并跳到真值";
+    hidden = false;
+  };
+  paint("初始");
+})();
+  </script>
+</body>
+</html>

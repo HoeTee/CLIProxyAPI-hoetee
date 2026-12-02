@@ -315,7 +315,8 @@ func TestFileSynthesizer_Synthesize_IgnoresGeminiProviderFile(t *testing.T) {
 func TestSynthesizeAuthFileExpandsPluginMultiAuths(t *testing.T) {
 	tempDir := t.TempDir()
 	fullPath := filepath.Join(tempDir, "geminicli.json")
-	raw := []byte(`{"type":"gemini-cli","excluded_models":["model-a"],"headers":{"X-Test":"value"}}`)
+	providerID := coreauth.NewOAuthProviderID("gemini-cli", "geminicli.json")
+	raw := []byte(`{"type":"gemini-cli","provider_id":"` + providerID + `","provider_name":"Gemini Projects","oauth_provider":"gemini-cli","excluded_models":["model-a"],"headers":{"X-Test":"value"}}`)
 
 	ctx := &SynthesisContext{
 		Config:  &config.Config{},
@@ -377,6 +378,12 @@ func TestSynthesizeAuthFileExpandsPluginMultiAuths(t *testing.T) {
 		}
 		if gotKind := auth.Attributes["auth_kind"]; gotKind != "oauth" {
 			t.Fatalf("auth_kind = %q, want oauth", gotKind)
+		}
+		if auth.OAuthProviderID() != providerID || auth.OAuthProviderName() != "Gemini Projects" || auth.Metadata["oauth_provider"] != "gemini-cli" {
+			t.Fatal("plugin child lost the OAuth source profile")
+		}
+		if exclusions := extractExcludedModelsFromMetadata(auth.Metadata); len(exclusions) != 1 || exclusions[0] != "model-a" {
+			t.Fatalf("plugin child lost source exclusions: %v", exclusions)
 		}
 	}
 	if gotProject := auths[1].Metadata["project_id"]; gotProject != "project-a" {

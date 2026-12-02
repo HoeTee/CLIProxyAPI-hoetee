@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api"
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	internalregistry "github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher"
@@ -25,6 +26,49 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 )
+
+func bindAuthSyncProvider(t *testing.T, service *Service, auth *coreauth.Auth) {
+	t.Helper()
+	if auth == nil || auth.ID == "" || auth.Provider != "codex" {
+		return
+	}
+	if service.cfg == nil {
+		service.cfg = &config.Config{}
+	}
+	account := auth.Attributes["quota_account_id"]
+	if account == "" {
+		account = auth.ID
+	}
+	if _, _, err := service.cfg.CodexPolicyForAccount(account); err == nil {
+		return
+	}
+	pools, err := service.cfg.CodexPools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools[fmt.Sprintf("codex-pool-sync-fixture-%d", len(pools))] = internalconfig.CodexQuotaPool{Name: auth.ID, ProviderQuotaPolicy: internalconfig.ProviderQuotaPolicy{AccountID: account}}
+	if errSet := service.cfg.SetCodexPools(pools); errSet != nil {
+		t.Fatal(errSet)
+	}
+}
+
+func bindExistingAuthSyncProviders(t *testing.T, service *Service) {
+	t.Helper()
+	if service.coreManager != nil {
+		for _, auth := range service.coreManager.List() {
+			bindAuthSyncProvider(t, service, auth)
+		}
+	}
+}
+
+func providerBoundAuthSyncHook(t *testing.T, service *Service) func(context.Context, *coreauth.Auth) error {
+	t.Helper()
+	hook := service.runtimeAuthSyncHook()
+	return func(ctx context.Context, auth *coreauth.Auth) error {
+		bindAuthSyncProvider(t, service, auth)
+		return hook(ctx, auth)
+	}
+}
 
 func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.T) {
 	reg := internalregistry.GetGlobalRegistry()
@@ -65,8 +109,9 @@ func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.
 		coreManager: manager,
 		watcher:     watcherWrapper,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 	if hook == nil {
 		t.Fatal("runtimeAuthSyncHook() returned nil")
 	}
@@ -82,7 +127,7 @@ func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.
 	}
 
 	// Verify scheduler selection works for enabled auth
-	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExec != nil || string(resp.Payload) != authID {
 		t.Fatalf("expected scheduler to select active auth, got resp=%q, err=%v", string(resp.Payload), errExec)
 	}
@@ -109,7 +154,7 @@ func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.
 	}
 
 	// Verify scheduler selection fails for disabled auth
-	if _, errExecDisabled := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{}); errExecDisabled == nil {
+	if _, errExecDisabled := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}}); errExecDisabled == nil {
 		t.Fatal("expected scheduler execution to fail for disabled auth, but got nil error")
 	}
 
@@ -148,7 +193,7 @@ func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.
 	}
 
 	// Verify scheduler selection is restored for the re-enabled auth
-	respAfterEnable, errExecEnable := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	respAfterEnable, errExecEnable := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExecEnable != nil || string(respAfterEnable.Payload) != authID {
 		t.Fatalf("expected scheduler to select restored auth, got resp=%q, err=%v", string(respAfterEnable.Payload), errExecEnable)
 	}
@@ -174,7 +219,7 @@ func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.
 		t.Fatal("expected models to remain registered when auth is in quota cooldown")
 	}
 	// But scheduler blocks execution due to quota exhaustion
-	if _, errQuotaExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{}); errQuotaExec == nil {
+	if _, errQuotaExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}}); errQuotaExec == nil {
 		t.Fatal("expected scheduler to block execution when quota exceeded")
 	}
 
@@ -187,6 +232,9 @@ func TestRuntimeAuthSyncHook_SynchronousModelAndSchedulerRestoration(t *testing.
 type syncTestExecutor struct{}
 
 func (e *syncTestExecutor) Identifier() string { return "codex" }
+
+// This trusted fixture models a v2 executor; financial enforcement is tested separately.
+func (e *syncTestExecutor) ManagedQuotaContractVersion() int { return 2 }
 
 func (e *syncTestExecutor) Execute(ctx context.Context, a *coreauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	if a != nil && a.Metadata != nil {
@@ -215,10 +263,11 @@ func (e *syncTestExecutor) HttpRequest(context.Context, *coreauth.Auth, *http.Re
 
 func TestRuntimeAuthSyncHook_NilAndEmptyAuth(t *testing.T) {
 	service := &Service{}
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 	if hook == nil {
 		t.Fatal("runtimeAuthSyncHook() returned nil")
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	if err := hook(context.Background(), nil); err != nil {
 		t.Fatalf("expected nil error for nil auth, got: %v", err)
@@ -257,6 +306,7 @@ func TestRuntimeAuthSyncHook_DoesNotBlockOnUnrelatedAntigravityProbes(t *testing
 		coreManager: manager,
 		pluginHost:  pluginhost.New(),
 	}
+	bindExistingAuthSyncProviders(t, service)
 	service.antigravityProbeWg.Add(1)
 	done := make(chan error, 1)
 	finished := make(chan struct{})
@@ -268,7 +318,7 @@ func TestRuntimeAuthSyncHook_DoesNotBlockOnUnrelatedAntigravityProbes(t *testing
 		}
 	})
 
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 	if hook == nil {
 		t.Fatal("runtimeAuthSyncHook() returned nil")
 	}
@@ -321,6 +371,7 @@ func TestHandleAuthUpdates_DeleteDoesNotBlockOnUnrelatedAntigravityProbes(t *tes
 		coreManager: manager,
 		pluginHost:  pluginhost.New(),
 	}
+	bindExistingAuthSyncProviders(t, service)
 	service.registerModelsForAuth(context.Background(), auth)
 	if len(reg.GetModelsForClient(authID)) == 0 {
 		t.Fatal("expected models registered before delete")
@@ -370,6 +421,7 @@ func TestHandleAuthUpdates_PluginVirtualModifyDoesNotBlockOnUnrelatedAntigravity
 		coreManager: manager,
 		pluginHost:  pluginhost.New(),
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	runAuthUpdateWithoutProbeWait(t, service, func() {
 		service.handleAuthUpdate(context.Background(), watcher.AuthUpdate{
@@ -450,6 +502,7 @@ func TestHandleAuthUpdates_ModelRegistrationDoesNotHoldAuthUpdateLock(t *testing
 		cfg:         &config.Config{},
 		coreManager: manager,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	started := make(chan struct{})
 	block := make(chan struct{})
@@ -536,6 +589,7 @@ func TestHandleAuthUpdates_OlderGenerationDoesNotOverrideNewerPersist(t *testing
 		cfg:         &config.Config{},
 		coreManager: manager,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	disabledAuth := auth.Clone()
 	disabledAuth.Disabled = true
@@ -608,6 +662,7 @@ func TestHandleAuthUpdates_StaleDisableRegistrationDoesNotDropNewerEnable(t *tes
 		cfg:         &config.Config{},
 		coreManager: manager,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	disabledAuth := auth.Clone()
 	disabledAuth.Disabled = true
@@ -716,6 +771,7 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 	}
 
 	service := &Service{cfg: &config.Config{}, coreManager: manager}
+	bindExistingAuthSyncProviders(t, service)
 
 	bStarted := make(chan struct{})
 	bBlock := make(chan struct{})
@@ -726,6 +782,7 @@ func TestHandleAuthUpdates_SameRevisionWaitDoesNotWaitForOtherAuthInBatch(t *tes
 			<-bBlock
 		}
 	}
+	bindExistingAuthSyncProviders(t, service)
 	t.Cleanup(func() {
 		modelRegistrationTaskHook = nil
 		select {
@@ -828,7 +885,7 @@ func TestEndToEndStatusPatch_RestoresModelsThroughServerPipeline(t *testing.T) {
 	}
 
 	// Initial model sync
-	syncHook := service.runtimeAuthSyncHook()
+	syncHook := providerBoundAuthSyncHook(t, service)
 	if err := syncHook(context.Background(), auth); err != nil {
 		t.Fatalf("initial sync failed: %v", err)
 	}
@@ -921,6 +978,7 @@ func TestRuntimeAuthSync_StaleAsyncEventDoesNotOverwriteSynchronousEnable(t *tes
 		coreManager: manager,
 		watcher:     watcherWrapper,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	auth := &coreauth.Auth{
 		ID:       authID,
@@ -935,7 +993,7 @@ func TestRuntimeAuthSync_StaleAsyncEventDoesNotOverwriteSynchronousEnable(t *tes
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 
 	// Initial sync
 	if err := hook(context.Background(), registeredAuth); err != nil {
@@ -1012,7 +1070,7 @@ func TestRuntimeAuthSync_StaleAsyncEventDoesNotOverwriteSynchronousEnable(t *tes
 	}
 
 	// Scheduler execution must still succeed and select the enabled auth
-	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExec != nil || string(resp.Payload) != authID {
 		t.Fatalf("expected scheduler to select active auth, got resp=%q err=%v", string(resp.Payload), errExec)
 	}
@@ -1042,6 +1100,7 @@ func TestRuntimeAuthSync_StaleWatcherUnversionedEventDoesNotOverwriteSynchronous
 		coreManager: manager,
 		watcher:     watcherWrapper,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	auth := &coreauth.Auth{
 		ID:       authID,
@@ -1056,7 +1115,7 @@ func TestRuntimeAuthSync_StaleWatcherUnversionedEventDoesNotOverwriteSynchronous
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 
 	// Initial sync
 	if err := hook(context.Background(), registeredAuth); err != nil {
@@ -1118,7 +1177,7 @@ func TestRuntimeAuthSync_StaleWatcherUnversionedEventDoesNotOverwriteSynchronous
 	manager.RegisterExecutor(&syncTestExecutor{})
 
 	// Scheduler execution must still succeed and select the enabled auth
-	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExec != nil || string(resp.Payload) != authID {
 		t.Fatalf("expected scheduler to select active auth, got resp=%q err=%v", string(resp.Payload), errExec)
 	}
@@ -1139,6 +1198,7 @@ func TestRuntimeAuthSync_FileSnapshotEnqueuedThenRequestExecutionThenConsume(t *
 		cfg:         &config.Config{},
 		coreManager: manager,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	auth := &coreauth.Auth{
 		ID:       authID,
@@ -1153,7 +1213,7 @@ func TestRuntimeAuthSync_FileSnapshotEnqueuedThenRequestExecutionThenConsume(t *
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 
 	// Initial sync (Revision 1)
 	if err := hook(context.Background(), registeredAuth); err != nil {
@@ -1226,6 +1286,7 @@ func TestRuntimeAuthSyncHook_ContextCancellationDoesNotAbortSync(t *testing.T) {
 		cfg:         &config.Config{},
 		coreManager: manager,
 	}
+	bindExistingAuthSyncProviders(t, service)
 
 	auth := &coreauth.Auth{
 		ID:       authID,
@@ -1240,7 +1301,7 @@ func TestRuntimeAuthSyncHook_ContextCancellationDoesNotAbortSync(t *testing.T) {
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	hook := service.runtimeAuthSyncHook()
+	hook := providerBoundAuthSyncHook(t, service)
 
 	// Create a context that is ALREADY canceled (e.g. client aborted request right after save)
 	canceledCtx, cancel := context.WithCancel(context.Background())
@@ -1259,7 +1320,7 @@ func TestRuntimeAuthSyncHook_ContextCancellationDoesNotAbortSync(t *testing.T) {
 	}
 
 	// Verify scheduler can execute
-	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	resp, errExec := manager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExec != nil || string(resp.Payload) != authID {
 		t.Fatalf("expected scheduler execution to succeed, got resp=%q err=%v", string(resp.Payload), errExec)
 	}
@@ -1334,7 +1395,7 @@ func TestEndToEndAuthFileReplacement_RestoresModelsInV1ModelsWithoutRestart(t *t
 	}
 
 	// Initial model sync
-	syncHook := service.runtimeAuthSyncHook()
+	syncHook := providerBoundAuthSyncHook(t, service)
 	if err := syncHook(context.Background(), auth); err != nil {
 		t.Fatalf("initial sync failed: %v", err)
 	}
@@ -1438,7 +1499,7 @@ func TestEndToEndAuthFileReplacement_RestoresModelsInV1ModelsWithoutRestart(t *t
 
 	// 5. Verify direct inference request succeeds using the replacement credential token
 	service.coreManager.RegisterExecutor(&syncTestExecutor{})
-	resp, errExec := service.coreManager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	resp, errExec := service.coreManager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExec != nil || string(resp.Payload) != "token-new" {
 		t.Fatalf("expected inference execution to use replacement token, got resp=%q err=%v", string(resp.Payload), errExec)
 	}
@@ -1511,7 +1572,7 @@ func TestEndToEndAuthFilePatch_RestoresModelsInV1ModelsWithoutRestart(t *testing
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	syncHook := service.runtimeAuthSyncHook()
+	syncHook := providerBoundAuthSyncHook(t, service)
 	if err := syncHook(context.Background(), auth); err != nil {
 		t.Fatalf("initial sync failed: %v", err)
 	}
@@ -1585,7 +1646,7 @@ func TestEndToEndAuthFilePatch_RestoresModelsInV1ModelsWithoutRestart(t *testing
 
 	// 4. Verify direct inference request succeeds using fresh token after PATCH
 	service.coreManager.RegisterExecutor(&syncTestExecutor{})
-	resp, errExec := service.coreManager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{})
+	resp, errExec := service.coreManager.Execute(context.Background(), []string{"codex"}, cliproxyexecutor.Request{Model: "gpt-6-astra"}, cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "auth-sync-fixture"}})
 	if errExec != nil || string(resp.Payload) != "token-fresh" {
 		t.Fatalf("expected inference execution to use fresh token after PATCH, got resp=%q err=%v", string(resp.Payload), errExec)
 	}

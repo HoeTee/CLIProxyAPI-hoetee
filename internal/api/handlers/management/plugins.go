@@ -228,18 +228,29 @@ func (h *Handler) PatchPluginEnabled(c *gin.Context) {
 	}
 
 	h.mu.Lock()
+	previous := h.cfg
+	if previous == nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		return
+	}
+	h.cfg = previous.CloneForRuntime()
 	ensurePluginConfigMap(h.cfg)
 	item := h.cfg.Plugins.Configs[id]
 	node := pluginConfigNode(item)
 	setYAMLMappingValue(node, "enabled", boolYAMLNode(*body.Enabled))
 	updated, errConfig := pluginInstanceConfigFromNode(node)
 	if errConfig != nil {
+		h.cfg = previous
 		h.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": errConfig.Error()})
 		return
 	}
 	h.cfg.Plugins.Configs[id] = updated
 	cfgSnapshot, okSnapshot := h.saveConfigAndSnapshotLocked(c)
+	if !okSnapshot {
+		h.cfg = previous
+	}
 	h.mu.Unlock()
 	if !okSnapshot {
 		return
@@ -272,9 +283,17 @@ func (h *Handler) PutPluginConfig(c *gin.Context) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	previous := h.cfg
+	if previous == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		return
+	}
+	h.cfg = previous.CloneForRuntime()
 	ensurePluginConfigMap(h.cfg)
 	h.cfg.Plugins.Configs[id] = updated
-	h.persistLocked(c)
+	if !h.persistLocked(c) {
+		h.cfg = previous
+	}
 }
 
 // PatchPluginConfig shallow-merges plugins.configs.<id> with the request object.
@@ -290,6 +309,12 @@ func (h *Handler) PatchPluginConfig(c *gin.Context) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	previous := h.cfg
+	if previous == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		return
+	}
+	h.cfg = previous.CloneForRuntime()
 	ensurePluginConfigMap(h.cfg)
 	node := pluginConfigNode(h.cfg.Plugins.Configs[id])
 	keys := make([]string, 0, len(body))
@@ -305,6 +330,7 @@ func (h *Handler) PatchPluginConfig(c *gin.Context) {
 		}
 		valueNode, errNode := yamlNodeFromJSONValue(value)
 		if errNode != nil {
+			h.cfg = previous
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_body", "message": errNode.Error()})
 			return
 		}
@@ -312,11 +338,14 @@ func (h *Handler) PatchPluginConfig(c *gin.Context) {
 	}
 	updated, errConfig := pluginInstanceConfigFromNode(node)
 	if errConfig != nil {
+		h.cfg = previous
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": errConfig.Error()})
 		return
 	}
 	h.cfg.Plugins.Configs[id] = updated
-	h.persistLocked(c)
+	if !h.persistLocked(c) {
+		h.cfg = previous
+	}
 }
 
 // DeletePlugin removes the selected local plugin file and its saved config.
@@ -339,6 +368,20 @@ func (h *Handler) DeletePlugin(c *gin.Context) {
 	pluginsDir := normalizedPluginsDir(h.cfg.Plugins.Dir)
 	item, configured := h.cfg.Plugins.Configs[id]
 	host := h.pluginHost
+	if configured {
+		candidate := h.cfg.CloneForRuntime()
+		delete(candidate.Plugins.Configs, id)
+		if errTransition := config.ValidateQuotaPolicyTransition(h.runtimeConfig, candidate); errTransition != nil {
+			h.mu.Unlock()
+			c.JSON(http.StatusConflict, gin.H{"error": errTransition.Error()})
+			return
+		}
+		if errValidate := candidate.ValidateClients(); errValidate != nil {
+			h.mu.Unlock()
+			c.JSON(http.StatusConflict, gin.H{"error": errValidate.Error()})
+			return
+		}
+	}
 	h.mu.Unlock()
 
 	resolvedPluginsDir, errResolvePluginsDir := config.ResolvePluginsDir(pluginsDir)
@@ -650,8 +693,15 @@ func yamlNodeToJSONValue(node *yaml.Node) (any, error) {
 		}
 		return out, nil
 	case yaml.ScalarNode:
-		if node.Tag == "!!str" || node.Tag == "" {
+		if node.Tag == "!!str" || node.Tag == "" || node.Tag == "!!timestamp" {
+			// JSON represents persisted YAML timestamps as strings, not time.Time.
 			return node.Value, nil
+		}
+		if node.Tag == "!!int" || node.Tag == "!!float" {
+			// Keep quota decimals exact while crossing the YAML/JSON boundary.
+			if json.Valid([]byte(node.Value)) {
+				return json.Number(node.Value), nil
+			}
 		}
 		var value any
 		if errDecode := node.Decode(&value); errDecode != nil {

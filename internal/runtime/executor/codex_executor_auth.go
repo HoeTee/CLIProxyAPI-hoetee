@@ -15,6 +15,16 @@ import (
 )
 
 func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
+	if officialPlanAuth(auth) {
+		session, ok := auth.Runtime.(*codexauth.PlanSession)
+		if !ok {
+			return nil, statusErr{code: 403, msg: "official Plan runtime identity is unverified"}
+		}
+		if _, err := session.Refresh(ctx); err != nil {
+			return nil, err
+		}
+		return auth, nil
+	}
 	log.Debugf("codex executor: refresh called")
 	if refreshed, handled, err := helps.RefreshAuthViaHome(ctx, e.cfg, auth); handled {
 		return refreshed, err

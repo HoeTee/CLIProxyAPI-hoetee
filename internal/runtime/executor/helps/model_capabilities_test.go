@@ -93,7 +93,7 @@ func TestApplyRequestThinkingUsesExactClaudeModeForSummaryOnlyRequest(t *testing
 
 	modelRegistry := registry.GetGlobalRegistry()
 	modelRegistry.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{
-		ID: "summary-tenant/summary-public-model", Type: "claude",
+		ID: "summary-tenant-summary-public-model", Type: "claude",
 	}})
 	modelRegistry.RegisterClient("summary-unrelated-auth", auth.Provider, []*registry.ModelInfo{{
 		ID: "summary-shared-upstream", Type: "claude",
@@ -109,9 +109,9 @@ func TestApplyRequestThinkingUsesExactClaudeModeForSummaryOnlyRequest(t *testing
 		t.Fatal("Register() returned nil auth")
 	}
 
-	original := []byte(`{"model":"summary-tenant/summary-public-model","reasoning":{"summary":"auto"},"input":"hi"}`)
+	original := []byte(`{"model":"summary-tenant-summary-public-model","reasoning":{"summary":"auto"},"input":"hi"}`)
 	response, errExecute := manager.Execute(t.Context(), []string{"claude"}, cliproxyexecutor.Request{
-		Model:   "summary-tenant/summary-public-model",
+		Model:   "summary-tenant-summary-public-model",
 		Payload: original,
 		Format:  sdktranslator.FormatOpenAIResponse,
 	}, cliproxyexecutor.Options{
@@ -165,7 +165,7 @@ func TestApplyRequestThinkingUsesSelectedPrefixedAPIKeyModel(t *testing.T) {
 	}
 
 	modelRegistry := registry.GetGlobalRegistry()
-	modelRegistry.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: "tenant/public-model", Type: "claude"}})
+	modelRegistry.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: "tenant-public-model", Type: "claude"}})
 	modelRegistry.RegisterClient("unrelated-auth", auth.Provider, []*registry.ModelInfo{{
 		ID: "shared-upstream", Type: "claude",
 		Thinking: &registry.ThinkingSupport{Levels: []string{"max"}},
@@ -183,9 +183,9 @@ func TestApplyRequestThinkingUsesSelectedPrefixedAPIKeyModel(t *testing.T) {
 		t.Fatal("Register() returned nil auth")
 	}
 
-	original := []byte(`{"model":"tenant/public-model","reasoning_effort":"max","messages":[{"role":"user","content":"hello"}]}`)
+	original := []byte(`{"model":"tenant-public-model","reasoning_effort":"max","messages":[{"role":"user","content":"hello"}]}`)
 	req := cliproxyexecutor.Request{
-		Model:   "tenant/public-model",
+		Model:   "tenant-public-model",
 		Payload: original,
 		Format:  sdktranslator.FormatOpenAI,
 	}

@@ -66,7 +66,7 @@ func TestCodexExecutorReasoningReplayCacheStoresFinalDoneAndInjectsNextClaudeReq
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		ID: "auth-replay-1",
 		Attributes: map[string]string{
@@ -250,7 +250,7 @@ func TestCodexExecutorReasoningReplayCacheSharesSameSessionAcrossCodexAuths(t *t
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	firstAuth := &cliproxyauth.Auth{
 		ID: "auth-replay-session-auth-a",
 		Attributes: map[string]string{
@@ -326,7 +326,7 @@ func TestCodexExecutorReasoningReplayCacheDoesNotInjectNativeResponsesRequest(t 
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), &cliproxyauth.Auth{
 		ID: "auth-replay-native",
 		Attributes: map[string]string{
@@ -364,7 +364,7 @@ func TestCodexExecutorReasoningReplayCacheDoesNotStoreNativeResponsesRequest(t *
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), &cliproxyauth.Auth{
 		ID: "auth-replay-native-store",
 		Attributes: map[string]string{
@@ -407,7 +407,7 @@ func TestCodexExecutorReasoningReplayCacheDoesNotDuplicateClaudeClientReasoning(
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), &cliproxyauth.Auth{
 		ID: "auth-replay-2",
 		Attributes: map[string]string{
@@ -458,7 +458,7 @@ func TestCodexExecutorReasoningReplayCacheInsertsReasoningBeforeAssistantOutputI
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), &cliproxyauth.Auth{
 		ID: "auth-replay-history",
 		Attributes: map[string]string{
@@ -522,7 +522,7 @@ func TestCodexExecutorReasoningReplayCacheExecuteStreamStoresFinalDoneForClaude(
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		ID: "auth-replay-stream",
 		Attributes: map[string]string{
@@ -581,7 +581,7 @@ func TestCodexExecutorReasoningReplayCacheClearsOnNonStreamResponseFailedInvalid
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, err := executor.Execute(context.Background(), &cliproxyauth.Auth{
 		ID: "auth-replay-invalid-nonstream",
 		Attributes: map[string]string{
@@ -617,7 +617,7 @@ func TestCodexExecutorReasoningReplayCacheClearsOnStreamResponseFailedInvalidSig
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	streamResult, err := executor.ExecuteStream(context.Background(), &cliproxyauth.Auth{
 		ID: "auth-replay-invalid-stream",
 		Attributes: map[string]string{
@@ -670,7 +670,7 @@ func TestCodexExecutorReasoningReplayCacheReplaysFunctionCallForClaudeToolResult
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		ID: "auth-replay-claude-tool",
 		Attributes: map[string]string{
@@ -1025,7 +1025,7 @@ func TestCodexExecutorReasoningReplayCacheMatchesShortenedClaudeToolResultCallID
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	auth := &cliproxyauth.Auth{
 		ID: "auth-replay-claude-short-tool",
 		Attributes: map[string]string{

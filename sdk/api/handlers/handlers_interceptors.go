@@ -123,6 +123,9 @@ func (h *BaseAPIHandler) SetUsageHistoryRecorder(recorder coreusage.HistoryRecor
 }
 
 func (h *BaseAPIHandler) observeHistory(ctx context.Context, t *requestLifecycleTracker, providers ...string) context.Context {
+	if t != nil {
+		ctx = coreusage.WithExecutionID(ctx, t.completion.RequestID)
+	}
 	if h.usageHistory == nil || t == nil {
 		return ctx
 	}
@@ -135,15 +138,19 @@ func (h *BaseAPIHandler) observeHistory(ctx context.Context, t *requestLifecycle
 	if model == "" {
 		model = t.completion.Model
 	}
-	ctx, t.history = coreusage.BeginHistoryRequest(ctx, h.usageHistory, coreusage.HistoryResult{
+	ctx, t.history = coreusage.BeginHistoryRequestWithIdentity(ctx, h.usageHistory, coreusage.HistoryResult{
 		ID: t.completion.RequestID, At: t.completion.StartedAt, ClientID: client, Provider: provider, Model: model,
-	})
+	}, h.historyIdentityForClient(client))
 	return ctx
 }
 
 func (h *BaseAPIHandler) newRequestLifecycleTracker(ctx context.Context, sourceFormat, model, requestedModel string, stream bool, metadata map[string]any, skipPluginID string) *requestLifecycleTracker {
 	requestID := uuid.NewString()
 	traceID := logging.GetRequestID(ctx)
+	if metadata != nil {
+		metadata["execution_id"] = requestID
+		metadata["trace_id"] = traceID
+	}
 	return &requestLifecycleTracker{
 		ctx:          ctx,
 		host:         h.interceptorHost(),

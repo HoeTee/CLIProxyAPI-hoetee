@@ -177,7 +177,7 @@ func newModelExecutionHandler(t *testing.T, model string, executor *modelExecuti
 		Status:   coreauth.StatusActive,
 		Metadata: map[string]any{"email": model + "@example.com"},
 	}
-	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+	if _, errRegister := manager.Register(interceptorFixtureContext(), auth); errRegister != nil {
 		t.Fatalf("manager.Register(): %v", errRegister)
 	}
 	registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
@@ -202,7 +202,7 @@ func TestExecuteModelCarriesEntryAndExitProtocols(t *testing.T) {
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{PassthroughHeaders: true})
 
-	resp, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "claude",
 		Model:         model,
@@ -261,7 +261,7 @@ func TestExecuteModelSkipsOriginatingPluginInterceptors(t *testing.T) {
 	skipHost := &modelExecutionSkipHost{}
 	handler.SetPluginHost(skipHost)
 
-	resp, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:           "openai",
 		ExitProtocol:            "openai",
 		Model:                   model,
@@ -295,7 +295,7 @@ func TestExecuteModelStream(t *testing.T) {
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{PassthroughHeaders: true})
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "claude",
 		Model:         model,
@@ -368,7 +368,7 @@ func TestExecuteModelStreamSkipsOriginatingPluginInterceptors(t *testing.T) {
 	skipHost := &modelExecutionSkipHost{}
 	handler.SetPluginHost(skipHost)
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:           "openai",
 		ExitProtocol:            "openai",
 		Model:                   model,
@@ -412,7 +412,7 @@ func TestExecuteModelStreamStartupError(t *testing.T) {
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "claude",
 		Model:         model,
@@ -452,7 +452,7 @@ func TestExecuteModelStreamTerminalError(t *testing.T) {
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "claude",
 		Model:         model,
@@ -502,7 +502,7 @@ func TestExecuteModelStreamTerminalError(t *testing.T) {
 }
 
 func TestExecuteModelStreamContextCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(interceptorFixtureContext())
 	dataChan := make(chan []byte)
 	errChan := make(chan *interfaces.ErrorMessage)
 	chunks := wrapModelExecutionChunks(ctx, dataChan, errChan, nil)
@@ -532,7 +532,7 @@ func TestExecuteProtocolWithAuthManagerUsesForcedProvider(t *testing.T) {
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 
-	resp, errMsg := handler.ExecuteProtocolWithAuthManager(context.Background(), ProtocolExecutionRequest{
+	resp, errMsg := handler.ExecuteProtocolWithAuthManager(interceptorFixtureContext(), ProtocolExecutionRequest{
 		EntryProtocol:  "interactions",
 		ExitProtocol:   "interactions",
 		ForcedProvider: "gemini",
@@ -618,7 +618,7 @@ func TestExecuteModelStreamKeepsInteractionsProviderForOpenAIEntry(t *testing.T)
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: constant.OpenAI,
 		ExitProtocol:  constant.OpenAI,
 		Model:         model,
@@ -661,13 +661,13 @@ func TestExecuteProtocolWithAuthManagerAgentUsesSelectionModelForAuth(t *testing
 	t.Cleanup(func() {
 		registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 	})
-	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+	if _, errRegister := manager.Register(interceptorFixtureContext(), auth); errRegister != nil {
 		t.Fatalf("manager.Register(): %v", errRegister)
 	}
 	manager.RefreshSchedulerEntry(auth.ID)
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 
-	resp, errMsg := handler.ExecuteProtocolWithAuthManager(context.Background(), ProtocolExecutionRequest{
+	resp, errMsg := handler.ExecuteProtocolWithAuthManager(interceptorFixtureContext(), ProtocolExecutionRequest{
 		EntryProtocol:      "interactions",
 		ExitProtocol:       "interactions",
 		ForcedProvider:     constant.GeminiInteractions,
@@ -718,13 +718,13 @@ func TestExecuteProtocolStreamWithAuthManagerAgentUsesSelectionModelForAuth(t *t
 	t.Cleanup(func() {
 		registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 	})
-	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+	if _, errRegister := manager.Register(interceptorFixtureContext(), auth); errRegister != nil {
 		t.Fatalf("manager.Register(): %v", errRegister)
 	}
 	manager.RefreshSchedulerEntry(auth.ID)
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 
-	stream, errMsg := handler.ExecuteProtocolStreamWithAuthManager(context.Background(), ProtocolExecutionRequest{
+	stream, errMsg := handler.ExecuteProtocolStreamWithAuthManager(interceptorFixtureContext(), ProtocolExecutionRequest{
 		EntryProtocol:      "interactions",
 		ExitProtocol:       "interactions",
 		ForcedProvider:     constant.GeminiInteractions,
@@ -801,7 +801,7 @@ func TestExecuteModelPropagatesForcedProviderAndAuthID(t *testing.T) {
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 	authID := "model-execution-" + model
 
-	resp, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:  "openai",
 		ExitProtocol:   "openai",
 		Model:          model,
@@ -839,7 +839,7 @@ func TestExecuteModelStreamPropagatesForcedProviderAndAuthID(t *testing.T) {
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 	authID := "model-execution-" + model
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:  "openai",
 		ExitProtocol:   "openai",
 		Model:          model,
@@ -901,7 +901,7 @@ func TestExecuteModelPinsExactAuthAcrossPrioritiesWithoutFallback(t *testing.T) 
 	}
 
 	for _, a := range []*coreauth.Auth{highAuth, lowAuth, disabledAuth} {
-		if _, errRegister := manager.Register(context.Background(), a); errRegister != nil {
+		if _, errRegister := manager.Register(interceptorFixtureContext(), a); errRegister != nil {
 			t.Fatalf("manager.Register(): %v", errRegister)
 		}
 		registry.GetGlobalRegistry().RegisterClient(a.ID, a.Provider, []*registry.ModelInfo{{ID: model}})
@@ -913,7 +913,7 @@ func TestExecuteModelPinsExactAuthAcrossPrioritiesWithoutFallback(t *testing.T) 
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 
 	// 1. Without AuthID pin, normal selection picks high priority auth
-	resp, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:  "openai",
 		ExitProtocol:   "openai",
 		Model:          model,
@@ -933,7 +933,7 @@ func TestExecuteModelPinsExactAuthAcrossPrioritiesWithoutFallback(t *testing.T) 
 	mu.Unlock()
 
 	// 2. With AuthID pin to low priority auth, exact low priority auth is executed
-	resp, errMsg = handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg = handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:  "openai",
 		ExitProtocol:   "openai",
 		Model:          model,
@@ -954,7 +954,7 @@ func TestExecuteModelPinsExactAuthAcrossPrioritiesWithoutFallback(t *testing.T) 
 	mu.Unlock()
 
 	// 3. Pinning to non-existent auth fails without falling back to high priority auth
-	_, errMsg = handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	_, errMsg = handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:  "openai",
 		ExitProtocol:   "openai",
 		Model:          model,
@@ -967,7 +967,7 @@ func TestExecuteModelPinsExactAuthAcrossPrioritiesWithoutFallback(t *testing.T) 
 	}
 
 	// 4. Pinning to disabled auth fails without falling back
-	_, errMsg = handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	_, errMsg = handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:  "openai",
 		ExitProtocol:   "openai",
 		Model:          model,
@@ -1001,7 +1001,7 @@ func TestExecuteModelRequestProxyOverridesCredentialProxy(t *testing.T) {
 		},
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{ProxyURL: "http://global-proxy.example:8082"})
-	if _, errUpdate := handler.AuthManager.Update(context.Background(), &coreauth.Auth{
+	if _, errUpdate := handler.AuthManager.Update(interceptorFixtureContext(), &coreauth.Auth{
 		ID:       "model-execution-" + model,
 		Provider: executor.Identifier(),
 		Status:   coreauth.StatusActive,
@@ -1011,7 +1011,7 @@ func TestExecuteModelRequestProxyOverridesCredentialProxy(t *testing.T) {
 		t.Fatalf("update auth proxy: %v", errUpdate)
 	}
 
-	_, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	_, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "openai",
 		Model:         model,
@@ -1037,7 +1037,7 @@ func TestExecuteModelRejectsInvalidProxyURL(t *testing.T) {
 	executor := &modelExecutionCaptureExecutor{}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{})
 	for _, proxyURL := range []string{"direct", "http://:8080", "http://proxy.example:99999"} {
-		_, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+		_, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 			EntryProtocol: "openai",
 			ExitProtocol:  "openai",
 			Model:         model,
@@ -1047,7 +1047,7 @@ func TestExecuteModelRejectsInvalidProxyURL(t *testing.T) {
 		if errMsg == nil || errMsg.StatusCode != http.StatusBadRequest {
 			t.Fatalf("ExecuteModel proxy %q error = %+v, want HTTP 400", proxyURL, errMsg)
 		}
-		_, errStream := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+		_, errStream := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 			EntryProtocol: "openai",
 			ExitProtocol:  "openai",
 			Model:         model,
@@ -1084,7 +1084,7 @@ func TestExecuteModelOmittedProxyDoesNotInheritAmbientProxy(t *testing.T) {
 		},
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{ProxyURL: "http://global-proxy.example:8082"})
-	ctx := coreexecutor.WithRequestProxyURL(context.Background(), ambientProxy)
+	ctx := coreexecutor.WithRequestProxyURL(interceptorFixtureContext(), ambientProxy)
 	body := []byte(fmt.Sprintf(`{"model":%q}`, model))
 	_, errMsg := handler.ExecuteModel(ctx, ModelExecutionRequest{
 		EntryProtocol: "openai",
@@ -1132,7 +1132,7 @@ func TestExecuteModelReturnsFilteredHeadersWhenPassthroughDisabled(t *testing.T)
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{PassthroughHeaders: false})
 
-	resp, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "openai",
 		Model:         model,
@@ -1148,7 +1148,7 @@ func TestExecuteModelReturnsFilteredHeadersWhenPassthroughDisabled(t *testing.T)
 		t.Fatalf("Set-Cookie = %q, want filtered", resp.Headers.Get("Set-Cookie"))
 	}
 
-	_, clientHeaders, clientErr := handler.ExecuteWithAuthManager(context.Background(), "openai", model, requestBody, "")
+	_, clientHeaders, clientErr := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", model, requestBody, "")
 	if clientErr != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", clientErr)
 	}
@@ -1176,7 +1176,7 @@ func TestExecuteModelStreamReturnsFilteredHeadersWhenPassthroughDisabled(t *test
 	}
 	handler := newModelExecutionHandler(t, model, executor, &sdkconfig.SDKConfig{PassthroughHeaders: false})
 
-	stream, errMsg := handler.ExecuteModelStream(context.Background(), ModelExecutionRequest{
+	stream, errMsg := handler.ExecuteModelStream(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol: "openai",
 		ExitProtocol:  "openai",
 		Model:         model,

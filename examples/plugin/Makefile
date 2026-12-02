@@ -1,5 +1,6 @@
 EXAMPLES := simple model auth frontend-auth executor protocol-format request-translator request-normalizer response-translator response-normalizer thinking usage cli management-api host-callback host-callback-auth-files host-model-callback claude-web-search-router
 LANGUAGES := go c rust
+QUOTA_PLUGINS := glm-key-quota codex-key-quota deepseek-key-quota
 BIN_DIR := $(CURDIR)/bin
 BUILD_DIR := $(BIN_DIR)/build
 
@@ -19,9 +20,18 @@ RUST_DYLIB_PREFIX := lib
 RUST_DYLIB_EXT := so
 endif
 
-.PHONY: build list clean
+.PHONY: build list clean quota-plugins FORCE
 
 build: $(foreach example,$(EXAMPLES),$(foreach lang,$(LANGUAGES),$(BIN_DIR)/$(example)-$(lang).$(PLUGIN_EXT)))
+
+# The quota implementations are Go-only; GLM uses main_cgo.go in the root module.
+quota-plugins: $(foreach plugin,$(QUOTA_PLUGINS),$(BIN_DIR)/$(plugin).$(PLUGIN_EXT))
+
+$(foreach plugin,$(QUOTA_PLUGINS),$(BIN_DIR)/$(plugin).$(PLUGIN_EXT)): $(BIN_DIR)/%.$(PLUGIN_EXT): FORCE | $(BIN_DIR)
+	cd $*/go && CGO_ENABLED=1 go build -buildvcs=false -buildmode=c-shared -o $(abspath $@) .
+	rm -f $(BIN_DIR)/$*.h
+
+FORCE:
 
 list:
 	@$(foreach example,$(EXAMPLES),$(foreach lang,$(LANGUAGES),echo $(example)/$(lang);))

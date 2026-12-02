@@ -123,7 +123,7 @@ func TestCodexExecutor_BootstrapBuffering_OverloadFailsAttemptWithoutLeakingHand
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err == nil {
 		t.Fatal("expected ExecuteStream to fail the attempt on an overload rejection")
@@ -141,7 +141,7 @@ func TestCodexExecutor_BootstrapBuffering_CapacityFailsAttemptWithoutLeakingHand
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err == nil {
 		t.Fatal("expected ExecuteStream to fail the attempt on a capacity rejection")
@@ -162,7 +162,7 @@ func TestCodexExecutor_BootstrapBuffering_NonOverloadStaysInStream(t *testing.T)
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err != nil {
 		t.Fatalf("non-overload failure must not fail the attempt synchronously: %v", err)
@@ -194,7 +194,7 @@ func TestCodexExecutor_BootstrapBuffering_BufferLimitReleasesStream(t *testing.T
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err != nil {
 		t.Fatalf("expected the stream to be released once the buffer limit is hit: %v", err)
@@ -243,7 +243,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_FrameBudgetReleasesStream(t 
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("the frame budget must release the stream before the overload arrives: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_BudgetBoundaryIsExact(t *tes
 		server := codexWebsocketRawServer(t, frames, codexOverloadEvent)
 		defer server.Close()
 		req, opts := codexWebsocketRequest()
-		result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if result != nil {
 			drainChunks(result)
 		}
@@ -293,7 +293,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_ByteCapOrderingAndSeed(t *te
 		defer server.Close()
 
 		req, opts := codexWebsocketRequest()
-		result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err != nil {
 			t.Fatalf("a message larger than the cap must be released, not admitted: %v", err)
 		}
@@ -314,7 +314,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_ByteCapOrderingAndSeed(t *te
 
 		req, _ := codexWebsocketRequest()
 		opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("openai")}
-		result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err != nil {
 			t.Fatalf("ten messages of cap/8 must exhaust the byte budget: %v", err)
 		}
@@ -338,7 +338,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_BudgetFrameIsNotDropped(t *t
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("unexpected ExecuteStream error: %v", err)
 	}
@@ -372,7 +372,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_SkippedFramesExhaustTheWindo
 			defer server.Close()
 
 			req, opts := codexWebsocketRequest()
-			result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+			result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 			if err != nil {
 				t.Fatalf("the window must release before the overload arrives, got failover: %v", err)
@@ -410,7 +410,7 @@ func TestCodexExecutor_BootstrapBuffering_InStreamDeliveryNeedsRenderedFrames(t 
 
 	req, _ := codexTestRequest()
 	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("openai"), Stream: true}
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("the executor still returns a stream; it is the conductor that cannot commit it: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestCodexExecutor_BootstrapBuffering_NonOverloadTerminalStaysInStream(t *te
 			defer server.Close()
 
 			req, opts := codexTestRequest()
-			result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+			result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 			if err != nil {
 				t.Fatalf("a non-overload terminal failure must not fail the attempt over: %v", err)
@@ -469,7 +469,7 @@ func TestCodexExecutor_BootstrapBuffering_OversizedFrameIsNotAdmitted(t *testing
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("a frame larger than the cap must be released, not admitted: %v", err)
 	}
@@ -491,7 +491,7 @@ func TestCodexExecutor_BootstrapBuffering_ByteCapCountsUpstreamFrames(t *testing
 
 	req, _ := codexTestRequest()
 	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("openai"), Stream: true}
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("ten frames of cap/8 must exhaust the byte budget: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_ByteCapReleasesStream(t *tes
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err != nil {
 		t.Fatalf("the websocket byte cap must release the stream before the overload arrives: %v", err)
@@ -541,7 +541,7 @@ func TestCodexExecutor_BootstrapBuffering_BudgetBoundaryIsExact(t *testing.T) {
 		defer server.Close()
 
 		req, opts := codexTestRequest()
-		_, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		_, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err == nil {
 			t.Fatalf("%d held lines are inside the %d-line budget and must still fail over", codexBootstrapMaxBufferedFrames-1, codexBootstrapMaxBufferedFrames)
 		}
@@ -553,7 +553,7 @@ func TestCodexExecutor_BootstrapBuffering_BudgetBoundaryIsExact(t *testing.T) {
 		defer server.Close()
 
 		req, opts := codexTestRequest()
-		_, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		_, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err == nil {
 			t.Fatalf("%d held lines fill the budget exactly and must still fail over", codexBootstrapMaxBufferedFrames)
 		}
@@ -565,7 +565,7 @@ func TestCodexExecutor_BootstrapBuffering_BudgetBoundaryIsExact(t *testing.T) {
 		defer server.Close()
 
 		req, opts := codexTestRequest()
-		result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err != nil {
 			t.Fatalf("%d held lines exceed the %d-line budget and must release: %v", codexBootstrapMaxBufferedFrames+1, codexBootstrapMaxBufferedFrames, err)
 		}
@@ -586,7 +586,7 @@ func TestCodexExecutor_BootstrapBuffering_EmptyDataFrameDoesNotReleaseStream(t *
 		server := codexSSERawServer(body)
 
 		req, opts := codexTestRequest()
-		result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err == nil {
 			t.Errorf("an empty data frame %q must keep the bootstrap window open", frame)
 		}
@@ -642,7 +642,7 @@ func TestCodexExecutor_BootstrapBuffering_BoundHoldsForEverySSEFraming(t *testin
 			// Chat Completions renders an unrecognised frame as zero chunks, so a bound derived from
 			// the downstream chunk count would never advance here.
 			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("openai"), Stream: true}
-			result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+			result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 			if err != nil {
 				t.Fatalf("the bound must release the stream before the overload arrives, got failover: %v", err)
@@ -670,7 +670,7 @@ func TestCodexExecutor_BootstrapBuffering_ByteCapReleasesStream(t *testing.T) {
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err != nil {
 		t.Fatalf("the byte cap must release the stream before the overload arrives, got failover: %v", err)
@@ -697,7 +697,7 @@ func TestCodexExecutor_BootstrapBuffering_NonContentFramesDoNotReleaseStream(t *
 			defer server.Close()
 
 			req, opts := codexTestRequest()
-			result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+			result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 			if err == nil {
 				t.Fatalf("a %s frame must keep the bootstrap window open", tc.name)
@@ -716,7 +716,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_NonContentFramesDoNotRelease
 	for _, frame := range []string{codexKeepaliveEvent, codexOutputAddedEvent} {
 		server := codexWebsocketServer(t, codexCreatedEvent, codexInProgressEvent, frame, codexOverloadEvent)
 		req, opts := codexWebsocketRequest()
-		result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if err == nil || result != nil {
 			t.Fatalf("frame %s must keep the websocket bootstrap window open", frame)
 		}
@@ -735,7 +735,7 @@ func TestCodexExecutor_BootstrapBuffering_ContentFrameReleasesBeforeOverload(t *
 			defer server.Close()
 
 			req, opts := codexTestRequest()
-			result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+			result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 			if err != nil {
 				t.Fatalf("a %s frame must release the stream, not fail the attempt over: %v", tc.name, err)
 			}
@@ -756,7 +756,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_ContentFrameReleasesBeforeOv
 			defer server.Close()
 
 			req, opts := codexWebsocketRequest()
-			result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+			result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 			if err != nil {
 				t.Fatalf("a %s frame must release the stream, not fail the attempt over: %v", tc.name, err)
 			}
@@ -806,7 +806,7 @@ func TestCodexExecutor_BootstrapBuffering_CancelDuringBootstrapIsNotAnUpstreamFa
 	}()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(ctx, codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(ctx, codexTestAuth(server.URL), req, opts)
 	if result != nil {
 		drainChunks(result)
 	}
@@ -839,7 +839,7 @@ func TestCodexExecutor_BootstrapBuffering_HeartbeatArithmeticPerFraming(t *testi
 		server := codexSSERawServer(strings.Repeat(heartbeat, heartbeats) + overload)
 		defer server.Close()
 		req, opts := codexTestRequest()
-		result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+		result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 		if result != nil {
 			drainChunks(result)
 		}
@@ -866,7 +866,7 @@ func TestCodexExecutor_BootstrapBuffering_ByteCapCountsTranslatedChunks(t *testi
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("two frames whose upstream bytes fit the cap but whose chunks do not must release the stream: %v", err)
 	}
@@ -884,7 +884,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_ByteCapCountsTranslatedChunk
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("two frames whose upstream bytes fit the cap but whose chunks do not must release the stream: %v", err)
 	}
@@ -970,7 +970,7 @@ func TestCodexExecutor_BootstrapBuffering_FlushesInOrderOnFirstOutput(t *testing
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("unexpected ExecuteStream error: %v", err)
 	}
@@ -1010,7 +1010,7 @@ func TestCodexExecutor_BootstrapBuffering_DefaultDisabledPassthrough(t *testing.
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(&config.Config{}).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(&config.Config{}).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("default unbuffered ExecuteStream returned error at call time: %v", err)
 	}
@@ -1039,7 +1039,7 @@ func TestCodexExecutor_BootstrapBuffering_ContextCancelDuringBootstrap(t *testin
 	cancel()
 
 	req, opts := codexTestRequest()
-	_, err := NewCodexExecutor(codexBufferingConfig(true)).ExecuteStream(ctx, codexTestAuth(server.URL), req, opts)
+	_, err := newLegacyCodexProtocolFixture(codexBufferingConfig(true)).ExecuteStream(ctx, codexTestAuth(server.URL), req, opts)
 	if err == nil {
 		t.Fatal("expected an error for a cancelled bootstrap")
 	}
@@ -1053,7 +1053,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_OverloadFailsAttempt(t *test
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err == nil {
 		t.Fatal("expected ExecuteStream to fail the attempt on a websocket overload rejection")
@@ -1071,7 +1071,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_CapacityFailsAttempt(t *test
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err == nil {
 		t.Fatal("expected ExecuteStream to fail the attempt on a websocket capacity rejection")
@@ -1100,7 +1100,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_PrivateHandshakeFramesDoNotE
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err == nil {
 		t.Fatal("expected the overload rejection to be caught past the private handshake frames")
@@ -1118,7 +1118,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_NonOverloadStaysInStream(t *
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 
 	if err != nil {
 		t.Fatalf("non-overload failure must not fail the attempt synchronously: %v", err)
@@ -1146,7 +1146,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_FlushesInOrderOnFirstOutput(
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true)).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("unexpected ExecuteStream error: %v", err)
 	}
@@ -1182,7 +1182,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_DefaultDisabledPassthrough(t
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(&config.Config{}).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(&config.Config{}).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("default unbuffered ExecuteStream returned error at call time: %v", err)
 	}
@@ -1276,7 +1276,7 @@ func executeWebsocketStreamInSession(t *testing.T, frames ...string) (notified b
 	server := codexWebsocketServerHoldingConnection(t, frames...)
 	defer server.Close()
 
-	exec := NewCodexWebsocketsExecutor(codexBufferingConfig(true))
+	exec := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfig(true))
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 
 	const sessionID = "bootstrap-session"
@@ -1428,7 +1428,7 @@ func TestCodexExecutor_BootstrapBuffering_TimeBudgetReleasesStream(t *testing.T)
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("the time budget must release the stream before the overload arrives: %v", err)
 	}
@@ -1477,7 +1477,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_TimeBudgetReleasesStream(t *
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("the time budget must release the stream before the overload arrives: %v", err)
 	}
@@ -1518,7 +1518,7 @@ func TestCodexExecutor_BootstrapBuffering_DisabledTimeBudget(t *testing.T) {
 
 	req, opts := codexTestRequest()
 	cfg := codexBufferingConfigWithTimeout(true, "none")
-	result, err := NewCodexExecutor(cfg).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(cfg).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err == nil {
 		t.Fatal("expected failover error when time budget is disabled")
 	}
@@ -1553,7 +1553,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_DisabledTimeBudget(t *testin
 
 	req, opts := codexWebsocketRequest()
 	cfg := codexBufferingConfigWithTimeout(true, "none")
-	result, err := NewCodexWebsocketsExecutor(cfg).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(cfg).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err == nil {
 		t.Fatal("expected failover error when time budget is disabled")
 	}
@@ -1592,7 +1592,7 @@ func TestCodexExecutor_BootstrapBuffering_DefaultUnsetTimeoutIsUnlimited(t *test
 	req, opts := codexTestRequest()
 	// Unset timeout config: defaults to 0 (unlimited time)
 	cfg := codexBufferingConfig(true)
-	result, err := NewCodexExecutor(cfg).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(cfg).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err == nil {
 		t.Fatal("expected failover error when default timeout is unlimited")
 	}
@@ -1637,7 +1637,7 @@ func TestCodexExecutor_BootstrapBuffering_OverloadDirectlyAfterTimeoutDeliveredI
 	defer server.Close()
 
 	req, opts := codexTestRequest()
-	result, err := NewCodexExecutor(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexProtocolFixture(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("expected stream result without failover when overload arrives after timeout: %v", err)
 	}
@@ -1684,7 +1684,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_OverloadDirectlyAfterTimeout
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("expected stream result without failover when overload arrives after timeout: %v", err)
 	}
@@ -1735,7 +1735,7 @@ func TestCodexWebsocketsExecutor_BootstrapBuffering_StatusBearingErrorAfterTimeo
 	defer server.Close()
 
 	req, opts := codexWebsocketRequest()
-	result, err := NewCodexWebsocketsExecutor(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
+	result, err := newLegacyCodexWebsocketProtocolFixture(codexBufferingConfigWithTimeout(true, "10s")).ExecuteStream(context.Background(), codexTestAuth(server.URL), req, opts)
 	if err != nil {
 		t.Fatalf("expected stream result without failover when status-bearing error arrives after timeout: %v", err)
 	}

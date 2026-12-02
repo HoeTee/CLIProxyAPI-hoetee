@@ -35,6 +35,14 @@ type authFilesPagination struct {
 type diskAuthFileCandidate struct {
 	entry os.DirEntry
 	info  os.FileInfo
+	plan  gin.H
+}
+
+func (candidate diskAuthFileCandidate) name() string {
+	if candidate.plan != nil {
+		return candidate.plan["name"].(string)
+	}
+	return candidate.entry.Name()
 }
 
 var (
@@ -124,15 +132,22 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 		quotaSupportedProviders = host.QuotaSupportedProvidersSet(c.Request.Context())
 	}
 	auths := h.authManager.List()
+	planEntries := h.planAuthFileEntries(nameFilter, authIndexFilter)
 	observedAt := time.Now().UTC()
 	cooldownsKnown := !h.authManager.HomeEnabled()
 	if pagination.enabled {
 		matching := make([]*coreauth.Auth, 0, len(auths))
 		for _, auth := range auths {
-			if !matchesAuthFileLookup(auth, nameFilter, authIndexFilter) || !isAuthFileListable(auth) {
+			if h.isNonCredentialAuth(auth) || !matchesAuthFileLookup(auth, nameFilter, authIndexFilter) || !isAuthFileListable(auth) {
 				continue
 			}
 			matching = append(matching, auth)
+		}
+		protected := make(map[*coreauth.Auth]gin.H, len(planEntries))
+		for _, entry := range planEntries {
+			placeholder := &coreauth.Auth{ID: entry["id"].(string)}
+			matching = append(matching, placeholder)
+			protected[placeholder] = entry
 		}
 		sort.Slice(matching, func(i, j int) bool {
 			return compareAuthFileListOrder(matching[i], matching[j]) < 0
@@ -141,6 +156,10 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 		start, end := pagination.bounds(total)
 		files := make([]gin.H, 0, end-start)
 		for _, auth := range matching[start:end] {
+			if entry := protected[auth]; entry != nil {
+				files = append(files, entry)
+				continue
+			}
 			if entry := h.buildAuthFileEntry(auth, quotaSupportedProviders); entry != nil {
 				entry["cooldowns"] = nil
 				if cooldownsKnown {
@@ -154,7 +173,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 	}
 	files := make([]gin.H, 0, len(auths))
 	for _, auth := range auths {
-		if !matchesAuthFileLookup(auth, nameFilter, authIndexFilter) {
+		if h.isNonCredentialAuth(auth) || !matchesAuthFileLookup(auth, nameFilter, authIndexFilter) {
 			continue
 		}
 		if entry := h.buildAuthFileEntry(auth, quotaSupportedProviders); entry != nil {
@@ -165,6 +184,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			files = append(files, entry)
 		}
 	}
+	files = append(files, planEntries...)
 	sort.Slice(files, func(i, j int) bool {
 		nameI, _ := files[i]["name"].(string)
 		nameJ, _ := files[j]["name"].(string)
@@ -262,7 +282,7 @@ func compareAuthFileListOrder(left, right *coreauth.Auth) int {
 }
 
 func isAuthFileListable(auth *coreauth.Auth) bool {
-	if auth == nil {
+	if auth == nil || coreauth.IsProtectedPlanAuth(auth) {
 		return false
 	}
 	runtimeOnly := isRuntimeOnlyAuth(auth)
@@ -273,11 +293,19 @@ func isAuthFileListable(auth *coreauth.Auth) bool {
 	if path == "" {
 		return runtimeOnly
 	}
-	if _, errStat := os.Stat(path); os.IsNotExist(errStat) && !runtimeOnly &&
-		(auth.Disabled || auth.Status == coreauth.StatusDisabled || strings.EqualFold(strings.TrimSpace(auth.StatusMessage), "removed via management api")) {
+	return !authBackingFileMissing(auth)
+}
+
+func authBackingFileMissing(auth *coreauth.Auth) bool {
+	if auth.AuthSourceKind() != coreauth.AuthSourceFile {
 		return false
 	}
-	return true
+	path := strings.TrimSpace(authAttribute(auth, coreauth.AttributePath))
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return os.IsNotExist(err)
 }
 
 func lockedAuthIndex(auth *coreauth.Auth) string {
@@ -310,11 +338,14 @@ func (h *Handler) lookupAuthFile(name string, authIndex string) (*coreauth.Auth,
 	}
 	if authIndex == "" {
 		if auth, ok := h.authManager.GetByID(name); ok {
+			if coreauth.IsProtectedPlanAuth(auth) || h.isNonCredentialAuth(auth) {
+				return nil, false
+			}
 			return auth, true
 		}
 		auths := h.authManager.List()
 		for _, auth := range auths {
-			if auth != nil && strings.TrimSpace(auth.FileName) == name {
+			if auth != nil && !h.isNonCredentialAuth(auth) && !coreauth.IsProtectedPlanAuth(auth) && strings.TrimSpace(auth.FileName) == name {
 				return auth, true
 			}
 		}
@@ -322,7 +353,7 @@ func (h *Handler) lookupAuthFile(name string, authIndex string) (*coreauth.Auth,
 	}
 	auths := h.authManager.List()
 	for _, auth := range auths {
-		if matchesAuthFileLookup(auth, name, authIndex) {
+		if !h.isNonCredentialAuth(auth) && !coreauth.IsProtectedPlanAuth(auth) && matchesAuthFileLookup(auth, name, authIndex) {
 			return auth, true
 		}
 	}
@@ -337,30 +368,81 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 		return
 	}
 
+	if h.isInternalStateAuthName(name) {
+		c.JSON(404, gin.H{"error": "auth file not found"})
+		return
+	}
+	if strings.HasPrefix(name, "plan:") {
+		service, err := h.PlanService()
+		if err != nil {
+			c.JSON(404, gin.H{"error": "auth file not found"})
+			return
+		}
+		if _, err := service.StoredStatus(strings.TrimPrefix(name, "plan:")); err != nil {
+			c.JSON(404, gin.H{"error": "auth file not found"})
+			return
+		}
+	}
+
 	// Try to find auth ID via authManager
 	var authID string
+	var sourceIDs []string
 	if h.authManager != nil {
 		auths := h.authManager.List()
 		for _, auth := range auths {
-			if auth.FileName == name || auth.ID == name {
+			isSource := coreauth.IsPluginVirtualAuth(auth) && filepath.Base(authAttribute(auth, coreauth.AttributeVirtualSource)) == name
+			if !isSource && auth.FileName != name && auth.ID != name {
+				continue
+			}
+			if h.isNonCredentialAuth(auth) {
+				c.JSON(404, gin.H{"error": "auth file not found"})
+				return
+			}
+			if isSource {
+				sourceIDs = append(sourceIDs, auth.ID)
+			} else if authID == "" {
 				authID = auth.ID
-				break
 			}
 		}
 	}
 
 	if authID == "" {
+		if h != nil && h.cfg != nil && !isUnsafeAuthFileName(name) {
+			full := filepath.Join(h.cfg.AuthDir, name)
+			if _, errStat := os.Stat(full); errStat == nil {
+				if _, errCredential := h.buildAuthFromFileData(full, nil); errCredential != nil {
+					c.JSON(404, gin.H{"error": "auth file not found"})
+					return
+				}
+			}
+		}
 		authID = name // fallback to filename as ID
 	}
 
 	// Get models from registry
 	reg := registry.GetGlobalRegistry()
 	models := reg.GetModelsForClient(authID)
+	if len(sourceIDs) > 0 {
+		models = nil
+		seen := make(map[string]bool)
+		for _, id := range sourceIDs {
+			for _, model := range reg.GetModelsForClient(id) {
+				if !seen[model.ID] {
+					seen[model.ID] = true
+					models = append(models, model)
+				}
+			}
+		}
+		sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	}
 
 	result := make([]gin.H, 0, len(models))
 	for _, m := range models {
 		entry := gin.H{
 			"id": m.ID,
+		}
+		if upstreamID := m.MetadataModelID; upstreamID != "" && upstreamID != m.ID {
+			entry["upstream_id"] = upstreamID
 		}
 		if m.DisplayName != "" {
 			entry["display_name"] = m.DisplayName
@@ -403,10 +485,21 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 		if !strings.HasSuffix(strings.ToLower(name), ".json") {
 			continue
 		}
+		full := filepath.Join(h.cfg.AuthDir, name)
+		if _, errCredential := h.buildAuthFromFileData(full, nil); errCredential != nil {
+			continue
+		}
+		if protectedPlanAuthFile(full, nil) {
+			continue
+		}
 		if info, errInfo := e.Info(); errInfo == nil {
 			matching = append(matching, diskAuthFileCandidate{entry: e, info: info})
 		}
 	}
+	for _, entry := range h.planAuthFileEntries(nameFilter, authIndexFilter) {
+		matching = append(matching, diskAuthFileCandidate{plan: entry})
+	}
+	sort.SliceStable(matching, func(i, j int) bool { return matching[i].name() < matching[j].name() })
 	total := len(matching)
 	start, end := 0, total
 	if pagination.enabled {
@@ -414,6 +507,10 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 	}
 	files := make([]gin.H, 0, end-start)
 	for _, candidate := range matching[start:end] {
+		if candidate.plan != nil {
+			files = append(files, candidate.plan)
+			continue
+		}
 		name := candidate.entry.Name()
 		fileData := gin.H{"name": name, "size": candidate.info.Size(), "modtime": candidate.info.ModTime(), "cooldowns": nil}
 
@@ -479,6 +576,9 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 }
 
 func (h *Handler) buildAuthFileEntry(auth *coreauth.Auth, quotaSupported ...map[string]struct{}) gin.H {
+	if coreauth.IsProtectedPlanAuth(auth) || h.isNonCredentialAuth(auth) {
+		return nil
+	}
 	authFileEntryMu.Lock()
 	defer authFileEntryMu.Unlock()
 	return h.buildAuthFileEntryLocked(auth, quotaSupported...)
@@ -667,6 +767,62 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quotaSupported .
 		"source":         "memory",
 		"size":           int64(0),
 	}
+	entry["protocol"] = strings.TrimSpace(auth.Provider)
+	entry["prefix"] = auth.Prefix
+	if auth.AuthKind() == coreauth.AuthKindOAuth || coreauth.IsPluginVirtualAuth(auth) || auth.OAuthProviderID() != "" {
+		entry["excluded_models"] = authFileModelExclusions(auth.Metadata)
+	}
+	if coreauth.IsPluginVirtualAuth(auth) {
+		source := strings.TrimSpace(authAttribute(auth, coreauth.AttributeVirtualSource))
+		if source == "" {
+			source = strings.TrimSpace(authAttribute(auth, coreauth.AttributePath))
+		}
+		if source != "" {
+			entry["source_name"] = filepath.Base(source)
+			entry["source_auth_id"] = filepath.Base(source)
+			entry["is_plugin_source"] = true
+		}
+	}
+	if route, _ := auth.Metadata["oauth_provider"].(string); route != "" {
+		entry["oauth_provider"] = route
+	}
+	if id, name := auth.OAuthProviderID(), auth.OAuthProviderName(); id != "" {
+		entry["provider_id"], entry["provider_name"] = id, name
+	}
+	if auth.Provider == "codex" && auth.OAuthProviderID() == "" {
+		h.mu.Lock()
+		if h.cfg != nil {
+			if id, policy, err := h.cfg.CodexPolicyForAccount(quotaSetupAccount(auth)); err == nil {
+				name := policy.ProviderName
+				if id != "codex" {
+					pools, _ := h.cfg.CodexPools()
+					name = pools[id].Name
+				}
+				if name == "" {
+					name = "Codex"
+				}
+				entry["provider_id"], entry["provider_name"] = id, name
+			}
+		}
+		h.mu.Unlock()
+	}
+	if auth.OAuthProviderSetupPending() {
+		entry["provider_setup_required"] = true
+	}
+	entry["supports_provider_quota"] = false
+	if id, ok := entry["provider_id"].(string); ok {
+		h.mu.Lock()
+		if h.cfg != nil {
+			if _, _, supported := quotaProvider(id); supported {
+				if scoped, err := quotaScopedConfig(h.cfg, id); err == nil {
+					if policy, errPolicy := scoped.QuotaPolicy(quotaProtocolProvider(id)); errPolicy == nil && policy.AccountID == quotaSetupAccount(auth) {
+						entry["supports_provider_quota"] = true
+					}
+				}
+			}
+		}
+		h.mu.Unlock()
+	}
 	entry["success"] = auth.Success
 	entry["failed"] = auth.Failed
 	entry["recent_requests"] = auth.RecentRequestsSnapshot(time.Now())
@@ -732,8 +888,7 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quotaSupported .
 			entry["size"] = info.Size()
 			entry["modtime"] = info.ModTime()
 		} else if os.IsNotExist(err) {
-			// Hide credentials removed from disk but still lingering in memory.
-			if !runtimeOnly && (auth.Disabled || auth.Status == coreauth.StatusDisabled || strings.EqualFold(strings.TrimSpace(auth.StatusMessage), "removed via management api")) {
+			if auth.AuthSourceKind() == coreauth.AuthSourceFile {
 				return nil
 			}
 			entry["source"] = "memory"

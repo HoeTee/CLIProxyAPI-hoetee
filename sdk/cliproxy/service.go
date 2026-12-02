@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/homeplugins"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
@@ -40,6 +41,10 @@ type Service struct {
 	configRuntimeMu        sync.Mutex
 	executorRegistrationMu sync.Mutex
 	authUpdateMu           sync.Mutex
+	planConnectionMu       sync.Mutex
+	planCatalogMu          sync.RWMutex
+	planCatalogs           map[string][]*ModelInfo
+	codexCatalog           *codexCatalogRuntime
 	authRevisions          map[string]uint64
 	authRegWaitMu          sync.Mutex
 	authRegWaiters         map[string]chan struct{}
@@ -65,7 +70,8 @@ type Service struct {
 	serverOptions []api.ServerOption
 
 	// server is the HTTP API server instance.
-	server *api.Server
+	server       *api.Server
+	glmRateStore *glmrates.Store
 
 	// pprofServer manages the optional pprof HTTP debug server.
 	pprofServer *pprofServer
@@ -134,6 +140,9 @@ type Service struct {
 	homePluginSyncFetch          func(context.Context, sdkpluginstore.PluginSyncRequest) (sdkpluginstore.PluginSyncResponse, error)
 	homePluginDeleteTask         func(context.Context, *config.Config, home.PluginTask) homeplugins.SyncReport
 	antigravityProbeWg           sync.WaitGroup
+	codexQuotaMonitorMu          sync.Mutex
+	codexQuotaMonitorCancel      context.CancelFunc
+	codexQuotaMonitorDone        chan struct{}
 }
 
 // SetResultPolicy sets an execution result policy on the underlying core auth manager.

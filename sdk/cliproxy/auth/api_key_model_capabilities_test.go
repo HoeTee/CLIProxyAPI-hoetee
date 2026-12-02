@@ -34,8 +34,8 @@ func TestAttachResolvedAPIKeyModelInfoUsesSelectedCredential(t *testing.T) {
 	registerCapabilityTestAuth(t, manager, authHigh)
 	registerCapabilityTestAuth(t, manager, authMax)
 
-	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authHigh, "tenant/public-model", "shared-upstream"), "high")
-	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authMax, "tenant/public-model", "shared-upstream"), "max")
+	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authHigh, "tenant-public-model", "shared-upstream"), "high")
+	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authMax, "tenant-public-model", "shared-upstream"), "max")
 }
 
 func TestAttachResolvedAPIKeyModelInfoUsesExactDuplicateCredentialConfig(t *testing.T) {
@@ -60,8 +60,8 @@ func TestAttachResolvedAPIKeyModelInfoUsesExactDuplicateCredentialConfig(t *test
 	registerCapabilityTestAuth(t, manager, authHigh)
 	registerCapabilityTestAuth(t, manager, authMax)
 
-	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authHigh, "tenant/public-model", "shared-upstream"), "high")
-	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authMax, "tenant/public-model", "shared-upstream"), "max")
+	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authHigh, "tenant-public-model", "shared-upstream"), "high")
+	assertResolvedThinkingLevels(t, manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, authMax, "tenant-public-model", "shared-upstream"), "max")
 }
 
 func TestAttachResolvedAPIKeyModelInfoPrefersExactConfiguredSuffix(t *testing.T) {
@@ -79,21 +79,21 @@ func TestAttachResolvedAPIKeyModelInfoPrefersExactConfiguredSuffix(t *testing.T)
 	}}})
 	registerCapabilityTestAuth(t, manager, auth)
 
-	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/public-low", "shared-upstream(low)")
+	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant-public-low", "shared-upstream(low)")
 	assertResolvedThinkingLevels(t, req, "low")
 
-	models, _, _, routing := manager.executionModelCandidatesWithAlias(auth, "tenant/shared-upstream(low)")
+	models, _, _, routing := manager.executionModelCandidatesWithAlias(auth, "tenant-shared-upstream(low)")
 	if len(models) != 1 || models[0] != "shared-upstream(low)" {
 		t.Fatalf("direct suffixed models = %v, want [shared-upstream(low)]", models)
 	}
-	directReq := attachResolvedAPIKeyModelInfo(routing, cliproxyexecutor.Request{}, auth, "tenant/shared-upstream(low)", models[0])
+	directReq := attachResolvedAPIKeyModelInfo(routing, cliproxyexecutor.Request{}, auth, "tenant-shared-upstream(low)", models[0])
 	assertResolvedThinkingLevels(t, directReq, "low")
 
-	aliasModels, _, _, aliasRouting := manager.executionModelCandidatesWithAlias(auth, "tenant/public(low)")
+	aliasModels, _, _, aliasRouting := manager.executionModelCandidatesWithAlias(auth, "tenant-public(low)")
 	if len(aliasModels) != 1 || aliasModels[0] != "alias-upstream(low)" {
 		t.Fatalf("suffixed alias models = %v, want [alias-upstream(low)]", aliasModels)
 	}
-	aliasReq := attachResolvedAPIKeyModelInfo(aliasRouting, cliproxyexecutor.Request{}, auth, "tenant/public(low)", aliasModels[0])
+	aliasReq := attachResolvedAPIKeyModelInfo(aliasRouting, cliproxyexecutor.Request{}, auth, "tenant-public(low)", aliasModels[0])
 	assertResolvedThinkingLevels(t, aliasReq, "low")
 }
 
@@ -113,11 +113,11 @@ func TestAPIKeyModelRoutingClonesPublishedConfig(t *testing.T) {
 
 	auth := configuredCapabilityTestAuth("auth-clone", "key-clone")
 	registerCapabilityTestAuth(t, manager, auth)
-	models, _, _, routing := manager.executionModelCandidatesWithAlias(auth, "tenant/public")
+	models, _, _, routing := manager.executionModelCandidatesWithAlias(auth, "tenant-public")
 	if len(models) != 1 || models[0] != "shared-upstream" {
 		t.Fatalf("cloned execution models = %v, want [shared-upstream]", models)
 	}
-	req := attachResolvedAPIKeyModelInfo(routing, cliproxyexecutor.Request{}, auth, "tenant/public", models[0])
+	req := attachResolvedAPIKeyModelInfo(routing, cliproxyexecutor.Request{}, auth, "tenant-public", models[0])
 	assertResolvedThinkingLevels(t, req, "high")
 }
 
@@ -136,15 +136,15 @@ func TestAPIKeyModelRoutingKeepsOneExecutionSnapshotAcrossReload(t *testing.T) {
 	}
 	manager.SetConfig(buildConfig("high"))
 	registerCapabilityTestAuth(t, manager, auth)
-	models, _, _, oldRouting := manager.executionModelCandidatesWithAlias(auth, "tenant/public")
+	models, _, _, oldRouting := manager.executionModelCandidatesWithAlias(auth, "tenant-public")
 	if len(models) != 1 || models[0] != "shared-upstream" {
 		t.Fatalf("execution models = %v, want [shared-upstream]", models)
 	}
 
 	manager.SetConfig(buildConfig("max"))
-	oldReq := attachResolvedAPIKeyModelInfo(oldRouting, cliproxyexecutor.Request{}, auth, "tenant/public", models[0])
+	oldReq := attachResolvedAPIKeyModelInfo(oldRouting, cliproxyexecutor.Request{}, auth, "tenant-public", models[0])
 	assertResolvedThinkingLevels(t, oldReq, "high")
-	newReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/public", models[0])
+	newReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant-public", models[0])
 	assertResolvedThinkingLevels(t, newReq, "max")
 }
 
@@ -176,18 +176,18 @@ func TestAttachResolvedAPIKeyModelInfoSupportsKeylessOpenAICompatibility(t *test
 		},
 	}
 	registerCapabilityTestAuth(t, manager, auth)
-	models, _, aliasResult, routing := manager.executionModelCandidatesWithAlias(auth, "tenant/public-model")
+	models, _, aliasResult, routing := manager.executionModelCandidatesWithAlias(auth, "tenant-public-model")
 	if len(models) != 2 || models[0] != "shared-upstream" || models[1] != "fallback-upstream" {
 		t.Fatalf("keyless execution models = %v, want [shared-upstream fallback-upstream]", models)
 	}
 	if !aliasResult.ForceMapping || aliasResult.UpstreamModel != "shared-upstream" {
 		t.Fatalf("keyless force mapping result = %+v, want shared-upstream force mapping", aliasResult)
 	}
-	fallbackAliasResult := resolveAttemptAliasResult(routing, auth, "tenant/public-model", "fallback-upstream", aliasResult)
-	if fallbackAliasResult.ForceMapping {
-		t.Fatalf("fallback alias result = %+v, want force mapping disabled", fallbackAliasResult)
+	fallbackAliasResult := resolveAttemptAliasResult(routing, auth, "tenant-public-model", "fallback-upstream", aliasResult)
+	if !fallbackAliasResult.ForceMapping || fallbackAliasResult.OriginalAlias != "tenant-public-model" {
+		t.Fatalf("fallback alias result = %+v, want public prefix mapping", fallbackAliasResult)
 	}
-	req := attachResolvedAPIKeyModelInfo(routing, cliproxyexecutor.Request{}, auth, "tenant/public-model", models[0])
+	req := attachResolvedAPIKeyModelInfo(routing, cliproxyexecutor.Request{}, auth, "tenant-public-model", models[0])
 	assertResolvedThinkingLevels(t, req, "high")
 	info, ok := ResolvedAPIKeyModelInfo(req)
 	if !ok || info == nil || !info.IsCompat {
@@ -205,12 +205,12 @@ func TestAttachResolvedAPIKeyModelInfoBindsUnknownConfiguredCapability(t *testin
 	}}})
 	registerCapabilityTestAuth(t, manager, auth)
 
-	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/unknown-public", "unknown-upstream")
+	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant-unknown-public", "unknown-upstream")
 	info, ok := ResolvedAPIKeyModelInfo(req)
 	if !ok || info == nil || info.UserDefined || info.Thinking != nil {
 		t.Fatalf("ResolvedAPIKeyModelInfo() = (%+v, %t), want authoritative empty capability", info, ok)
 	}
-	fallbackReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/not-configured", "not-configured")
+	fallbackReq := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant-not-configured", "not-configured")
 	if fallbackInfo, fallbackOK := ResolvedAPIKeyModelInfo(fallbackReq); fallbackOK || fallbackInfo != nil {
 		t.Fatalf("unconfigured model info = (%+v, %t), want registry fallback", fallbackInfo, fallbackOK)
 	}

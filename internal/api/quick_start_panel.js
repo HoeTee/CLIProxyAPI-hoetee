@@ -1,0 +1,310 @@
+const quickStartStrings = [
+  ["title", "Quick Start", "快速开始", "快速開始", "Быстрый старт"],
+  ["description", "Choose a model and copy a runnable request for your client.", "选择模型并复制可运行的调用示例。", "選擇模型並複製可執行的呼叫範例。", "Выберите модель и скопируйте готовый запрос."],
+  ["steps", "Setup steps", "接入步骤", "接入步驟", "Подключение"],
+  ["keyStep", "Get a user API key", "获取用户 API Key", "取得使用者 API Key", "Получите ключ пользователя"],
+  ["quotaStep", "Assign quota", "分配额度", "分配額度", "Назначьте квоту"],
+  ["copyStep", "Set the endpoint and run the example", "配置地址并运行示例", "設定網址並執行範例", "Укажите адрес и запустите пример"],
+  ["views", "Quick Start views", "快速开始视图", "快速開始檢視", "Разделы быстрого старта"],
+  ["api", "API examples", "API 调用示例", "API 呼叫範例", "Примеры API"],
+  ["client", "Client configuration", "客户端配置", "用戶端設定", "Настройка клиента"],
+  ["settings", "Connection", "连接设置", "連線設定", "Подключение"],
+  ["provider", "Provider", "供应商", "供應商", "Провайдер"],
+  ["model", "Model ID", "模型 ID", "模型 ID", "ID модели"],
+  ["modelPlaceholder", "Choose or enter a configured model", "选择或填写已配置的模型", "選擇或輸入已設定的模型", "Выберите или введите настроенную модель"],
+  ["modelLoading", "Loading available models…", "正在读取可用模型…", "正在讀取可用模型…", "Загрузка доступных моделей…"],
+  ["modelReadError", "Could not load model suggestions. You can enter a configured model ID.", "无法读取模型建议，可以手动填写已配置的模型 ID。", "無法讀取模型建議，可以手動輸入已設定的模型 ID。", "Не удалось загрузить список моделей. Введите ID настроенной модели."],
+  ["requiredModel", "Choose or enter the model ID to generate an example.", "选择或填写模型 ID 后生成示例。", "選擇或輸入模型 ID 後產生範例。", "Укажите ID модели, чтобы получить пример."],
+  ["invalidModel", "Use a model ID without control characters.", "模型 ID 不能包含控制字符。", "模型 ID 不可包含控制字元。", "ID модели не должен содержать управляющих символов."],
+  ["baseHint", "Enter the API address reachable from your client. The management address is an unverified suggestion.", "填写客户端能访问的模型 API 地址。预填的管理页面地址未经验证。", "填寫用戶端可存取的模型 API 網址。預填的管理頁面網址未經驗證。", "Укажите доступный клиенту адрес API. Адрес панели подставлен без проверки."],
+  ["invalidBase", "Enter an HTTP or HTTPS Base URL without credentials, a query, a fragment or a request endpoint.", "填写 HTTP 或 HTTPS Base URL，去掉凭据、查询参数、片段和具体接口路径。", "填寫 HTTP 或 HTTPS Base URL，移除憑證、查詢參數、片段及具體端點路徑。", "Введите Base URL HTTP или HTTPS без учётных данных, параметров, фрагмента или пути запроса."],
+  ["endpoint", "Request endpoint", "请求端点", "請求端點", "Адрес запроса"],
+  ["stream", "Stream responses", "流式返回", "串流回傳", "Потоковый ответ"],
+  ["connectionHelp", "Find your API address", "如何填写 API 地址", "如何填寫 API 網址", "Как найти адрес API"],
+  ["addressHelp", "On the server, use http://127.0.0.1:8317/v1. On your computer, use an exposed model API or the local port of an SSH tunnel. Your reverse proxy must route /v1.", "在服务器上可用 http://127.0.0.1:8317/v1。从自己电脑调用时，填写已配置的模型 API 公网地址或 SSH 隧道的本地端口。反向代理需转发 /v1。", "在伺服器上可用 http://127.0.0.1:8317/v1。從自己的電腦呼叫時，填寫已設定的模型 API 公開網址或 SSH 通道的本機連接埠。反向代理需轉送 /v1。", "На сервере используйте http://127.0.0.1:8317/v1. На своём компьютере укажите внешний адрес API или локальный порт SSH-туннеля. Прокси должен перенаправлять /v1."],
+  ["languages", "Example language", "示例语言", "範例語言", "Язык примера"],
+  ["streamHelp", "The example prints SSE events as they arrive.", "示例会实时输出收到的 SSE 事件。", "範例會即時輸出收到的 SSE 事件。", "Пример выводит события SSE по мере поступления."],
+  ["copy", "Copy", "复制", "複製", "Копировать"],
+  ["download", "Download", "下载", "下載", "Скачать"],
+  ["copied", "Copied to clipboard.", "已复制到剪贴板。", "已複製到剪貼簿。", "Скопировано в буфер обмена."],
+  ["copyFailed", "Clipboard unavailable. Select the code and copy it manually.", "无法访问剪贴板，请选中代码并手动复制。", "無法存取剪貼簿，請選取程式碼並手動複製。", "Буфер обмена недоступен. Выделите и скопируйте код вручную."],
+  ["downloadReady", "Download prepared.", "已生成下载文件。", "已產生下載檔案。", "Файл подготовлен к скачиванию."],
+  ["protocol", "Protocol details", "协议说明", "通訊協定說明", "Подробности протокола"],
+  ["chatDetail", "Send the model ID shown in the gateway model list.", "使用网关模型列表中显示的模型 ID。", "使用閘道模型清單中顯示的模型 ID。", "Используйте ID модели из списка шлюза."],
+];
+
+consoleRegister(Object.fromEntries(["en", "zh-CN", "zh-TW", "ru"].map((locale, index) => [locale,
+  Object.fromEntries(quickStartStrings.map(row => ["quick." + row[0], row[index + 1]]))])));
+
+const quickStartLanguages = [
+  {id: "curl", label: "curl", filename: "request.sh"},
+  {id: "python", label: "Python", filename: "request.py"},
+  {id: "typescript", label: "TypeScript", filename: "request.ts"},
+  {id: "go", label: "Go", filename: "request.go"},
+];
+
+function quickStartBase(rawBase) {
+  const input = rawBase.trim();
+  const absolute = /^https?:\/\/([^/]+)/i.exec(input);
+  if (!absolute || absolute[1].includes("@") || /[?#\\\p{Cc}]/u.test(input)) return null;
+  let url;
+  try { url = new URL(input); } catch { return null; }
+  if (!url.hostname || url.username || url.password) return null;
+  const path = url.pathname.replace(/\/+$/, "").replace(/[\[\]{}]/g, char => "%" + char.charCodeAt(0).toString(16).toUpperCase());
+  if (/\/(?:chat\/completions|responses|models|management\.html|v0\/management)$/.test(path)) return null;
+  return url.origin + (path.endsWith("/v1") ? path : path + "/v1");
+}
+
+function quickStartRequest(providerID, rawBase, model, useStream) {
+  if (!providerID) return {error: "requiredModel"};
+  const baseURL = quickStartBase(rawBase);
+  if (!baseURL) return {error: "invalidBase"};
+  const stream = Boolean(useStream);
+  const endpoint = baseURL + "/chat/completions";
+  model = model.trim();
+  if (!model) return {baseURL, endpoint, error: "requiredModel"};
+  if (/[\p{Cc}\p{Cs}]/u.test(model)) return {baseURL, endpoint, error: "invalidModel"};
+  const body = {
+    model, messages: [{role: "user", content: "Hello"}], stream,
+    ...(stream ? {stream_options: {include_usage: true}} : {}),
+  };
+  const headers = {"Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json"};
+  return {baseURL, endpoint, model, protocol: "Chat Completions", stream, body, headers};
+}
+
+function quickStartShellQuote(value) {
+  return "'" + value.replace(/'/g, "'\"'\"'") + "'";
+}
+
+function quickStartExample(language, spec) {
+  if (spec.error || !spec.endpoint) return "";
+  const endpoint = JSON.stringify(spec.endpoint);
+  const body = JSON.stringify(spec.body);
+  const bodyLiteral = JSON.stringify(body);
+  // ASCII JSON survives command-line code pages when Bash invokes Windows curl.
+  const shellBody = body.replace(/[\u007f-\uffff]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+  const headers = Object.entries(spec.headers);
+  const quote = quickStartShellQuote;
+  const programs = {
+    curl: () => [
+      '',
+      'curl -X POST --fail-with-body' + (spec.stream ? ' --no-buffer' : '') + ' \\',
+      '  ' + quote(spec.endpoint) + ' \\',
+      '  -H "Authorization: Bearer YOUR_API_KEY" \\',
+      ...headers.map(([name, value]) => '  -H ' + quote(name + ': ' + value) + ' \\'),
+      '  -d ' + quote(shellBody),
+    ],
+    python: () => [
+      'import requests',
+      '',
+      'with requests.post(',
+      '    ' + endpoint + ',',
+      '    data=' + bodyLiteral + '.encode("utf-8"),',
+      '    headers={',
+      '        "Authorization": "Bearer YOUR_API_KEY",',
+      ...headers.map(([name, value]) => '        ' + JSON.stringify(name) + ': ' + JSON.stringify(value) + ','),
+      '    },',
+      '    allow_redirects=False,',
+      ...(spec.stream ? ['    stream=True,'] : []),
+      ') as response:',
+      '    if not 200 <= response.status_code < 300:',
+      '        raise SystemExit(f"HTTP {response.status_code}: {response.text}")',
+      ...(spec.stream ? ['    for line in response.iter_lines(decode_unicode=True):', '        print(line if isinstance(line, str) else line.decode("utf-8"), flush=True)'] : ['    print(response.text)']),
+    ],
+    typescript: () => [
+      'import { stdout } from "node:process";',
+      '',
+      '',
+      'const response: Response = await fetch(' + endpoint + ', {',
+      '  method: "POST",',
+      '  redirect: "manual",',
+      '  headers: {',
+      '    Authorization: "Bearer YOUR_API_KEY",',
+      ...headers.map(([name, value]) => '    ' + JSON.stringify(name) + ': ' + JSON.stringify(value) + ','),
+      '  },',
+      '  body: ' + bodyLiteral + ',',
+      '});',
+      'if (!response.ok) {',
+      '  throw new Error("HTTP " + response.status + ": " + await response.text());',
+      '}',
+      ...(spec.stream ? [
+        'if (!response.body) throw new Error("Missing response stream");',
+        'const reader = response.body.getReader();',
+        'while (true) {',
+        '  const { done, value } = await reader.read();',
+        '  if (done) break;',
+        '  stdout.write(value);',
+        '}',
+      ] : ['stdout.write(await response.text());']),
+    ],
+    go: () => [
+      'package main',
+      '',
+      'import (',
+      '\t"fmt"',
+      '\t"io"',
+      '\t"net/http"',
+      '\t"os"',
+      '\t"strings"',
+      ')',
+      '',
+      'func main() {',
+      '\tif err := run(); err != nil {',
+      '\t\tfmt.Fprintln(os.Stderr, err)',
+      '\t\tos.Exit(1)',
+      '\t}',
+      '}',
+      '',
+      'func run() error {',
+      '\tbody := strings.NewReader(' + bodyLiteral + ')',
+      '\trequest, err := http.NewRequest(http.MethodPost, ' + endpoint + ', body)',
+      '\tif err != nil {',
+      '\t\treturn err',
+      '\t}',
+      '\trequest.Header.Set("Authorization", "Bearer YOUR_API_KEY")',
+      ...headers.map(([name, value]) => '\trequest.Header.Set(' + JSON.stringify(name) + ', ' + JSON.stringify(value) + ')'),
+      '\tclient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {',
+      '\t\treturn http.ErrUseLastResponse',
+      '\t}}',
+      '\tresponse, err := client.Do(request)',
+      '\tif err != nil {',
+      '\t\treturn err',
+      '\t}',
+      '\tdefer func() { _ = response.Body.Close() }()',
+      '\tif response.StatusCode < 200 || response.StatusCode >= 300 {',
+      '\t\tfmt.Fprintln(os.Stderr, response.Status)',
+      '\t\t_, _ = io.Copy(os.Stderr, response.Body)',
+      '\t\treturn fmt.Errorf("request failed")',
+      '\t}',
+      '\t_, err = io.Copy(os.Stdout, response.Body)',
+      '\treturn err',
+      '}',
+    ],
+  };
+  return programs[language]().join("\n") + "\n";
+}
+
+function quickStartClientConfig(spec, providerID, providerName = providerID) {
+  if (spec.error || !spec.endpoint) return "";
+  const provider = providerName;
+  return JSON.stringify({models: [{id: spec.model, name: provider + " · " + spec.model, vendor: provider,
+    url: spec.endpoint, apiKey: "YOUR_API_KEY", supportsToolCall: true}], availableModels: [spec.model]}, null, 2) + "\n";
+}
+
+function quickStartDefaultModel(providerID, models) {
+  const callable = models.filter(model => !/(?:^|[-/])auto-review(?:$|[-/])/.test(model));
+  const candidates = callable.length ? callable : models;
+  const codex = providerID === "codex" || providerID.startsWith("codex-pool-");
+  return (codex && (candidates.find(model => model === "gpt-6.2-sol" || model.endsWith("-gpt-6.2-sol")) ||
+    candidates.find(model => /(?:^|-)gpt-/.test(model)))) || candidates[0] || "";
+}
+
+function PanelQuickStart() {
+  const h = y.createElement;
+  useConsoleLocale();
+  const t = key => consoleText("quick." + key);
+  const connected = Om(state => state.connectionStatus) === "connected";
+  const configuredBase = Om(state => state.apiBase);
+  const inventory = usePanelRead(panelOverviewPath, connected);
+  const [selectedProvider, setProviderID] = y.useState("");
+  const [view, setView] = y.useState("api");
+  const [languageID, setLanguageID] = y.useState("curl");
+  const [modelInput, setModel] = y.useState(null);
+  const [stream, setStream] = y.useState(false);
+  const [baseInput, setBaseInput] = y.useState(() => {
+    const origin = (configuredBase || window.location.origin).replace(/\/v0\/management\/?$/, "");
+    return quickStartBase(origin) || origin;
+  });
+
+  const providers = Object.fromEntries((inventory.data?.providers ?? [])
+    .filter(provider => provider.credentials.some(item => !item.disabled && item.models.length))
+    .map(provider => [provider.id, provider.name || provider.id]));
+  const providerID = selectedProvider || Object.keys(providers)[0] || "";
+  const models = [...new Set((inventory.data?.providers?.find(row => row.id === providerID)?.credentials ?? [])
+    .filter(row => !row.disabled).flatMap(row => row.models ?? []))].sort();
+  const isClient = view === "client";
+  const model = modelInput ?? quickStartDefaultModel(providerID, models);
+  const spec = quickStartRequest(providerID, baseInput, model, !isClient && stream);
+  const language = quickStartLanguages.find(row => row.id === languageID);
+  const filename = isClient ? "models.json" : language.filename;
+  const content = isClient ? quickStartClientConfig(spec, providerID, providers[providerID]) : quickStartExample(languageID, spec);
+  const invalidBase = spec.error === "invalidBase";
+
+
+  y.useEffect(() => {
+    if (inventory.error) consoleNotify("quick.modelReadError", {}, "error");
+  }, [inventory.error]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(content);
+      consoleNotify("quick.copied", {}, "success");
+    } catch {
+      consoleNotify("quick.copyFailed", {}, "error");
+    }
+  }
+
+  function download() {
+    const url = URL.createObjectURL(new Blob([content], {type: "text/plain;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    consoleNotify("quick.downloadReady", {}, "success");
+  }
+
+  return h("div", {className: E9.page + " console-page quick-start"},
+    h("header", {className: "console-page-header quick-start-header"}, h("div", null,
+      h("h1", null, t("title")), h("p", {className: "console-subtitle"}, t("description")))),
+    h("ol", {className: "quick-start-steps", "aria-label": t("steps")},
+      h("li", null, h(Yi, {to: "/clients"}, t("keyStep"))),
+      h("li", null, h(Yi, {to: "/quota"}, t("quotaStep"))),
+      h("li", null, t("copyStep"))),
+    h("nav", {className: "console-tabs quick-start-tabs", "aria-label": t("views")},
+      ["api", "client"].map(id => h("button", {key: id, type: "button", "aria-pressed": view === id, onClick: () => setView(id)}, t(id)))),
+    h("div", {className: "quick-start-grid"},
+      h("section", {className: "console-section quick-start-settings", "aria-label": t("settings")},
+        h("h2", null, t("settings")),
+        h("label", {className: "console-field"}, t("provider"),
+          h("select", {value: providerID, onChange: event => { setProviderID(event.target.value); setModel(null); }},
+            Object.entries(providers).map(([id, label]) => h("option", {key: id, value: id}, label)))),
+        h("label", {className: "console-field"}, t("model"),
+          h("input", {value: model, list: "quick-start-models", placeholder: t("modelPlaceholder"), spellCheck: false,
+            "aria-invalid": spec.error === "invalidModel" || undefined, onChange: event => setModel(event.target.value)}),
+          h("datalist", {id: "quick-start-models"}, models.map(id => h("option", {key: id, value: id})))),
+        inventory.pending && !inventory.data && h("p", {className: "console-help"}, t("modelLoading")),
+        inventory.error && h("p", {className: "console-help"}, t("modelReadError")),
+        h("label", {className: "console-field"}, "API Base URL",
+          h("input", {type: "url", value: baseInput, spellCheck: false, "aria-invalid": invalidBase || undefined,
+            "aria-describedby": invalidBase ? "quick-base-hint quick-base-error" : "quick-base-hint",
+            onChange: event => setBaseInput(event.target.value)})),
+        h("p", {id: "quick-base-hint", className: "console-help"}, t("baseHint")),
+        invalidBase && h("p", {className: "console-inline-error", id: "quick-base-error"}, t("invalidBase")),
+        spec.endpoint && h("div", {className: "quick-start-endpoint"},
+          h("span", {className: "console-help"}, t("endpoint")), h("code", null, "POST " + spec.endpoint)),
+        !isClient && h("label", {className: "quick-start-stream"},
+          h("input", {type: "checkbox", checked: stream, onChange: event => setStream(event.target.checked)}), t("stream")),
+        h("details", {className: "console-diagnostics quick-start-details"},
+          h("summary", null, t("connectionHelp")), h("p", {className: "console-help"}, t("addressHelp")),
+          h("code", null, "ssh -N -L 18317:127.0.0.1:8317 user@server"), " → ", h("code", null, "http://127.0.0.1:18317/v1"))),
+      h("section", {className: "console-section quick-start-example", "aria-label": t(view)},
+        h("div", {className: "quick-start-example-header"},
+          isClient ? h("h2", null, "WorkBuddy / CodeBuddy") : h("div", {className: "quick-start-languages", role: "group", "aria-label": t("languages")},
+            quickStartLanguages.map(row => h("button", {key: row.id, type: "button", className: "console-button",
+              "aria-pressed": row.id === languageID, onClick: () => setLanguageID(row.id)}, row.label))),
+          h("div", {className: "quick-start-actions"},
+            h("button", {type: "button", className: "console-primary", disabled: !content, onClick: copy}, t("copy")),
+            h("button", {type: "button", className: "console-button", disabled: !content, onClick: download}, t("download")))),
+        content ? h("div", {className: "quick-start-code"},
+          h("div", {className: "quick-start-code-header"},
+            h("code", null, isClient ? ".codebuddy/" + filename : filename),
+            !isClient && h("span", {className: "console-help"}, spec.protocol + (spec.stream ? " · SSE" : " · JSON"))),
+          h("pre", {tabIndex: 0, "aria-label": filename}, h("code", null, content)),
+          !isClient && h("footer", {className: "quick-start-code-footer"},
+            languageID === "typescript" && h("span", {className: "console-help"}, "Node.js 22.18+"),
+            spec.stream && h("span", {className: "console-help"}, t("streamHelp")))) :
+          h("div", {className: "console-empty quick-start-empty", role: "status"}, t(spec.error)),
+        h("details", {className: "console-diagnostics quick-start-details"},
+          h("summary", null, t("protocol")), h("p", {className: "console-help"}, t("chatDetail"))))));
+}

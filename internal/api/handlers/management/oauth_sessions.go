@@ -33,13 +33,15 @@ var (
 )
 
 type oauthSession struct {
-	Provider  string
-	Status    string
-	Source    string
-	Metadata  map[string]any
-	Completed bool
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	Provider   string
+	Status     string
+	Source     string
+	Metadata   map[string]any
+	Onboarding *oauthProviderDraft
+	Results    []oauthProviderResult
+	Completed  bool
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
 }
 
 type oauthSessionStore struct {
@@ -204,6 +206,11 @@ func (s *oauthSessionStore) Get(state string) (oauthSession, bool) {
 	s.purgeExpiredLocked(now)
 	session, ok := s.sessions[state]
 	session.Metadata = cloneOAuthSessionMetadata(session.Metadata)
+	session.Results = append([]oauthProviderResult(nil), session.Results...)
+	if session.Onboarding != nil {
+		draft := *session.Onboarding
+		session.Onboarding = &draft
+	}
 	return session, ok
 }
 
@@ -269,9 +276,15 @@ func RegisterPluginOAuthSession(state, provider string, metadata map[string]any)
 	return oauthSessions.RegisterPlugin(state, provider, metadata)
 }
 
-func SetOAuthSessionError(state, message string) { oauthSessions.SetError(state, message) }
+func SetOAuthSessionError(state, message string) {
+	oauthSessions.SetError(state, message)
+	releaseOAuthProviderReservation(state)
+}
 
-func CompleteOAuthSession(state string) { oauthSessions.Complete(state) }
+func CompleteOAuthSession(state string) {
+	oauthSessions.Complete(state)
+	releaseOAuthProviderReservation(state)
+}
 
 func CompleteOAuthSessionsByProvider(provider string) int {
 	return oauthSessions.CompleteProvider(provider, oauthSessionSourceBuiltin)
@@ -315,7 +328,11 @@ func guardOAuthSessionPendingForSave(state, provider string) error {
 // CancelOAuthSession cancels a pending OAuth session by state.
 // Background callback and device-code waiters observe IsOAuthSessionPending as false and exit without saving credentials.
 func CancelOAuthSession(state string) bool {
-	return oauthSessions.Cancel(state)
+	cancelled := oauthSessions.Cancel(state)
+	if cancelled {
+		releaseOAuthProviderReservation(state)
+	}
+	return cancelled
 }
 
 func oauthSessionErrorWithCause(message string, cause error) string {

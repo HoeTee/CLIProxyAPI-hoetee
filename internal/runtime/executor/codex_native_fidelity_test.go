@@ -75,9 +75,9 @@ func testCodexNativeStreamFidelity(t *testing.T, source sdktranslator.Format) {
 						payload = []byte(`{"model":"gpt-5.6-sol","input":[],"parallel_tool_calls":false,"client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":"true"}}`)
 					}
 					cfg := &config.Config{Codex: config.CodexConfig{StreamBootstrapBuffering: buffering, DisableCodexCloaking: true}}
-					executeStream := NewCodexExecutor(cfg).ExecuteStream
+					executeStream := newLegacyCodexProtocolFixture(cfg).ExecuteStream
 					if transport == "websocket" {
-						executeStream = NewCodexWebsocketsExecutor(cfg).ExecuteStream
+						executeStream = newLegacyCodexWebsocketProtocolFixture(cfg).ExecuteStream
 					}
 					result, err := executeStream(context.Background(), codexTestAuth(server.URL), cliproxyexecutor.Request{Model: "gpt-5.6-sol", Payload: payload}, cliproxyexecutor.Options{SourceFormat: source, ResponseFormat: sdktranslator.FormatCodex, Headers: headers, Stream: true})
 					if err != nil {

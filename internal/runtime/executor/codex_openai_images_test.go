@@ -75,7 +75,7 @@ func TestCodexExecutorDirectOpenAIImageGenerationUsesImagesEndpoint(t *testing.T
 		"X-Client-Request-Id":   "client-request-1",
 		"Originator":            "Codex Desktop",
 	})
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	resp, errExecute := executor.Execute(ctx, newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 		Model:   "codex/gpt-image-1.5",
 		Payload: []byte(`{"model":"codex/gpt-image-1.5","prompt":"A cute baby sea otter","n":1,"size":"1024x1024","quality":"high","background":"opaque","output_format":"jpeg","output_compression":70,"moderation":"low","extra":{"preserve":true},"stream":false}`),
@@ -143,7 +143,7 @@ func TestCodexExecutorDirectOpenAIImageGenerationStreamsImagesEndpoint(t *testin
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	stream, errStream := executor.ExecuteStream(context.Background(), newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 		Model:   "gpt-image-2",
 		Payload: []byte(`{"model":"gpt-image-2","prompt":"A cute baby sea otter","partial_images":2}`),
@@ -193,7 +193,7 @@ func TestCodexExecutorDirectOpenAIImageEditUsesImagesEditEndpointForJSON(t *test
 	}))
 	defer server.Close()
 
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, errExecute := executor.Execute(context.Background(), newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 		Model:   "gpt-image-2",
 		Payload: []byte(`{"model":"gpt-image-2","prompt":"Replace the background","images":[{"file_id":"file-abc123"}],"mask":{"file_id":"file-mask123"},"size":"1024x1024","quality":"high","output_format":"png","output_compression":100,"stream":false}`),
@@ -273,7 +273,7 @@ func TestCodexExecutorDirectOpenAIImageEditUsesImagesEditEndpointForMultipart(t 
 
 	opts := codexOpenAIImageTestOptions(codexImagesEditsPath, false)
 	opts.Headers = http.Header{"Content-Type": []string{writer.FormDataContentType()}}
-	executor := NewCodexExecutor(&config.Config{})
+	executor := newLegacyCodexProtocolFixture(&config.Config{})
 	_, errExecute := executor.Execute(context.Background(), newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 		Model:   "codex/gpt-image-1.5",
 		Payload: body.Bytes(),
@@ -349,7 +349,7 @@ func TestCodexExecutorDirectOpenAIImage25Models(t *testing.T) {
 			}))
 			defer server.Close()
 
-			executor := NewCodexExecutor(&config.Config{})
+			executor := newLegacyCodexProtocolFixture(&config.Config{})
 			_, errExecute := executor.Execute(context.Background(), newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 				Model:   model,
 				Payload: []byte(`{"model":"` + model + `","prompt":"draw something"}`),
@@ -382,7 +382,7 @@ func TestCodexExecutorDirectOpenAIImage25Models(t *testing.T) {
 			}))
 			defer server.Close()
 
-			executor := NewCodexExecutor(&config.Config{})
+			executor := newLegacyCodexProtocolFixture(&config.Config{})
 			_, errExecute := executor.Execute(context.Background(), newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 				Model:   model,
 				Payload: []byte(`{"model":"` + model + `","prompt":"edit something","images":[{"file_id":"f1"}]}`),
@@ -415,7 +415,7 @@ func TestCodexExecutorDirectOpenAIImage25Models(t *testing.T) {
 			}))
 			defer server.Close()
 
-			executor := NewCodexExecutor(&config.Config{})
+			executor := newLegacyCodexProtocolFixture(&config.Config{})
 			stream, errStream := executor.ExecuteStream(context.Background(), newCodexOpenAIImageTestAuth(server.URL), cliproxyexecutor.Request{
 				Model:   model,
 				Payload: []byte(`{"model":"` + model + `","prompt":"stream something"}`),

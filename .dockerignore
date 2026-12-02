@@ -42,3 +42,17 @@ bin
 .bmad
 _bmad
 _bmad-output
+
+# Deployment bundles contain private runtime data and image archives.
+/deploy
+/deploy_dir
+/deploy*.tar.gz
+/plugins
+
+# Local previews and generated dependencies are not server build inputs.
+/.tmp*
+/.shipwright
+**/node_modules
+**/__pycache__
+/usage-dashboard/deploy
+/*.exe

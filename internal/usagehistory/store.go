@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,16 +13,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ncruces/go-sqlite3"
 	_ "github.com/ncruces/go-sqlite3/driver"
-	_ "github.com/ncruces/go-sqlite3/embed"
+	"github.com/ncruces/go-sqlite3/vfs"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
 
 const schema = `
-PRAGMA journal_mode = DELETE;
 PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS history_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history_removed_client (client_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS history_request (
   id TEXT PRIMARY KEY,
   at INTEGER NOT NULL,
@@ -46,13 +48,17 @@ CREATE INDEX IF NOT EXISTS history_tokens_at ON history_tokens (at);
 `
 
 type Store struct {
-	db              *sql.DB
-	coverageStart   time.Time
-	incompleteSince atomic.Int64
-	stop            chan struct{}
-	done            chan struct{}
-	closeOnce       sync.Once
-	closeErr        error
+	db                      *sql.DB
+	reader                  *sql.DB
+	coverageStart           time.Time
+	incompleteSince         atomic.Int64
+	identityIncompleteSince atomic.Int64
+	billingIncompleteSince  atomic.Int64
+	billingSequence         atomic.Uint64
+	stop                    chan struct{}
+	done                    chan struct{}
+	closeOnce               sync.Once
+	closeErr                error
 }
 
 type ImportedUsage struct {
@@ -60,6 +66,13 @@ type ImportedUsage struct {
 	At                                      time.Time
 	ClientID, Provider, Model               string
 	InputTokens, OutputTokens, CachedTokens *int64
+}
+
+// MarkClientRemoved retains the historical facts while removing a client from reports.
+// Reports show the client's history whenever the ID has a current registration.
+func (s *Store) MarkClientRemoved(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO history_removed_client (client_id) VALUES (?)`, id)
+	return err
 }
 
 func Open(path string) (*Store, error) {
@@ -73,20 +86,123 @@ func Open(path string) (*Store, error) {
 	if err = file.Close(); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite3", path)
+	dsn, err := historyDSN(path, false)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	store, err := openStore(db)
+	store, walSupported, err := initializeHistoryWriter(db, vfs.SupportsFileLocking && vfs.SupportsSharedMemory, openStore)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
+	}
+	if walSupported {
+		if err = store.openReader(path); err != nil {
+			return nil, errors.Join(err, store.Close())
+		}
 	}
 	return store, nil
 }
 
+func initializeHistoryWriter(db *sql.DB, walSupported bool, initialize func(*sql.DB) (*Store, error)) (*Store, bool, error) {
+	if !walSupported {
+		if err := useDeleteJournal(db, "shared-memory WAL is unsupported by this build"); err != nil {
+			return nil, false, err
+		}
+	}
+	store, err := initialize(db)
+	if err != nil && walSupported && errors.Is(err, sqlite3.IOERR_SHMMAP) {
+		// A restored WAL database can require mapping before schema initialization.
+		// Retry only this capability failure; other I/O errors retain their cause.
+		if fallbackErr := useDeleteJournal(db, "shared-memory WAL mapping is unavailable during startup"); fallbackErr != nil {
+			return nil, false, errors.Join(err, fallbackErr)
+		}
+		walSupported = false
+		store, err = initialize(db)
+	}
+	return store, walSupported, err
+}
+
+// historyDSN applies connection-local settings again whenever the pool reconnects.
+func historyDSN(path string, readOnly bool) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	filename := (&url.URL{Path: filepath.ToSlash(absolute)}).EscapedPath()
+	params := url.Values{"_pragma": {"busy_timeout(5000)"}, "_txlock": {"deferred"}}
+	if readOnly {
+		params.Set("mode", "ro")
+		params.Add("_pragma", "query_only(1)")
+	}
+	return "file:" + filename + "?" + params.Encode(), nil
+}
+
+func (s *Store) openReader(path string) error {
+	var mode string
+	if err := s.db.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+		return fmt.Errorf("enable usage history WAL: %w", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		return useDeleteJournal(s.db, "WAL journal mode was not accepted")
+	}
+	// The capability constants do not reflect older Windows kernels lacking
+	// memory placeholders. A committed page write verifies real WAL mapping.
+	if _, err := s.db.Exec("UPDATE history_meta SET value=value WHERE key='coverage_start'"); err != nil {
+		if errors.Is(err, sqlite3.IOERR_SHMMAP) {
+			return useDeleteJournal(s.db, "shared-memory WAL mapping is unavailable")
+		}
+		return fmt.Errorf("verify usage history WAL write: %w", err)
+	}
+	dsn, err := historyDSN(path, true)
+	if err != nil {
+		return err
+	}
+	reader, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return err
+	}
+	reader.SetMaxOpenConns(1)
+	if err := reader.Ping(); err != nil {
+		return errors.Join(fmt.Errorf("open usage history reader: %w", err), reader.Close())
+	}
+	s.reader = reader
+	return nil
+}
+
+func useDeleteJournal(db *sql.DB, reason string) error {
+	// Startup only: discard any failed WAL state before changing locking mode.
+	db.SetMaxIdleConns(0)
+	db.SetMaxIdleConns(1)
+	// EXCLUSIVE can read a cold WAL database without shared-memory mapping.
+	if _, err := db.Exec("PRAGMA locking_mode=EXCLUSIVE"); err != nil {
+		return fmt.Errorf("prepare usage history fallback lock: %w", err)
+	}
+	var mode string
+	modeErr := db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode)
+	_, unlockErr := db.Exec("PRAGMA locking_mode=NORMAL")
+	if err := errors.Join(modeErr, unlockErr); err != nil {
+		return fmt.Errorf("restore usage history DELETE journal: %w", err)
+	}
+	if !strings.EqualFold(mode, "delete") {
+		return fmt.Errorf("usage history fallback requires DELETE journal, got %q", mode)
+	}
+	log.WithField("reason", reason).Warn("usage history: WAL unavailable; management reads share the writer connection and can delay request recording")
+	return nil
+}
+
+func (s *Store) readDB() *sql.DB {
+	if s.reader != nil {
+		return s.reader
+	}
+	return s.db
+}
+
 func openStore(db *sql.DB) (*Store, error) {
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + billingSchema + identitySchema); err != nil {
 		return nil, fmt.Errorf("initialize usage history: %w", err)
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO history_meta VALUES ('coverage_start', ?)`, time.Now().UnixMilli()); err != nil {
@@ -101,6 +217,16 @@ func openStore(db *sql.DB) (*Store, error) {
 	}
 	s := &Store{db: db, coverageStart: time.UnixMilli(started).UTC(), stop: make(chan struct{}), done: make(chan struct{})}
 	s.incompleteSince.Store(incomplete)
+	var identityIncomplete int64
+	if err := db.QueryRow(`SELECT COALESCE((SELECT value FROM history_meta WHERE key = 'identity_incomplete_since'), 0)`).Scan(&identityIncomplete); err != nil {
+		return nil, err
+	}
+	s.identityIncompleteSince.Store(identityIncomplete)
+	var billingSequence uint64
+	if err := db.QueryRow(`SELECT COALESCE((SELECT value FROM history_meta WHERE key = 'billing_sequence'), 0)`).Scan(&billingSequence); err != nil {
+		return nil, err
+	}
+	s.billingSequence.Store(billingSequence)
 	if err := s.prune(time.Now()); err != nil {
 		return nil, err
 	}
@@ -112,7 +238,11 @@ func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.stop)
 		<-s.done
-		s.closeErr = s.db.Close()
+		s.persistIdentityHealth()
+		if s.reader != nil {
+			s.closeErr = s.reader.Close()
+		}
+		s.closeErr = errors.Join(s.closeErr, s.db.Close())
 	})
 	return s.closeErr
 }
@@ -135,12 +265,17 @@ func (s *Store) retention() {
 
 func (s *Store) prune(now time.Time) error {
 	cutoff := now.UTC().AddDate(0, -13, 0).UnixMilli()
-	_, err := s.db.Exec(`DELETE FROM history_tokens WHERE at < ?;`, cutoff)
+	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`DELETE FROM history_request WHERE at < ?;`, cutoff)
-	return err
+	defer rollbackQuery(tx)
+	for _, table := range []string{"history_tokens", "history_request", "history_identity"} {
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE at < ?", cutoff); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func providerID(provider string) string {
@@ -153,8 +288,11 @@ func providerID(provider string) string {
 }
 
 func (s *Store) RecordRequest(result usage.HistoryResult) {
-	_, err := s.db.Exec(`INSERT INTO history_request VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+	_, err := s.db.Exec(`INSERT INTO history_request VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET outcome=excluded.outcome, status_code=excluded.status_code, model=excluded.model, provider=excluded.provider WHERE history_request.outcome='pending' AND history_request.client_id=excluded.client_id`,
 		"live:"+result.ID, result.At.UnixMilli(), result.ClientID, providerID(result.Provider), result.Model, result.Outcome, result.StatusCode)
+	if err == nil && result.TraceID != "" {
+		_, err = s.db.Exec(`INSERT INTO history_execution VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET trace_id=excluded.trace_id`, "live:"+result.ID, result.TraceID)
+	}
 	s.recordHealth(result.At, err)
 }
 
@@ -185,6 +323,7 @@ func (s *Store) recordHealth(at time.Time, err error) {
 		}
 		return
 	}
+	s.persistIdentityHealth()
 	if since := s.incompleteSince.Load(); since != 0 {
 		if _, err := s.db.Exec(`INSERT OR IGNORE INTO history_meta VALUES ('incomplete_since', ?)`, since); err != nil {
 			log.WithError(err).Debug("usage history: could not save coverage status")

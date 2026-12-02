@@ -21,7 +21,7 @@ func TestResolvedAPIKeyModelInfoPropagatesIsCompat(t *testing.T) {
 	auth := configuredCapabilityTestAuth("compat-auth", "compat-key")
 	registerCapabilityTestAuth(t, manager, auth)
 
-	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant/deepseek-alias", "deepseek-upstream")
+	req := manager.attachResolvedAPIKeyModelInfo(cliproxyexecutor.Request{}, auth, "tenant-deepseek-alias", "deepseek-upstream")
 	info, ok := ResolvedAPIKeyModelInfo(req)
 	if !ok || info == nil || !info.IsCompat {
 		t.Fatalf("ResolvedAPIKeyModelInfo() = (%+v, %t), want IsCompat=true", info, ok)

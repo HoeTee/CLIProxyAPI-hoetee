@@ -221,7 +221,7 @@ func TestHandlerModelRouterDirectExecutorRunsAfterAuthInterceptor(t *testing.T) 
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetPluginHost(host)
 
-	body, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
+	body, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}
@@ -261,15 +261,15 @@ func TestHandlerModelRouterPluginExecutorFailsClosedWhenHomeEnabled(t *testing.T
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	handler.SetModelRouterHost(host)
 
-	body, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", originalModel, []byte(`{"model":"home-plugin-route"}`), "")
+	body, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(`{"model":"home-plugin-route"}`), "")
 	if body != nil || errMsg == nil || errMsg.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("ExecuteWithAuthManager() = %q, %#v; want 503", body, errMsg)
 	}
-	body, _, errMsg = handler.ExecuteCountWithAuthManager(context.Background(), "openai", originalModel, []byte(`{"model":"home-plugin-route"}`), "")
+	body, _, errMsg = handler.ExecuteCountWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(`{"model":"home-plugin-route"}`), "")
 	if body != nil || errMsg == nil || errMsg.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("ExecuteCountWithAuthManager() = %q, %#v; want 503", body, errMsg)
 	}
-	data, _, errors := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", originalModel, []byte(`{"model":"home-plugin-route","stream":true}`), "")
+	data, _, errors := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(`{"model":"home-plugin-route","stream":true}`), "")
 	if data != nil {
 		t.Fatalf("ExecuteStreamWithAuthManager() data = %v, want nil", data)
 	}
@@ -294,7 +294,7 @@ func TestHandlerModelRouterRequiresPluginExecutorHost(t *testing.T) {
 		},
 	})
 
-	_, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
+	_, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
 	if errMsg == nil || errMsg.StatusCode != http.StatusBadGateway {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v, want BadGateway", errMsg)
 	}
@@ -314,7 +314,7 @@ func TestHandlerModelRouterCanTargetPluginExecutorWithoutChangingModel(t *testin
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 
-	body, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "claude", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
+	body, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "claude", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteWithAuthManager() error = %+v", errMsg)
 	}
@@ -346,7 +346,7 @@ func TestHandlerModelRouterRoutesCountBeforeRequestDetails(t *testing.T) {
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 
-	body, _, errMsg := handler.ExecuteCountWithAuthManager(context.Background(), "claude", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
+	body, _, errMsg := handler.ExecuteCountWithAuthManager(interceptorFixtureContext(), "claude", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
 	if errMsg != nil {
 		t.Fatalf("ExecuteCountWithAuthManager() error = %+v", errMsg)
 	}
@@ -366,7 +366,7 @@ func TestHandlerModelRouterRoutesCountBeforeRequestDetails(t *testing.T) {
 
 func TestRouteModelDoesNotFallbackWhenSkipUnsupported(t *testing.T) {
 	host := &handlerRouterOnlyTestHost{hasRouters: true}
-	resp, ok := routeModel(context.Background(), host, pluginapi.ModelRouteRequest{RequestedModel: "model"}, "origin-plugin")
+	resp, ok := routeModel(interceptorFixtureContext(), host, pluginapi.ModelRouteRequest{RequestedModel: "model"}, "origin-plugin")
 	if ok || resp.Handled {
 		t.Fatalf("routeModel() = %#v, %v; want unhandled when skip is unsupported", resp, ok)
 	}
@@ -380,7 +380,7 @@ func TestApplyModelRouterSkipsHostsWithoutRouters(t *testing.T) {
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 
-	got := handler.applyModelRouter(context.Background(), "openai", "model", []byte(`{"model":"model"}`), false, modelExecutionOptions{})
+	got := handler.applyModelRouter(interceptorFixtureContext(), "openai", "model", []byte(`{"model":"model"}`), false, modelExecutionOptions{})
 	if got.ExecutorPluginID != "" {
 		t.Fatalf("applyModelRouter() = %#v, want no routing decision", got)
 	}
@@ -413,7 +413,7 @@ func TestApplyModelRouterSkipsHostWithoutDetector(t *testing.T) {
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 
-	got := handler.applyModelRouter(context.Background(), "openai", "model", []byte(`{"model":"model"}`), false, modelExecutionOptions{})
+	got := handler.applyModelRouter(interceptorFixtureContext(), "openai", "model", []byte(`{"model":"model"}`), false, modelExecutionOptions{})
 	if got.ExecutorPluginID != "" || got.Provider != "" {
 		t.Fatalf("applyModelRouter() = %#v, want no routing decision", got)
 	}
@@ -456,7 +456,7 @@ func TestHandlerModelRouterRoutesStreamBeforeRequestDetails(t *testing.T) {
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 
-	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q,"stream":true}`, originalModel)), "")
+	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q,"stream":true}`, originalModel)), "")
 	var gotPayload bool
 	for range dataChan {
 		gotPayload = true
@@ -491,7 +491,7 @@ func TestPrepareStreamModelRouteReusesDecisionDuringExecution(t *testing.T) {
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 	body := []byte(`{"model":"prepared-router-model","stream":true}`)
-	ctx, routedToPlugin := handler.PrepareStreamModelRoute(context.Background(), "openai", model, body)
+	ctx, routedToPlugin := handler.PrepareStreamModelRoute(interceptorFixtureContext(), "openai", model, body)
 	if !routedToPlugin {
 		t.Fatal("PrepareStreamModelRoute() did not detect plugin executor route")
 	}
@@ -522,7 +522,7 @@ func TestExecuteModelStreamDoesNotReusePreparedRouteWhenRouterPluginSkipped(t *t
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
 	body := []byte(`{"model":"prepared-router-model","stream":true}`)
-	ctx, routedToPlugin := handler.PrepareStreamModelRoute(context.Background(), "openai-response", originalModel, body)
+	ctx, routedToPlugin := handler.PrepareStreamModelRoute(interceptorFixtureContext(), "openai-response", originalModel, body)
 	if !routedToPlugin {
 		t.Fatal("PrepareStreamModelRoute() did not detect plugin executor route")
 	}
@@ -554,7 +554,7 @@ func TestExecuteModelPropagatesRouterSkipPluginID(t *testing.T) {
 	routerHost := &handlerModelRouterTestHost{hasRouters: true}
 	handler.SetPluginHost(routerHost)
 
-	resp, errMsg := handler.ExecuteModel(context.Background(), ModelExecutionRequest{
+	resp, errMsg := handler.ExecuteModel(interceptorFixtureContext(), ModelExecutionRequest{
 		EntryProtocol:      "openai",
 		ExitProtocol:       "openai",
 		Model:              model,
@@ -613,7 +613,7 @@ func TestHandlerModelRouterProviderRouteUsesAuthManager(t *testing.T) {
 	handler.SetModelRouterHost(host)
 	handler.AuthManager = coreauth.NewManager(nil, nil, nil)
 
-	_, _, errMsg := handler.ExecuteWithAuthManager(context.Background(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
+	_, _, errMsg := handler.ExecuteWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q}`, originalModel)), "")
 	// The empty AuthManager has no claude auth, so execution surfaces an auth selection error
 	// rather than succeeding. The point is that the request reached the AuthManager path.
 	if errMsg == nil {
@@ -737,7 +737,7 @@ func TestStreamWithPluginExecutorExitsOnContextCancel(t *testing.T) {
 	}
 	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	handler.SetModelRouterHost(host)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(interceptorFixtureContext())
 	cancel()
 
 	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(ctx, "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q,"stream":true}`, originalModel)), "")
@@ -798,7 +798,7 @@ func TestStreamWithPluginExecutorReturnedHeadersImmutableAfterReturn(t *testing.
 		},
 	})
 
-	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q,"stream":true}`, originalModel)), "")
+	dataChan, upstreamHeaders, errChan := handler.ExecuteStreamWithAuthManager(interceptorFixtureContext(), "openai", originalModel, []byte(fmt.Sprintf(`{"model":%q,"stream":true}`, originalModel)), "")
 	dataDone := make(chan struct{})
 	go func() {
 		defer close(dataDone)
@@ -840,7 +840,7 @@ func TestQueryFromContextNilURLDoesNotPanic(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = &http.Request{Header: make(http.Header)}
-	ctx := context.WithValue(context.Background(), "gin", c)
+	ctx := context.WithValue(interceptorFixtureContext(), "gin", c)
 	if got := queryFromContext(ctx); got != nil {
 		t.Fatalf("queryFromContext() = %#v, want nil when URL is nil", got)
 	}

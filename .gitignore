@@ -31,6 +31,10 @@ auths/*
 
 # Documentation
 docs/*
+!docs/tenant-usage.md
+!docs/api-reference_CN.md
+!docs/deepseek-extractor_CN.md
+!docs/adr/
 AGENTS.md
 CLAUDE.md
 GEMINI.md
@@ -67,3 +71,6 @@ docker-compose.override.yml
 
 # Local LLM Wiki vault
 .llm-wiki
+
+# Local deployment archives may contain credentials and runtime data.
+/deploy*.tar.gz

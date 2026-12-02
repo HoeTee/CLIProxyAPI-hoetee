@@ -118,7 +118,7 @@ func TestResponsesWebsocketHomeSelectedAuthCallbackPinsAndReusesFirstSelection(t
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -2932,7 +2932,7 @@ func TestResponsesWebsocketTimelineRecordsDisconnectEvent(t *testing.T) {
 	logsDir := t.TempDir()
 
 	timelineCh := make(chan string, 1)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", func(c *gin.Context) {
 		source, errSource := requestlogging.NewFileBodySourceInDir(logsDir, "websocket-timeline-test")
 		if errSource != nil {
@@ -2997,7 +2997,7 @@ func TestResponsesWebsocketMirrorsUpstreamMessageTooBigDisconnect(t *testing.T) 
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			h := NewOpenAIResponsesAPIHandler(base)
 
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 			server := httptest.NewServer(router)
 			defer server.Close()
@@ -3046,7 +3046,7 @@ func TestResponsesWebsocketSendsJSONErrorOnUpstreamCyberPolicyDisconnect(t *test
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
 
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -3141,7 +3141,7 @@ func TestResponsesWebsocketHidesNonClientUpstreamDisconnectErrors(t *testing.T) 
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			h := NewOpenAIResponsesAPIHandler(base)
 
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 			server := httptest.NewServer(router)
 			defer server.Close()
@@ -3193,7 +3193,7 @@ func TestResponsesWebsocketExposesCyberPolicyRegardlessOfStatus(t *testing.T) {
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			h := NewOpenAIResponsesAPIHandler(base)
 
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 			server := httptest.NewServer(router)
 			defer server.Close()
@@ -3234,7 +3234,7 @@ func TestResponsesWebsocketExposesTerminalOAuthError(t *testing.T) {
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
 
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -3391,7 +3391,7 @@ func TestResponsesWebsocketCodexWebsocketPassthroughPassesCompactedRequestWithou
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
 	firstRequest := []byte(`{"type":"response.create","model":"test-model","input":[{"type":"message","role":"user","content":"first"}]}`)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -3470,7 +3470,7 @@ func TestResponsesWebsocketXAIWebsocketPassthroughKeepsNativeIncrementalRequest(
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -3568,7 +3568,7 @@ func TestResponsesWebsocketFullRequestCanRouteFromNativeWebsocketToBuiltInProvid
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	base.SetModelRouterHost(&websocketProviderRouteHost{})
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -3649,7 +3649,7 @@ func TestResponsesWebsocketHidesProviderRouteAuthFailure(t *testing.T) {
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	base.SetModelRouterHost(&websocketProviderRouteHost{})
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -3716,7 +3716,7 @@ func TestResponsesWebsocketDeltaRouteToBuiltInProviderRequiresFullReplay(t *test
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	base.SetModelRouterHost(&websocketProviderRouteHost{})
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -3779,7 +3779,7 @@ func TestResponsesWebsocketClosesForHTTPReplayWhenWebsocketEligibilityChanges(t 
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -3905,7 +3905,7 @@ func TestResponsesWebsocketRejectsUnknownPreviousResponseOnNewSocket(t *testing.
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -3981,7 +3981,7 @@ func TestResponsesWebsocketClosesAfterNonRetryableClientError(t *testing.T) {
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -4057,7 +4057,7 @@ func TestResponsesWebsocketExposesItemNotPersistedAndRecoversOnReconnect(t *test
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -4215,7 +4215,7 @@ func TestResponsesWebsocketSwitchesPinnedAuthAcrossProviders(t *testing.T) {
 
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			h := NewOpenAIResponsesAPIHandler(base)
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 			server := httptest.NewServer(router)
@@ -4460,7 +4460,7 @@ func TestResponsesWebsocketPrewarmPreservesCompactedFollowup(t *testing.T) {
 			registry.GetGlobalRegistry().RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: "prewarm-prefix-model"}})
 			t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
 			h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 			server := httptest.NewServer(router)
 			defer server.Close()
@@ -4613,7 +4613,7 @@ func TestResponsesWebsocketPrewarmHandledLocallyForSSEUpstream(t *testing.T) {
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -4720,7 +4720,7 @@ func TestResponsesWebsocketMidConnectionPrewarmHandledLocallyForSSEUpstream(t *t
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -4862,7 +4862,7 @@ func TestResponsesWebsocketMidConnectionPrewarmEmptyInputFollowupForSSEUpstream(
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -4945,7 +4945,7 @@ func TestResponsesWebsocketMidConnectionIncrementalPrewarmHandledLocallyForSSEUp
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -5082,7 +5082,7 @@ func TestResponsesWebsocketMergesTranscriptForNonPassthroughUpstream(t *testing.
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -5159,7 +5159,7 @@ func TestResponsesWebsocketUsesObservedCompactionResponseForReplay(t *testing.T)
 			t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
 
 			h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 			server := httptest.NewServer(router)
 			defer server.Close()
@@ -5230,7 +5230,7 @@ func TestResponsesWebsocketRetainsObservedCompactionAcrossSubsequentTurns(t *tes
 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
 
 	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5351,7 +5351,7 @@ func TestResponsesWebsocketUsesObservedCompactionResponseForPluginRouteOverride(
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	base.SetModelRouterHost(pluginHost)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5420,7 +5420,7 @@ func TestResponsesWebsocketPluginSwitchDoesNotInheritObservedCompaction(t *testi
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
 	base.SetModelRouterHost(pluginHost)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5523,7 +5523,7 @@ func TestResponsesWebsocketProviderRoutePinsCompactionAuth(t *testing.T) {
 		targetModel:    "target-model",
 	})
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5595,7 +5595,7 @@ func TestResponsesWebsocketSuccessiveCompactionsInSameSession(t *testing.T) {
 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
 
 	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5691,7 +5691,7 @@ func TestResponsesWebsocketUsesObservedCompactionResponseForHomeRuntimeAuth(t *t
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5787,7 +5787,7 @@ func TestResponsesWebsocketProviderRouteSwitchDoesNotInheritCompaction(t *testin
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	base.SetModelRouterHost(routerHost)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5872,7 +5872,7 @@ func TestResponsesWebsocketProviderRouteSwitchBackDoesNotInheritStaleCompaction(
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	base.SetModelRouterHost(routerHost)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -5955,7 +5955,7 @@ func TestResponsesWebsocketProviderRouteIgnoresResidualPinnedAuth(t *testing.T) 
 		targetModel:    "target-model",
 	})
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -6031,7 +6031,7 @@ func TestResponsesWebsocketPluginToProviderOverrideSwitch(t *testing.T) {
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	base.SetModelRouterHost(multiRouter)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -6147,7 +6147,7 @@ func TestResponsesWebsocketDoesNotInjectPreviousResponseIDWhenPendingToolOutputM
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -6232,7 +6232,7 @@ func TestResponsesWebsocketStripsGenerateWhenWebsocketAttemptFallsBackToHTTP(t *
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -6353,7 +6353,7 @@ func TestResponsesWebsocketPinsOnlyWebsocketCapableAuth(t *testing.T) {
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -6422,7 +6422,7 @@ func TestResponsesWebsocketUsesNativeIncrementalAfterPinningWebsocketAuthFromMix
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -6516,7 +6516,7 @@ func TestResponsesWebsocketReplaysImmediatelyAfterPinnedAuthFailure(t *testing.T
 
 			base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 			h := NewOpenAIResponsesAPIHandler(base)
-			router := gin.New()
+			router := newAttributedCaptureRouter()
 			router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 			server := httptest.NewServer(router)
@@ -6730,7 +6730,7 @@ func TestResponsesWebsocketReleasesPinnedAuthAfterStreamClosed408(t *testing.T) 
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 
 	server := httptest.NewServer(router)
@@ -7002,7 +7002,7 @@ func TestResponsesWebsocketCompactionResetsTurnStateOnCustomToolTranscriptReplac
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	router.POST("/v1/responses/compact", h.Compact)
 
@@ -7106,7 +7106,7 @@ func TestResponsesWebsocketCompactionResetsTurnStateOnTranscriptReplacement(t *t
 
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
-	router := gin.New()
+	router := newAttributedCaptureRouter()
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	router.POST("/v1/responses/compact", h.Compact)
 

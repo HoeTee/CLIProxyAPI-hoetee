@@ -331,7 +331,13 @@ type RemoteManagement struct {
 	DisableAutoUpdatePanel bool `yaml:"disable-auto-update-panel"`
 	// PanelGitHubRepository overrides the GitHub repository used to fetch the management panel asset.
 	// Accepts either a repository URL (https://github.com/org/repo) or an API releases endpoint.
-	PanelGitHubRepository string `yaml:"panel-github-repository"`
+	PanelGitHubRepository string          `yaml:"panel-github-repository"`
+	ConsoleBranding       ConsoleBranding `yaml:"console-branding"`
+}
+
+type ConsoleBranding struct {
+	Title string `yaml:"title" json:"title"`
+	Logo  string `yaml:"logo" json:"logo"`
 }
 
 // QuotaExceeded defines the behavior when API quota limits are exceeded.
@@ -780,6 +786,8 @@ func (m GeminiModel) GetThinking() *registry.ThinkingSupport { return m.Thinking
 // OpenAICompatibility represents the configuration for OpenAI API compatibility
 // with external providers, allowing model aliases to be routed through OpenAI API format.
 type OpenAICompatibility struct {
+	ProviderID   string `yaml:"provider-id,omitempty" json:"-"`
+	CreatedOrder uint64 `yaml:"created-order,omitempty" json:"-"`
 	// Name is the identifier for this OpenAI compatibility configuration.
 	Name string `yaml:"name" json:"name"`
 
@@ -790,7 +798,7 @@ type OpenAICompatibility struct {
 	// Disabled prevents this provider from being used for routing.
 	Disabled bool `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 
-	// Prefix optionally namespaces model aliases for this provider (e.g., "teamA/kimi-k2").
+	// Prefix optionally namespaces model aliases for this provider (e.g., "teamA-kimi-k2").
 	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
 
 	// BaseURL is the base URL for the external OpenAI-compatible API endpoint.

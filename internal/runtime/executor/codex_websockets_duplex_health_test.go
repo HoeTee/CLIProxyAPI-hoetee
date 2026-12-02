@@ -45,7 +45,7 @@ func TestCodexDuplexConnectionTimeoutDoesNotCoolHealthyAccount(t *testing.T) {
 	cfg.CodexResponseSteering = true
 	manager := auth.NewManager(nil, nil, nil)
 	manager.SetConfig(cfg)
-	manager.RegisterExecutor(NewCodexAutoExecutor(cfg))
+	manager.RegisterExecutor(newLegacyCodexAutoProtocolFixture(cfg))
 	id, model := "duplex-health-account", "duplex-health-model"
 	_, err := manager.Register(context.Background(), &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{"api_key": "test-key", "base_url": upstream.URL, "websockets": "true"}})
 	if err != nil {
@@ -57,7 +57,7 @@ func TestCodexDuplexConnectionTimeoutDoesNotCoolHealthyAccount(t *testing.T) {
 	defer cancel()
 	input := make(chan core.WebsocketInput, 1)
 	ctx = core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input)
-	stream, err := manager.ExecuteStream(ctx, []string{"codex"}, core.Request{Model: model, Payload: []byte(`{"model":"duplex-health-model","input":[]}`)}, core.Options{SourceFormat: translator.FromString("codex"), Metadata: map[string]any{core.ExecutionSessionMetadataKey: "duplex-health-session"}})
+	stream, err := manager.ExecuteStream(ctx, []string{"codex"}, core.Request{Model: model, Payload: []byte(`{"model":"duplex-health-model","input":[]}`)}, core.Options{SourceFormat: translator.FromString("codex"), Metadata: map[string]any{"client_id": "legacy-protocol-fixture", core.ExecutionSessionMetadataKey: "duplex-health-session"}})
 	if err != nil {
 		t.Fatal(err)
 	}

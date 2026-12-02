@@ -2,6 +2,7 @@ package cliproxy
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -171,21 +172,68 @@ func (s *Service) registerModelsForAuthBatch(ctx context.Context, auths []*corea
 	if s == nil || s.coreManager == nil || len(auths) == 0 {
 		return
 	}
-	tasks := make([]modelRegistrationTask, 0, len(auths))
+	for _, group := range s.modelRegistrationAuthGroups(auths) {
+		tasks := make([]modelRegistrationTask, 0, len(group.auths))
+		for _, auth := range group.auths {
+			authForRegistration := auth.Clone()
+			tasks = append(tasks, modelRegistrationTask{
+				phase:    modelRegistrationPhase(authForRegistration),
+				category: modelRegistrationCategory(authForRegistration),
+				run: func(compatCache *openAICompatibilityRegistrationCache) {
+					s.completeModelRegistrationForAuthWithCache(ctx, authForRegistration, compatCache)
+				},
+			})
+		}
+		s.runModelRegistrationTasks(ctx, tasks)
+	}
+}
+
+type modelRegistrationAuthGroup struct {
+	owner string
+	order uint64
+	auths []*coreauth.Auth
+}
+
+func (s *Service) modelRegistrationAuthGroups(auths []*coreauth.Auth) []modelRegistrationAuthGroup {
+	s.cfgMu.RLock()
+	cfg := s.cfg
+	s.cfgMu.RUnlock()
+	groups := make([]modelRegistrationAuthGroup, 0)
+	byOwner := make(map[string]int)
 	for _, auth := range auths {
 		if auth == nil {
 			continue
 		}
-		authForRegistration := auth.Clone()
-		tasks = append(tasks, modelRegistrationTask{
-			phase:    modelRegistrationPhase(authForRegistration),
-			category: modelRegistrationCategory(authForRegistration),
-			run: func(compatCache *openAICompatibilityRegistrationCache) {
-				s.completeModelRegistrationForAuthWithCache(ctx, authForRegistration, compatCache)
-			},
-		})
+		provider := auth.Provider
+		if key := strings.TrimSpace(auth.Attributes["provider_key"]); key != "" {
+			provider = key
+		}
+		owner := s.modelOwnerForAuth(auth, provider)
+		index, exists := byOwner[owner]
+		if !exists {
+			index = len(groups)
+			byOwner[owner] = index
+			order := uint64(0)
+			if cfg != nil {
+				order = cfg.ProviderCreationOrder(owner)
+			}
+			if order == 0 {
+				order = auth.OAuthProviderCreationOrder()
+			}
+			groups = append(groups, modelRegistrationAuthGroup{owner: owner, order: order})
+		}
+		groups[index].auths = append(groups[index].auths, auth)
 	}
-	s.runModelRegistrationTasks(ctx, tasks)
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].order != groups[j].order {
+			return groups[i].order != 0 && (groups[j].order == 0 || groups[i].order < groups[j].order)
+		}
+		return groups[i].owner < groups[j].owner
+	})
+	for i := range groups {
+		sort.Slice(groups[i].auths, func(a, b int) bool { return groups[i].auths[a].ID < groups[i].auths[b].ID })
+	}
+	return groups
 }
 
 func (s *Service) runModelRegistrationTasks(ctx context.Context, tasks []modelRegistrationTask) {

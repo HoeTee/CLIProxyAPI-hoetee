@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -154,19 +155,38 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		return
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if WriteConfig(h.configFilePath, body) != nil {
+	cfg.PreserveProviderIdentities(h.cfg)
+	if errNames := h.validateProviderNamespaces(&cfg, nil); errNames != nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "invalid_config", "message": errNames.Error()})
+		return
+	}
+	if errTransition := config.ValidateQuotaPolicyTransition(h.runtimeConfig, &cfg); errTransition != nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{"error": errTransition.Error()})
+		return
+	}
+	if config.SaveConfigPreserveComments(h.configFilePath, &cfg) != nil {
+		h.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": "failed to write config"})
 		return
 	}
 	// Reload into handler to keep memory in sync
 	newCfg, err := config.LoadConfig(h.configFilePath)
 	if err != nil {
+		h.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "reload_failed", "message": err.Error()})
 		return
 	}
 	h.cfg = newCfg
-	c.JSON(http.StatusOK, gin.H{"ok": true, "changed": []string{"config"}})
+	snapshot := h.reloadSnapshotConfigLocked()
+	savedRevision := quotaConfigRevision(newCfg)
+	h.mu.Unlock()
+	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
+	h.mu.Lock()
+	appliedRevision := quotaConfigRevision(h.runtimeConfig)
+	h.mu.Unlock()
+	c.JSON(http.StatusOK, gin.H{"ok": true, "changed": []string{"config"}, "saved_revision": savedRevision, "applied_revision": appliedRevision})
 }
 
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
