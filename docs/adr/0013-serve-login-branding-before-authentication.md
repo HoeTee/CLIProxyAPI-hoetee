@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Recorded 2026-12-02.
+Accepted. Recorded 2026-12-02. [ADR 0016](0016-render-console-branding-with-the-document.md) replaces the login rendering decision and preserves the API contracts in this record.
 
 ## Context
 

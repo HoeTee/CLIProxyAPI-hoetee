@@ -18,5 +18,7 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0012](0012-strip-codex-location-at-egress.md) | Strip structured location and client origin information from Codex egress | Accepted | 2026-12-02 |
 | [0013](0013-serve-login-branding-before-authentication.md) | Serve login branding before authentication | Accepted | 2026-12-02 |
 | [0015](0015-meter-ark-seedream-afp.md) | Meter Ark Seedream image generation in AFP | Accepted | 2026-12-02 |
+| [0016](0016-render-console-branding-with-the-document.md) | Render console branding with the document | Accepted | 2026-12-03 |
+| [0017](0017-edit-ark-allocations-in-quota-console.md) | Edit Ark allocations in Quotas and allocations | Accepted | 2026-12-03 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

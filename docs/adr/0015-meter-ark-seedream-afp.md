@@ -26,6 +26,8 @@ Store the reservation and its billing projection in one database transaction. A 
 
 The gateway can admit only a known per-output price. A successful managed request for one URL image charges 60 AFP at the current official rate. SQLite history is required for dispatch. Local reservations provide protection between upstream reads, which can include other usage on the same account.
 
+Administrators edit per-user allocations and monitor upstream quota in Quotas and Allocations. [ADR 0017](0017-edit-ark-allocations-in-quota-console.md) defines the shared settings and refresh behavior.
+
 ## Evidence
 
 - [Controlled gateway fixture](../../internal/api/ark_seedream_e2e_test.go)
