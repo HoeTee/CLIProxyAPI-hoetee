@@ -2,9 +2,13 @@ package management
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,19 +17,28 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
+
+func arkProvider(cfg *config.Config, id string) *config.OpenAICompatibility {
+	if cfg == nil || cfg.Home.Enabled {
+		return nil
+	}
+	for i := range cfg.OpenAICompatibility {
+		entry := &cfg.OpenAICompatibility[i]
+		if entry.ProviderKey() == id && entry.Protocol == arkplan.Protocol && entry.ArkPlan != nil {
+			return entry
+		}
+	}
+	return nil
+}
 
 func (h *Handler) arkUpstream(c *gin.Context) (*config.Config, *config.OpenAICompatibility) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg != nil && !h.cfg.Home.Enabled {
-		cfg := h.cfg.CloneForRuntime()
-		for i := range cfg.OpenAICompatibility {
-			entry := &cfg.OpenAICompatibility[i]
-			if entry.ProviderKey() == c.Param("provider") && entry.ArkPlan != nil {
-				return cfg, entry
-			}
-		}
+	cfg := h.cfg.CloneForRuntime()
+	h.mu.Unlock()
+	if entry := arkProvider(cfg, c.Param("provider")); entry != nil {
+		return cfg, entry
 	}
 	c.JSON(http.StatusNotFound, gin.H{"error": "Ark upstream not found"})
 	return nil, nil
@@ -37,18 +50,27 @@ func (h *Handler) GetArkUpstreamStatus(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	h.arkStatus(c, cfg, entry)
+	h.arkStatus(c, cfg, entry, nil)
 }
 
-func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
-	if cfg.ArkRuntime == nil {
+func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility, refresh *arkplan.RefreshResult) {
+	if cfg.ArkRuntime == nil || cfg.ArkRuntime() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark status unavailable"})
 		return
 	}
 	runtime := cfg.ArkRuntime()
 	now := time.Now()
-	observation, state := runtime.Status(*entry.ArkPlan, now)
-	status := gin.H{"unit": arkplan.Unit, "state": state, "observation": observation, "allocations": entry.ArkPlan.Allocations}
+	observation, state, latest := runtime.QuotaStatus(*entry.ArkPlan, now)
+	policy := entry.ArkPlan.UnknownQuota
+	if policy == "" {
+		policy = "deny"
+	}
+	status := gin.H{"provider": entry.ProviderKey(), "unit": arkplan.Unit, "state": state, "observation": observation,
+		"allocations": entry.ArkPlan.Allocations, "latest_refresh": latest, "disabled": entry.Disabled,
+		"unknown_quota": policy}
+	if refresh != nil {
+		status["refresh"] = refresh
+	}
 	if runtime.RateAt != nil {
 		if rate, available := runtime.RateAt(now); available {
 			status["rate"] = rate
@@ -76,12 +98,12 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
 	ctx := c.Request.Context()
 	switch c.Param("operation") {
 	case "refresh-quota":
-		if cfg.ArkRuntime == nil {
+		if cfg.ArkRuntime == nil || cfg.ArkRuntime() == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark quota service unavailable"})
 			return
 		}
-		_ = cfg.ArkRuntime().Refresh(ctx, *entry.ArkPlan, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
-		h.arkStatus(c, cfg, entry)
+		result := cfg.ArkRuntime().RefreshResult(ctx, *entry.ArkPlan, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
+		h.arkStatus(c, cfg, entry, &result)
 	case "sync-official-rates":
 		h.mu.Lock()
 		store := h.officialRateStore
@@ -97,6 +119,115 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported Ark upstream operation"})
 	}
+}
+
+// preserveArkAllocations keeps compatibility and raw YAML saves outside the allocation write path.
+func preserveArkAllocations(next, previous *config.Config) error {
+	previousEntries := make(map[string]config.OpenAICompatibility)
+	if previous != nil {
+		for _, entry := range previous.OpenAICompatibility {
+			previousEntries[entry.ProviderKey()] = entry
+		}
+	}
+	for i := range next.OpenAICompatibility {
+		entry := &next.OpenAICompatibility[i]
+		old, exists := previousEntries[entry.ProviderKey()]
+		if exists && ((old.Protocol == arkplan.Protocol) != (entry.Protocol == arkplan.Protocol)) {
+			return fmt.Errorf("provider %q cannot switch to or from the Ark protocol", entry.Name)
+		}
+		if entry.ArkPlan == nil {
+			continue
+		}
+		plan := *entry.ArkPlan
+		plan.Allocations = nil
+		if old.ArkPlan != nil {
+			plan.Allocations = maps.Clone(old.ArkPlan.Allocations)
+		}
+		entry.ArkPlan = &plan
+	}
+	return nil
+}
+
+func (h *Handler) PatchArkAllocation(c *gin.Context) {
+	var change struct {
+		Expected json.RawMessage `json:"expected_allocation"`
+		Amount   json.RawMessage `json:"allocation"`
+	}
+	if c.ShouldBindJSON(&change) != nil || len(change.Expected) == 0 || len(change.Amount) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide expected_allocation and allocation"})
+		return
+	}
+	var expected, amount *quotameter.Amount
+	if json.Unmarshal(change.Expected, &expected) != nil || json.Unmarshal(change.Amount, &amount) != nil ||
+		(expected != nil && *expected < 0) || (amount != nil && *amount < 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "allocation must be null or a non-negative AFP decimal with up to nine fractional digits"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	providerID, clientID := c.Param("provider"), c.Param("client")
+	snapshot, saved := h.saveArkAllocation(c, providerID, clientID, expected, amount)
+	if !saved {
+		return
+	}
+	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
+	h.mu.Lock()
+	entry := arkProvider(h.runtimeConfig, providerID)
+	applied := entry != nil && arkAllocationMatches(entry.ArkPlan.Allocations, clientID, amount)
+	h.mu.Unlock()
+	if !applied {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "saved to config.yaml but the allocation is not active in the running service"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"provider": providerID, "client": clientID, "allocation": amount})
+}
+
+func arkAllocationMatches(allocations map[string]quotameter.Amount, id string, expected *quotameter.Amount) bool {
+	current, found := allocations[id]
+	if expected == nil {
+		return !found
+	}
+	return found && current == *expected
+}
+
+func (h *Handler) saveArkAllocation(c *gin.Context, providerID, clientID string, expected, amount *quotameter.Amount) (configReloadSnapshot, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	previous := h.cfg
+	next := previous.CloneForRuntime()
+	entry := arkProvider(next, providerID)
+	if entry == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Ark upstream not found"})
+		return configReloadSnapshot{}, false
+	}
+	if h.configReloadHook == nil || (h.configReloadReady != nil && !h.configReloadReady()) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration reload is not ready; retry shortly"})
+		return configReloadSnapshot{}, false
+	}
+	plan := entry.ArkPlan
+	_, allocated := plan.Allocations[clientID]
+	clientExists := slices.ContainsFunc(next.Clients, func(client config.ClientConfig) bool { return client.ID == clientID })
+	if !clientExists && (amount != nil || !allocated) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Ark allocation client not found"})
+		return configReloadSnapshot{}, false
+	}
+	if !arkAllocationMatches(plan.Allocations, clientID, expected) {
+		c.JSON(http.StatusConflict, gin.H{"error": "allocation changed, reload the current value before editing"})
+		return configReloadSnapshot{}, false
+	}
+	if amount == nil {
+		delete(plan.Allocations, clientID)
+	} else {
+		if plan.Allocations == nil {
+			plan.Allocations = make(map[string]quotameter.Amount)
+		}
+		plan.Allocations[clientID] = *amount
+	}
+	h.cfg = next
+	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
+	if !saved {
+		h.cfg = previous
+	}
+	return snapshot, saved
 }
 
 func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {

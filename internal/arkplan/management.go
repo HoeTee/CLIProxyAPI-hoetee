@@ -69,6 +69,9 @@ func managementCall(ctx context.Context, client *http.Client, ak, sk, action, bo
 		return fmt.Errorf("%s could not reach Ark management", action)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%s authentication failed (HTTP %d)", action, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s returned HTTP %d", action, resp.StatusCode)
 	}
@@ -80,8 +83,19 @@ func managementCall(ctx context.Context, client *http.Client, ak, sk, action, bo
 		}
 		Result json.RawMessage
 	}
-	if err != nil || len(raw) > maxResponseBytes || json.Unmarshal(raw, &envelope) != nil ||
-		envelope.ResponseMetadata.Error != nil || len(envelope.Result) == 0 || json.Unmarshal(envelope.Result, result) != nil {
+	if err != nil || len(raw) > maxResponseBytes || json.Unmarshal(raw, &envelope) != nil {
+		return fmt.Errorf("%s returned an invalid management response", action)
+	}
+	if apiError := envelope.ResponseMetadata.Error; apiError != nil {
+		code := strings.ToLower(apiError.Code)
+		for _, category := range []string{"accessdenied", "unauthorized", "invalidaccesskey", "signature", "authentication", "forbidden"} {
+			if strings.Contains(code, category) {
+				return fmt.Errorf("%s authentication failed", action)
+			}
+		}
+		return fmt.Errorf("%s reported a management error", action)
+	}
+	if len(envelope.Result) == 0 || json.Unmarshal(envelope.Result, result) != nil {
 		return fmt.Errorf("%s returned an invalid management response", action)
 	}
 	return nil

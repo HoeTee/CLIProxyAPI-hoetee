@@ -792,6 +792,9 @@ func shouldPruneNestedMappingKeys(path []string) bool {
 	}
 	parent := path[len(path)-2]
 	last := path[len(path)-1]
+	if path[0] == "openai-compatibility" && path[1] == "ark-plan" {
+		return true
+	}
 	if path[0] == "clients" && path[1] == "quotas" {
 		return true
 	}

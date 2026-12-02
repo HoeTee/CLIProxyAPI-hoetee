@@ -1,3 +1,4 @@
+const arkProtocol = "ark-agent-plan";
 const quotaProviders = [
   {id: "codex", tab: "codex", name: "Codex", icon: "C", unit: "Credits", fields: [["weekly-credits", "weekly-credits", "quota.weekly_limit_credits"]]},
   {id: "deepseek", tab: "DeepSeek", name: "DeepSeek", icon: "D", unit: "CNY", fields: [["limit-cny", "limit-cny", "quota.lifetime_limit_cny"]]},
@@ -130,7 +131,7 @@ function ProviderCreatePicker({groups, onChoose, text}) {
     }},
     create("option", {value: ""}, consoleText("providers.chooseNewType")),
     create("option", {value: "glm-coding-plan"}, "GLM Coding Plan"),
-    create("option", {value: arkProtocol}, "Ark Agent Plan · Personal Large"),
+    create("option", {value: arkProtocol}, "Ark Agent Plan · Personal Large · " + arkText("Image generation", "图片生成")),
     groups.map(group => create("option", {key: group.id, value: group.id}, text("providersPage.providerNames." + group.id)))));
 }
 
@@ -442,6 +443,7 @@ function PanelManagedQuotaPage() {
     navigate("/quota?" + new URLSearchParams({...selection, provider: providerID, ...next}));
   }
   const provider = item ? localizedQuotaProvider(item) : null;
+  const ark = provider?.kind === arkProtocol;
   const managed = Boolean(provider?.fields.length);
   const result = usePanelRead(managed ? "/provider-quota-policies/" + encodeURIComponent(provider.id) : "", connected && managed, 10000);
   const state = {...result, data: managed && result.data?.provider === provider.id ? result.data : null};
@@ -478,14 +480,14 @@ function PanelManagedQuotaPage() {
     create("span", {className: "console-help"}, consoleText("quota.userCount",{count:consoleNumber(filtered.length)})));
   return create("div", {className: E9.page + " console-page", "data-managed-quota": providerID},
     create(ConsolePageHeader, {title: consoleText("quota.quota_allocation"),
-      action: create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected})}),
+      action: !ark && create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected})}),
     catalog.error && create(PanelNote, {error: true}, consoleText("users.providerReadFailed")),
     catalog.plan?.error && create(PanelNote, {error: true}, consoleText("codex.unavailable")),
     overview.error && create(PanelNote, {error: true}, consoleText("quota.could_not_refresh_the_provider_overview")),
     providers.length > 0 && create("nav", {className: "console-tabs", "aria-label": consoleText("quota.model_services")},
-      providers.map(item => create(y.Fragment, {key: item.id}, button(item.name, providerID === item.id, () => select({provider: item.id, view: "overall", client: ""}))))),
+      providers.map(item => create(y.Fragment, {key: item.id}, button(item.name, providerID === item.id, () => select({provider: item.id, view: "overall", client: "", tenant: ""}))))),
     provider?.id === "codex" && provider.planConnections?.length > 0 && create(CodexPlanQuotaStatus, {connections: provider.planConnections}),
-    selection.provider === "other" ? create(Dee, {}) : !managed ?
+    selection.provider === "other" ? create(Dee, {}) : ark ? create(ArkQuotaPage, {key: provider.id, provider, connected, selection, select}) : !managed ?
       ((catalog.pending || overview.pending) && !item ? create(PanelNote, null, consoleText("quota.loading_quota_status")) :
         !provider ? create(PanelNote, null, consoleText(selection.provider ? "quota.providerUnavailable" : "quota.noConfiguredProviders")) :
         create(PanelSection, {title: provider.name},
