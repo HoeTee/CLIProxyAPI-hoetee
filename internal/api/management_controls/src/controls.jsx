@@ -11,7 +11,7 @@ const periods = [['today', 'history.today'], ['7d', 'history.days7'], ['30d', 'h
 let observer, media;
 const item = row => ({id: row.client_id, label: (row.user_name || row.display_name || row.client_id) + ' · ' + row.client_id});
 
-function Filters({filters = {}, providers = [], tenants = [], selectedUser = null,
+function Filters({filters = {}, tenants = [], selectedUser = null,
   onChange, loadUsers, scopeKey = '', contextNote = '', mode, locale, text, reportSearchError}) {
   const latest = useRef(loadUsers); latest.current = loadUsers;
   const number = new Intl.NumberFormat(locale);
@@ -50,8 +50,6 @@ function Filters({filters = {}, providers = [], tenants = [], selectedUser = nul
       </SegmentedControl><span className="ax-management-range-note">{text("history.beijingTime")}</span>
     </div>
     <div className="ax-management-fields">
-      <div className="ax-management-field"><Selector label={text("history.filterProvider")} options={providers}
-        value={filters.provider || ''} onChange={provider => change({provider})} size="lg" width="100%" /></div>
       <div className="ax-management-field"><Selector label={text("history.filterTenant")} options={tenants}
         value={filters.attribution === 'unknown' ? '__unknown__' : filters.tenant || ''}
         onChange={tenant => change(tenant === '__unknown__' ? {tenant: '', attribution: 'unknown'} : {tenant, attribution: ''})}

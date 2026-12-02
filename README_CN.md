@@ -142,6 +142,12 @@ docker compose -f docker-compose.yaml ps
 
 管理页面路径是 `/management.html`，API Base URL 的路径是 `/v1`。从自己电脑访问远程服务器时，使用服务器 IP，不使用 `localhost`；当前服务器的完整地址见部署说明。
 
+根目录的 [`docker-compose.yml`](docker-compose.yml) 是维护入口。准备新的部署包时，从仓库根目录生成两份服务器启动文件，把 `-image` 设为包里实际导出的镜像标签。
+
+```bash
+go run ./cmd/render-deploy-compose -image cli-proxy-api:v0.0.3
+```
+
 ## 使用本地源码构建镜像并启动
 
 以下命令适用于 WSL/Linux Bash，在仓库根目录执行。Windows 上先启动 Docker Desktop，并使用 Linux 容器。
@@ -164,11 +170,13 @@ docker compose ps
 docker compose logs -f --tail 100 cli-proxy-api
 ```
 
-`cli-proxy-api` 是 Compose 服务名；`cli-proxy-api:v0.0.0` 是镜像名称和标签。版本号放在 `CLI_PROXY_IMAGE` 中，不要将服务名写成 `cli-proxy-api-v0.0.0`。切换到新终端后，先重新设置同一个 `CLI_PROXY_IMAGE`。
+`cli-proxy-api` 是 Compose 服务名。`cli-proxy-api:v0.0.0` 是镜像名称和标签。把 `CLI_PROXY_IMAGE` 保存到 `.env` 可在不同终端复用。Compose 构建默认以镜像标签作为程序版本，需要单独指定版本时设置 `VERSION`。
 
 PowerShell 中将 `export` 那一行替换为 `$env:CLI_PROXY_IMAGE = 'cli-proxy-api:v0.0.0'`，其余 Docker 命令相同。
 
 启动后打开 [管理页面](http://localhost:8317/management.html)，使用现有管理密钥登录。日志界面按 `Ctrl+C` 只会退出日志查看，服务继续在后台运行。
+
+在「版本信息」查看部署镜像和程序构建信息，也可修改管理台左上角的标题和图标。标题与图标保存在网关配置的 `remote-management.console-branding` 中。
 
 更新源码后，重复 `build` 和 `up`。停止服务使用：
 
@@ -195,6 +203,8 @@ Docker Compose 将查询用 SQLite 数据库存放在 `usage-history` 数据卷�
 按客户端归集用量需要使用 `config.yaml` 的 `clients` 或在面板新建客户端。GLM、DeepSeek 和受管 Codex 必须使用有稳定 `client_id` 的客户端；旧全局 `api-keys` 不能绕过受管额度。其他供应商保留原有鉴权兼容。面板签发的 Key 只显示一次，配置文件保存它的 SHA-256 摘要。
 
 ### 三个服务的额度与接入
+
+DeepSeek 提取器的环境变量、费率来源与 Codex 模型目录实现见 [DeepSeek 提取器配置与数据来源](docs/deepseek-extractor_CN.md)。
 
 - GLM 使用积分：共享滑动 5 小时池和套餐周池，分别配置每个用户的分配。每笔消耗满 5 小时恢复，周边界跟随已核验的套餐周期。
 - Codex 使用 Credits：配置总周额度及每个用户的周分配，同时检查实际账号套餐状态。Pro 100 美元不推算固定周 Credits，也不新增 5 小时池。
@@ -234,6 +244,8 @@ go run ./cmd/quota-migrate --provider deepseek --ledger /backup/deepseek-usage.n
 ## 贡献
 
 欢迎贡献！请随时提交 Pull Request。
+
+动手前请阅读[项目设计偏好](DESIGN.md)，并查阅与本次改动相关的[架构决策记录](docs/adr/README.md)。
 
 1. Fork 仓库
 2. 创建您的功能分支（`git checkout -b feature/amazing-feature`）

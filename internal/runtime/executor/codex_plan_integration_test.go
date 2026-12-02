@@ -37,8 +37,9 @@ type officialPlanFixtureTransport func(*http.Request) (*http.Response, error)
 func (f officialPlanFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+	for _, test := range []struct{ stream, localWindow bool }{{false, false}, {true, false}, {true, true}} {
+		stream := test.stream
+		t.Run(fmt.Sprintf("stream=%t/local-window=%t", stream, test.localWindow), func(t *testing.T) {
 			const model = "gpt-6.1-sol"
 			const subject = "official-plan-verified-fixture"
 			const clientID = "oaiapp_official_plan_fixture"
@@ -51,6 +52,9 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 			var grants, signingKeys, catalogs, generations atomic.Int32
 			reset := time.Now().UTC().Truncate(time.Second).Add(6 * 24 * time.Hour)
 			quotaHeaders := http.Header{"X-Codex-Primary-Window-Minutes": {"10080"}, "X-Codex-Primary-Used-Percent": {"10"}, "X-Codex-Primary-Reset-At": {fmt.Sprint(reset.Unix())}}
+			if test.localWindow {
+				quotaHeaders = nil
+			}
 			sign := func(claims map[string]any) string {
 				header, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "fixture-rsa"})
 				payload, _ := json.Marshal(claims)
@@ -112,6 +116,10 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 					if r.Header.Get("Chatgpt-Account-Id") != "" {
 						return nil, fmt.Errorf("legacy backend-api account headers entered the official Plan flow")
 					}
+					if gjson.GetBytes(body, "max_output_tokens").Int() != 120 ||
+						gjson.GetBytes(body, "max_tokens").Exists() || gjson.GetBytes(body, "future_client_flag").Exists() {
+						return nil, fmt.Errorf("official inference did not translate the limit and drop the unknown field")
+					}
 					event := `{"type":"response.completed","response":{"id":"resp-local-fixture","model":"gpt-6.1-sol","service_tier":"default","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"verified Plan fixture"}]}],"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":400},"output_tokens":100}}}`
 					resp := response(r, "text/event-stream", []byte("event: response.completed\ndata: "+event+"\n\n"))
 					for name, values := range quotaHeaders {
@@ -165,6 +173,9 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 			ledger := filepath.ToSlash(filepath.Join(dir, "credits.ndjson"))
 			var cfg config.Config
 			document := fmt.Sprintf("clients:\n  - id: plan-fixture-user\n    api-key: local-downstream-fixture\n    allowed-providers: [codex]\n    quotas:\n      codex: {weekly-credits: '0.056'}\nplugins:\n  enabled: true\n  configs:\n    codex-key-quota:\n      enabled: true\n      account-id: %s\n      pool-id: official-plan-fixture-%t\n      weekly-credits: '0.056'\n      ledger-path: '%s'\n      reservation: '0.001'\n      account-protection: {stop-used-percent: 90, state-ttl-seconds: 3600}\n", subject, stream, ledger)
+			if test.localWindow {
+				document += fmt.Sprintf("      local-weekly-window: true\n      weekly-anchor: %s\n", reset.Add(-7*24*time.Hour).Format(time.RFC3339))
+			}
 			if err = yaml.Unmarshal([]byte(document), &cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -198,15 +209,17 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 				t.Fatal(err)
 			}
 			_ = catalogResponse.Body.Close()
-			if err = helps.ObserveManagedUpstreamHeaders(&cfg, "codex", auth, catalogResponse.Header, time.Now()); err != nil {
-				t.Fatal(err)
+			if !test.localWindow {
+				if err = helps.ObserveManagedUpstreamHeaders(&cfg, "codex", auth, catalogResponse.Header, time.Now()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
 			executor := NewCodexExecutor(&cfg)
-			payload := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"fixture only"}],"stream":false}`)
+			payload := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"fixture only"}],"max_tokens":120,"future_client_flag":true,"stream":false}`)
 			opts := coreexecutor.Options{SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: payload, Metadata: map[string]any{coreexecutor.ClientIDMetadataKey: "plan-fixture-user", "execution_id": "verified-plan-flow"}}
 			if stream {
-				payload = []byte(`{"model":"gpt-6.1-sol","input":[{"role":"user","content":"fixture only"}],"store":false,"stream":true}`)
+				payload = []byte(`{"model":"gpt-6.1-sol","input":[{"role":"user","content":"fixture only"}],"max_output_tokens":120,"future_client_flag":true,"store":false,"stream":true}`)
 				opts.SourceFormat = sdktranslator.FormatOpenAIResponse
 				opts.OriginalRequest = payload
 				opts.Stream = true
@@ -231,6 +244,11 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 				}
 				if gjson.GetBytes(result.Payload, "choices.0.message.content").String() != "verified Plan fixture" {
 					t.Fatalf("Chat adaptation did not return the completed response: %s", result.Payload)
+				}
+				if usage := gjson.GetBytes(result.Payload, "usage"); usage.Get("prompt_tokens").Int() != 1000 ||
+					usage.Get("completion_tokens").Int() != 100 || usage.Get("total_tokens").Int() != 1100 ||
+					usage.Get("prompt_tokens_details.cached_tokens").Int() != 400 {
+					t.Fatalf("Chat adaptation did not preserve token usage: %s", usage.Raw)
 				}
 			}
 			if grants.Load() != 1 || signingKeys.Load() == 0 || catalogs.Load() < 3 || generations.Load() != 1 {

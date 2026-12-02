@@ -59,8 +59,9 @@ func ObserveHistoryBilling(ctx context.Context, snapshot BillingSnapshot) error 
 type historyContextKey struct{}
 
 type historyContext struct {
-	request         *HistoryRequest
-	observeProvider bool
+	request          *HistoryRequest
+	observeProvider  bool
+	providerInstance string
 }
 
 type HistoryRequest struct {
@@ -105,10 +106,20 @@ func historyFromContext(ctx context.Context) historyContext {
 	return historyContext{}
 }
 
+// WithHistoryProviderInstance scopes attribution without changing executor or billing protocols.
+func WithHistoryProviderInstance(ctx context.Context, instance string) context.Context {
+	current := historyFromContext(ctx)
+	current.providerInstance = instance
+	return context.WithValue(ctx, historyContextKey{}, current)
+}
+
 func ObserveHistoryProvider(ctx context.Context, provider string) {
 	current := historyFromContext(ctx)
 	if current.request == nil || !current.observeProvider || provider == "" {
 		return
+	}
+	if current.providerInstance != "" {
+		provider = current.providerInstance
 	}
 	current.request.mu.Lock()
 	current.request.result.Provider = provider
@@ -131,6 +142,9 @@ func (r *HistoryRequest) Complete(outcome string, statusCode int) {
 
 func observeHistoryTokens(ctx context.Context, record Record) {
 	if request := historyFromContext(ctx).request; request != nil {
+		if instance := historyFromContext(ctx).providerInstance; instance != "" {
+			record.Provider = instance
+		}
 		request.recorder.RecordTokens(request.result.ID, request.result.At, record)
 	}
 }

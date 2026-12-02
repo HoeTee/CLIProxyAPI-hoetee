@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,9 +23,11 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/middleware"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v7/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/providerrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/usagehistory"
@@ -82,8 +85,10 @@ type Server struct {
 	wsAuthEnabled atomic.Bool
 
 	// management handler
-	mgmt         *managementHandlers.Handler
-	usageHistory *usagehistory.Store
+	mgmt              *managementHandlers.Handler
+	usageHistory      *usagehistory.Store
+	glmRateStore      *glmrates.Store
+	officialRateStore *providerrates.Store
 
 	// pluginHost owns dynamic plugin Management API route dispatch.
 	pluginHost *pluginhost.Host
@@ -197,6 +202,30 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 			s.importUsageHistory(cfg)
 		}
 	}
+	s.glmRateStore = optionState.glmRateStore
+	if s.glmRateStore == nil {
+		ratePath := ""
+		if strings.TrimSpace(configFilePath) != "" {
+			ratePath = filepath.Join(filepath.Dir(configFilePath), "data", "glm-rate-catalog.json")
+		}
+		s.glmRateStore, err = glmrates.Open(ratePath)
+		if err != nil {
+			log.WithError(err).Warn("GLM rates: could not restore catalog; retaining verified bootstrap rates")
+		}
+	}
+	if cfg.GLMRateSource == nil && s.glmRateStore != nil {
+		cfg.GLMRateSource = s.glmRateStore.RatesAt
+	}
+	if strings.TrimSpace(configFilePath) != "" {
+		ratePath := filepath.Join(filepath.Dir(configFilePath), "data", "official-rate-catalog.json")
+		s.officialRateStore, err = providerrates.Open(ratePath)
+		if err != nil {
+			log.WithError(err).Warn("official rates: could not restore catalog; retaining built-in rates")
+		}
+		if cfg.OfficialRateSource == nil && s.officialRateStore != nil {
+			cfg.OfficialRateSource = s.officialRateStore.RatesAt
+		}
+	}
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
 	s.exampleAPIKeySafeModeActive.Store(s.exampleAPIKeySafeModeRequired(cfg))
 	s.handlers.SetPluginHost(optionState.pluginHost)
@@ -216,6 +245,11 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	applySignatureCacheConfig(nil, cfg)
 	// Initialize management handler
 	s.mgmt = managementHandlers.NewHandler(cfg, configFilePath, authManager)
+	if s.usageHistory != nil {
+		s.mgmt.SetClientRemovalHistory(s.usageHistory)
+	}
+	s.mgmt.SetGLMRateStore(s.glmRateStore)
+	s.mgmt.SetOfficialRateStore(s.officialRateStore)
 	s.mgmt.SetPluginHost(optionState.pluginHost)
 	s.mgmt.SetQuotaPolicyState(func(_ context.Context, provider string, cfg *config.Config) (managementHandlers.QuotaRuntimeState, error) {
 		state, err := helps.ReadManagedQuotaState(provider, cfg)

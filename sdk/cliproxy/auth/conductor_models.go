@@ -356,6 +356,10 @@ func (m *Manager) executionModelCandidatesWithAlias(auth *Auth, routeModel strin
 	routing := m.loadAPIKeyModelRouting()
 	requestedModel := rewriteModelForAuth(routeModel, auth)
 	aliasResult := m.resolveExecutionAliasResultForRequestedWithRouting(routing, auth, requestedModel)
+	if requestedModel != routeModel {
+		aliasResult.ForceMapping = true
+		aliasResult.OriginalAlias = strings.TrimSpace(routeModel)
+	}
 	if aliasResult.ForceMapping && auth != nil && auth.Attributes != nil && strings.EqualFold(strings.TrimSpace(auth.Attributes[homeForceMappingAttributeKey]), "true") {
 		aliasResult.OriginalAlias = strings.TrimSpace(routeModel)
 	}
@@ -546,7 +550,8 @@ func resolveAttemptAliasResult(routing *apiKeyModelRoutingSnapshot, auth *Auth, 
 	if strings.TrimSpace(result.UpstreamModel) == "" {
 		return fallback
 	}
-	if result.ForceMapping && fallback.ForceMapping && strings.TrimSpace(fallback.OriginalAlias) != "" {
+	if fallback.ForceMapping && strings.TrimSpace(fallback.OriginalAlias) != "" && (result.ForceMapping || rewriteModelForAuth(routeModel, auth) != routeModel) {
+		result.ForceMapping = true
 		result.OriginalAlias = fallback.OriginalAlias
 	}
 	return result
@@ -558,9 +563,6 @@ func (m *Manager) prepareExecutionModels(auth *Auth, routeModel string) []string
 }
 
 func rewriteForceMappedResponse(resp *cliproxyexecutor.Response, aliasResult OAuthModelAliasResult) {
-	if resp != nil && resp.NativeChat {
-		return
-	}
 	if resp == nil || !aliasResult.ForceMapping || strings.TrimSpace(aliasResult.OriginalAlias) == "" {
 		return
 	}
@@ -728,11 +730,20 @@ func rewriteModelForAuth(model string, auth *Auth) string {
 	if auth == nil || model == "" {
 		return model
 	}
+	if route := registry.GetGlobalRegistry().ClientRouteModel(auth.ID, model); route != "" {
+		return route
+	}
+	parsed := thinking.ParseSuffix(model)
+	if parsed.ModelName != model {
+		if route := registry.GetGlobalRegistry().ClientRouteModel(auth.ID, parsed.ModelName); route != "" {
+			return preserveRequestedModelSuffix(model, route)
+		}
+	}
 	prefix := strings.TrimSpace(auth.Prefix)
 	if prefix == "" {
 		return model
 	}
-	needle := prefix + "/"
+	needle := prefix + "-"
 	if !strings.HasPrefix(model, needle) {
 		return model
 	}
@@ -1010,7 +1021,7 @@ func resolveOpenAICompatConfig(cfg *internalconfig.Config, providerKey, compatNa
 			continue
 		}
 		for _, candidate := range candidates {
-			if candidate != "" && strings.EqualFold(strings.TrimSpace(candidate), compat.Name) {
+			if candidate != "" && (strings.EqualFold(strings.TrimSpace(candidate), compat.Name) || strings.EqualFold(strings.TrimSpace(candidate), compat.ProviderKey())) {
 				return compat
 			}
 		}

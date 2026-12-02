@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -49,7 +50,9 @@ func (s *Service) configurePlanConnections(ctx context.Context) {
 			continue
 		}
 		if err := s.publishPlanConnection(ctx, service, status.RegistrationID); err != nil {
-			log.Warn("official Plan connection remains unavailable after restore")
+			if !errors.Is(err, codex.ErrPlanCatalogStale) {
+				log.Warn("official Plan connection remains unavailable after restore")
+			}
 		}
 	}
 }
@@ -61,49 +64,91 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 	s.planConnectionMu.Lock()
 	defer s.planConnectionMu.Unlock()
 	authID := "plan:" + id
-	s.planCatalogMu.Lock()
-	delete(s.planCatalogs, authID)
-	s.planCatalogMu.Unlock()
-	// A failed refresh or withdrawn deployment acknowledgement must not leave a
-	// previously registered connection discoverable by the scheduler.
-	GlobalModelRegistry().UnregisterClient(authID)
-	s.coreManager.Remove(coreauth.WithSkipPersist(ctx), authID)
 	status, err := service.Status(ctx, id)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.removePlanRuntime(ctx, authID)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return errors.New("official Plan identity verification is required")
 	}
 	if status.State != "ready" {
+		s.removePlanRuntime(ctx, authID)
 		return nil
 	}
 	session, err := service.Session(ctx, id)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.removePlanRuntime(ctx, authID)
 		return err
 	}
-	s.cfgMu.RLock()
-	cfg := s.cfg
-	s.cfgMu.RUnlock()
+	cfg := s.catalogConfig()
 	if cfg == nil || cfg.Home.Enabled {
+		s.removePlanRuntime(ctx, authID)
 		return errors.New("official local Plan connections are unavailable in Home mode")
 	}
-	credential := &coreauth.Auth{ID: authID, Provider: "codex", Status: coreauth.StatusActive, Label: "Official ChatGPT Plan", CreatedAt: time.Now().UTC(), Runtime: session,
-		Attributes: map[string]string{"connection_type": codex.PlanConnectionType, "quota_account_id": status.Subject, "base_url": codex.PlanResource, "plan_store_dir": filepath.Clean(filepath.Join(cfg.AuthDir, "codex-plan-v1"))},
-		Metadata:   map[string]any{"type": codex.PlanConnectionType}}
-	client := helps.WithoutRedirects(helps.NewProxyAwareHTTPClient(ctx, cfg, credential, 0))
-	models, err := session.Models(ctx, client)
-	if err != nil {
-		return errors.New("official Plan account model catalog is unavailable")
+	label := status.ProviderName
+	if label == "" {
+		label = "Unnamed Codex Plan"
 	}
-	registered := make([]*ModelInfo, 0, len(models))
-	seen := map[string]bool{}
-	for _, model := range models {
-		if model.Visibility != "list" || model.Slug == "" || model.Slug != strings.TrimSpace(model.Slug) || seen[model.Slug] {
-			continue
+	credential := &coreauth.Auth{ID: authID, Provider: "codex", Prefix: status.ModelPrefix, Status: coreauth.StatusActive, Label: label, CreatedAt: time.Now().UTC(), Runtime: session,
+		Attributes: map[string]string{"connection_type": codex.PlanConnectionType, "quota_account_id": status.Subject, "base_url": codex.PlanResource, "plan_store_dir": filepath.Clean(filepath.Join(cfg.AuthDir, "codex-plan-v1")), coreauth.AttributeAuthKind: coreauth.AuthKindOAuth},
+		Metadata:   map[string]any{"type": codex.PlanConnectionType, "provider_name": status.ProviderName, "provider_id": coreauth.NewOAuthProviderID("codex", authID)}}
+	if status.PlanType != "" {
+		credential.Attributes["plan_type"] = status.PlanType
+	}
+	s.planCatalogMu.RLock()
+	previousModels := s.planCatalogs[authID]
+	s.planCatalogMu.RUnlock()
+	previousAuth, _ := s.coreManager.GetByID(authID)
+	sameAccount := previousAuth != nil && previousAuth.Attributes["quota_account_id"] == status.Subject && previousAuth.Attributes["plan_store_dir"] == credential.Attributes["plan_store_dir"]
+	if sameAccount {
+		credential.CreatedAt = previousAuth.CreatedAt
+	}
+	if !sameAccount {
+		previousModels = nil
+	}
+	path := catalogStatePath(cfg, authID, status.Subject)
+	var catalog []codex.CatalogModel
+	var refreshErr error
+	registered := previousModels
+	if !sameAccount || previousAuth.Prefix == credential.Prefix && previousAuth.Label == credential.Label || len(previousModels) == 0 {
+		client := helps.WithoutRedirects(helps.NewProxyAwareHTTPClient(ctx, cfg, credential, 0))
+		var source []codex.PlanModel
+		source, refreshErr = session.Models(ctx, client)
+		if refreshErr == nil {
+			models := make([]codex.CatalogModel, 0, len(source))
+			for _, model := range source {
+				models = append(models, codex.CatalogModel{Slug: model.Slug, DisplayName: model.DisplayName, Visibility: model.Visibility})
+			}
+			catalog, refreshErr = codex.ListedCatalogModels(models)
 		}
-		seen[model.Slug] = true
-		registered = append(registered, &ModelInfo{ID: model.Slug, Object: "model", OwnedBy: "openai", Type: "codex", DisplayName: model.DisplayName})
+		if refreshErr == nil {
+			registered = codexCatalogModelInfo(catalog)
+		} else if len(registered) == 0 && path != "" {
+			registered = codexCatalogModelInfo(readCodexCatalog(path, false).Models)
+		}
 	}
 	if len(registered) == 0 {
-		return errors.New("official Plan model catalog is empty")
+		return errors.New("official Plan account model catalog is unavailable")
+	}
+	s.registerResolvedModelsForAuth(credential, "codex", applyModelPrefixes(registered, credential.Prefix, false))
+	if err = registry.GetGlobalRegistry().ClientRegistrationError(authID); err != nil {
+		return err
+	}
+	s.ensureExecutorsForAuthWithContext(ctx, credential, false)
+	if _, err = s.coreManager.Register(coreauth.WithSkipPersist(ctx), credential); err != nil {
+		if sameAccount && len(previousModels) > 0 {
+			s.registerResolvedModelsForAuth(previousAuth, "codex", applyModelPrefixes(previousModels, previousAuth.Prefix, false))
+		} else {
+			GlobalModelRegistry().UnregisterClient(authID)
+		}
+		return err
 	}
 	s.planCatalogMu.Lock()
 	if s.planCatalogs == nil {
@@ -111,14 +156,25 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 	}
 	s.planCatalogs[authID] = registered
 	s.planCatalogMu.Unlock()
-	s.ensureExecutorsForAuthWithContext(ctx, credential, false)
-	if _, err = s.coreManager.Register(coreauth.WithSkipPersist(ctx), credential); err != nil {
-		return err
-	}
-	GlobalModelRegistry().RegisterClient(authID, "codex", registered)
 	s.coreManager.ReconcileRegistryModelStates(ctx, authID)
 	s.coreManager.RefreshSchedulerEntry(authID)
+	if len(catalog) > 0 && path != "" {
+		if errSave := saveCodexCatalog(path, codexCatalogSnapshot{Models: catalog, FetchedAt: time.Now().UTC()}); errSave != nil {
+			log.Warn("Official Plan models were refreshed but could not be saved for restart")
+		}
+	}
+	if refreshErr != nil {
+		return codex.ErrPlanCatalogStale
+	}
 	return nil
+}
+
+func (s *Service) removePlanRuntime(ctx context.Context, authID string) {
+	GlobalModelRegistry().UnregisterClient(authID)
+	s.coreManager.Remove(coreauth.WithSkipPersist(ctx), authID)
+	s.planCatalogMu.Lock()
+	delete(s.planCatalogs, authID)
+	s.planCatalogMu.Unlock()
 }
 
 // retainVerifiedPlanModels prevents a generic Codex catalog refresh from
@@ -126,6 +182,16 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 func (s *Service) retainVerifiedPlanModels(a *coreauth.Auth) bool {
 	if _, ok := a.Runtime.(*codex.PlanSession); !ok {
 		return false
+	}
+	s.planConnectionMu.Lock()
+	defer s.planConnectionMu.Unlock()
+	if s.coreManager != nil {
+		current, ok := s.coreManager.GetByID(a.ID)
+		if !ok || current.Disabled {
+			GlobalModelRegistry().UnregisterClient(a.ID)
+			return true
+		}
+		a = current
 	}
 	s.cfgMu.RLock()
 	cfg := s.cfg
@@ -140,7 +206,7 @@ func (s *Service) retainVerifiedPlanModels(a *coreauth.Auth) bool {
 	if len(models) == 0 {
 		GlobalModelRegistry().UnregisterClient(a.ID)
 	} else {
-		GlobalModelRegistry().RegisterClient(a.ID, "codex", models)
+		s.registerResolvedModelsForAuth(a, "codex", applyModelPrefixes(models, a.Prefix, false))
 	}
 	return true
 }
@@ -161,10 +227,6 @@ func (s *Service) reconcilePlanRuntime(ctx context.Context) {
 		if cfg != nil && !cfg.Home.Enabled && auth.Attributes["plan_store_dir"] == filepath.Clean(filepath.Join(cfg.AuthDir, "codex-plan-v1")) {
 			continue
 		}
-		GlobalModelRegistry().UnregisterClient(auth.ID)
-		s.coreManager.Remove(coreauth.WithSkipPersist(ctx), auth.ID)
-		s.planCatalogMu.Lock()
-		delete(s.planCatalogs, auth.ID)
-		s.planCatalogMu.Unlock()
+		s.removePlanRuntime(ctx, auth.ID)
 	}
 }

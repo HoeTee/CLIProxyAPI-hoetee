@@ -68,7 +68,9 @@ func enrichAuthSelectionError(err error, providers []string, model string) error
 	}
 
 	baseMessage := strings.TrimSpace(authErr.Message)
-	if baseMessage == "" {
+	if coreauth.IsTerminalAuthError(err) {
+		baseMessage = "Upstream authentication was rejected. Sign in again or replace the affected credential."
+	} else if baseMessage == "" {
 		baseMessage = "no auth available"
 	}
 
@@ -124,8 +126,11 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 		return
 	}
 	if msg != nil && msg.Error != nil {
-		for _, value := range coreauth.SafeResponseHeaders(msg.Error).Values("Retry-After") {
-			c.Writer.Header().Add("Retry-After", value)
+		classified := responseGatewayError(msg.Error)
+		if classified == nil || classified.Code != "upstream_authentication_required" {
+			for _, value := range coreauth.SafeResponseHeaders(msg.Error).Values("Retry-After") {
+				c.Writer.Header().Add("Retry-After", value)
+			}
 		}
 	}
 	if msg != nil && msg.Addon != nil && PassthroughHeadersEnabled(h.ConfigSnapshot()) {

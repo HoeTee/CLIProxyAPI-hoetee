@@ -15,10 +15,11 @@ import (
 )
 
 type PlanFlowStatus struct {
-	State      string      `json:"state"`
-	Status     string      `json:"status"`
-	Connection *PlanStatus `json:"connection,omitempty"`
-	Error      string      `json:"error,omitempty"`
+	State          string      `json:"state"`
+	Status         string      `json:"status"`
+	Connection     *PlanStatus `json:"connection,omitempty"`
+	Error          string      `json:"error,omitempty"`
+	ManualCallback bool        `json:"manual_callback,omitempty"`
 }
 
 type PlanSignIn struct {
@@ -29,7 +30,7 @@ type PlanSignIn struct {
 
 // StartLoopback owns its callback listener and lifetime independently of the
 // short-lived management HTTP request that starts sign-in.
-func (s *PlanService) StartLoopback(ctx context.Context, registrationID string) (PlanSignIn, error) {
+func (s *PlanService) StartLoopback(ctx context.Context, registrationID string, profile ...PlanProfile) (PlanSignIn, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:1455")
 	if err != nil {
 		listener, err = net.Listen("tcp4", "127.0.0.1:0")
@@ -38,7 +39,7 @@ func (s *PlanService) StartLoopback(ctx context.Context, registrationID string) 
 		return PlanSignIn{}, fmt.Errorf("start Plan callback listener: %w", err)
 	}
 	redirect := "http://" + listener.Addr().String() + "/auth/callback"
-	authURL, state, err := s.Begin(ctx, redirect, registrationID)
+	authURL, state, err := s.Begin(ctx, redirect, registrationID, profile...)
 	if err != nil {
 		_ = listener.Close()
 		return PlanSignIn{}, err
@@ -104,6 +105,13 @@ func (s *PlanService) Flow(state string) (PlanFlowStatus, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	flow, ok := s.flows[state]
+	if ok && flow.ManualCallback && flow.Status == "waiting" {
+		if pending, exists := s.pending[state]; !exists || !pending.ExpiresAt.After(s.now()) {
+			delete(s.pending, state)
+			flow.Status = "expired"
+			s.flows[state] = flow
+		}
+	}
 	return flow, ok
 }
 
@@ -125,18 +133,30 @@ func (s *PlanService) Statuses(ctx context.Context) ([]PlanStatus, error) {
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		if strings.HasPrefix(id, "pending-") {
 			if registration, errRegistration := s.incompleteRegistration(id); errRegistration == nil {
-				statuses = append(statuses, PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: id, ClientID: registration.ClientID, State: "registration_incomplete", Reason: "Issued registration retained; start a fresh sign-in"})
+				statuses = append(statuses, incompletePlanStatus(id, registration))
 			}
+			continue
+		}
+		if disabled, ok := s.disabledStoredStatus(id); ok {
+			statuses = append(statuses, disabled)
 			continue
 		}
 		c, errLoad := s.loadVerified(ctx, id)
 		if errLoad != nil {
-			statuses = append(statuses, PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: id, State: "verification_required", Reason: "Stored identity requires fresh sign-in"})
+			if stored, err := s.readStoredStatus(id); err == nil {
+				statuses = append(statuses, stored)
+			} else {
+				statuses = append(statuses, PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: id, State: "verification_required", Reason: "Stored identity requires fresh sign-in"})
+			}
 			continue
 		}
 		if !c.Revoked && c.RefreshToken != "" && (!c.ExpiresAt.After(s.now().Add(time.Minute)) || !c.IdentityExpiresAt.After(s.now().Add(time.Minute))) {
 			if _, errRefresh := s.refreshLocked(ctx, id); errRefresh != nil {
-				statuses = append(statuses, PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: id, State: "refresh_required", Reason: "Plan credentials could not be renewed"})
+				status := s.status(id, s.validated[id])
+				if status.State != "revoked" {
+					status.State, status.Reason = "refresh_required", "Plan credentials could not be renewed"
+				}
+				statuses = append(statuses, status)
 				continue
 			}
 			c = s.validated[id]

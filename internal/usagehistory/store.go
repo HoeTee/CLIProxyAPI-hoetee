@@ -23,6 +23,7 @@ import (
 const schema = `
 PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS history_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history_removed_client (client_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS history_request (
   id TEXT PRIMARY KEY,
   at INTEGER NOT NULL,
@@ -65,6 +66,13 @@ type ImportedUsage struct {
 	At                                      time.Time
 	ClientID, Provider, Model               string
 	InputTokens, OutputTokens, CachedTokens *int64
+}
+
+// MarkClientRemoved retains the historical facts while removing a client from reports.
+// Reports show the client's history whenever the ID has a current registration.
+func (s *Store) MarkClientRemoved(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO history_removed_client (client_id) VALUES (?)`, id)
+	return err
 }
 
 func Open(path string) (*Store, error) {

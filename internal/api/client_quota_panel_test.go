@@ -19,8 +19,9 @@ func TestPinnedManagementQuotaAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := gin.New()
+	routes := gin.RoutesInfo{{Method: http.MethodGet, Path: "/v1/usage"}}
 	router.GET("/management.html", func(c *gin.Context) {
-		if !serveClientQuotaPanel(c, path) {
+		if !serveClientQuotaPanel(c, path, routes) {
 			c.AbortWithStatus(http.StatusInternalServerError)
 		}
 	})
@@ -32,9 +33,36 @@ func TestPinnedManagementQuotaAdapter(t *testing.T) {
 	if !strings.Contains(rec.Header().Get("Content-Type"), "charset=utf-8") {
 		t.Fatal("missing UTF-8 content type")
 	}
-	for _, marker := range []string{"PanelManagedQuotaPage", "PanelQuickStart", "PanelAuthPage", "/provider-quota-policies/", "weekly-credits", "five-hour-points"} {
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing management panel validator")
+	}
+	cached := httptest.NewRecorder()
+	revalidate := httptest.NewRequest(http.MethodGet, "/management.html", nil)
+	revalidate.Header.Set("If-None-Match", etag)
+	router.ServeHTTP(cached, revalidate)
+	if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
+		t.Fatalf("unchanged panel returned HTTP %d and %d bytes, want 304 without a body", cached.Code, cached.Body.Len())
+	}
+	routes = append(routes, gin.RouteInfo{Method: http.MethodGet, Path: "/v1/models"})
+	changed := httptest.NewRecorder()
+	router.ServeHTTP(changed, revalidate)
+	if changed.Code != http.StatusOK || changed.Header().Get("ETag") == etag {
+		t.Fatalf("changed panel returned HTTP %d with validator %q", changed.Code, changed.Header().Get("ETag"))
+	}
+	for _, marker := range []string{"PanelManagedQuotaPage", "PanelQuickStart", "PanelAuthPage", "/provider-quota-policies/", "weekly-credits", "five-hour-points", "nav.apiReference", "PanelAPIReference", `apiReferenceRoutes=[["GET","/v1/usage"]]`} {
 		if !strings.Contains(rec.Body.String(), marker) {
 			t.Fatalf("missing production UI integration %q", marker)
+		}
+	}
+	for _, marker := range []string{
+		"用量看板服务使用现有 Management Key 读取此接口。",
+		"看板的 /api/usage 指定已关闭的提供商时返回 400。",
+		"providers[].enabled",
+		"providers[].unit",
+	} {
+		if !strings.Contains(rec.Body.String(), marker) {
+			t.Fatalf("missing usage board API documentation %q", marker)
 		}
 	}
 	if node, err := exec.LookPath("node"); err == nil {
@@ -57,6 +85,141 @@ func TestPinnedManagementQuotaAdapter(t *testing.T) {
 	}
 }
 
+func TestBatchProviderAccessUsesSequentialRevisions(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is unavailable for embedded JavaScript interaction checks")
+	}
+	fixture := `
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const context = vm.createContext({});
+vm.runInContext(fs.readFileSync('client_management_panel.js', 'utf8'), context);
+const save = vm.runInContext('saveProviderAccessBatch', context);
+const plan = vm.runInContext('planProviderAccess', context);
+const rows = [{id:'alice'}, {id:'bob'}, {id:'charlie'}];
+const providers = ['openai-compatible-lab'];
+const catalog = ['glm', 'codex', 'deepseek'].map(id => ({id}));
+const permissionRows = [
+  {id:'all', allowed_providers:[]},
+  {id:'alice', allowed_providers:['glm','codex']},
+  {id:'bob', allowed_providers:['codex','deepseek']},
+  {id:'charlie', allowed_providers:['glm']},
+];
+const local = value => JSON.parse(JSON.stringify(value));
+const calls = [];
+(async () => {
+  const grant = plan(permissionRows, catalog, 'grant', ['glm']);
+  assert.deepEqual(local(grant.changes), [{id:'bob',allowed:['codex','deepseek','glm']}]);
+  const revoke = plan(permissionRows, catalog, 'revoke', ['glm']);
+  assert.deepEqual(local(revoke.changes), [{id:'all',allowed:['codex','deepseek']},{id:'alice',allowed:['codex']}]);
+  assert.equal(revoke.restricted, 1);
+  assert.equal(revoke.blocked[0].id, 'charlie');
+  assert.equal(plan([permissionRows[0]], [{id:'glm'},{id:'other',canAssign:false}], 'revoke', ['glm']).blocked.length, 1);
+  const oauth = [{id:'claude'},{id:'oauth-claude-test',kind:'claude'}];
+  assert.equal(plan([{id:'broad',allowed_providers:['claude']}], oauth, 'revoke', ['oauth-claude-test']).blocked.length, 1);
+  const result = await save(rows.map(row => ({...row, allowed: providers})), 'r0', async (path, body) => {
+    calls.push([path,body.expected_revision,[...body.allowed_providers]]);
+    if (path === '/clients/bob') throw Error('revision conflict');
+    return {saved_revision:'r1'};
+  });
+  assert.equal(result.saved, 1);
+  assert.equal(result.stopped, 'bob');
+  assert.deepEqual(calls, [['/clients/alice','r0',providers],['/clients/bob','r1',providers]]);
+  const all = await save(rows.map(row => ({...row, allowed: []})), 'r0', async (_path, body) => {
+    assert.equal(body.allowed_providers.length, 0);
+    return {saved_revision:body.expected_revision+'1'};
+  });
+  assert.equal(all.saved, rows.length);
+  assert.equal(all.stopped, null);
+  const remove = vm.runInContext('patchIdentityBatch', context);
+  const attempts = [];
+  const removed = await remove('/tenants', rows, 'r7', {remove:true}, async (path, body) => {
+    assert.equal(body.remove, true);
+    attempts.push([path,body.expected_revision]);
+    if (path === '/tenants/bob') throw {data:{error:'the tenant still has users'}};
+    return {saved_revision:'r8'};
+  });
+  assert.equal(removed.saved, 1);
+  assert.equal(removed.stopped, 'bob');
+  assert.equal(removed.detail, 'the tenant still has users');
+  assert.deepEqual(attempts, [['/tenants/alice','r7'],['/tenants/bob','r8']]);
+})().catch(error => {console.error(error);process.exitCode=1;});
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("batch provider access interaction failed: %v\n%s", err, output)
+	}
+}
+
+func TestClientRemovalWhileImportResultsAreOpen(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is unavailable for embedded JavaScript interaction checks")
+	}
+	fixture := `
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const rows = [{id:'2',display_name:'Imported Two'},{id:'3',display_name:'Imported Three'},{id:'4',display_name:'Imported Four'}];
+const state = [];
+let index = 0, revision = 'r0';
+const calls = [];
+const context = {
+  console, URLSearchParams, E9:{page:''}, Yi:'link', ng(){}, Om:fn=>fn({connectionStatus:'connected'}),
+  consoleRegisterRows(){}, consoleText:key=>key, consoleNumber:n=>n, consoleNotify(){}, useConsoleLocale(){}, useConsoleReadNotice(){},
+  ConsolePageHeader:'header', PanelSection:'section', PanelNote:'note', ConsolePagination:'pagination',
+  window:{confirm:()=>true},
+  useProviderCatalog:()=>({providers:[],refresh(){}}),
+  usePanelRead:path=>({data:path==='/clients'?{clients:rows,revision}:{tenants:[]}, refresh:async()=>{}}),
+  op:{patch:async(path,body)=>{
+    assert.equal(body.remove,true);
+    assert.equal(body.expected_revision,revision);
+    calls.push(path);
+    rows.splice(rows.findIndex(row=>path.endsWith('/'+row.id)),1);
+    revision += 'a';
+    return {removed:true,saved_revision:revision,applied_revision:revision};
+  }},
+  y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
+    useState(initial){const key=index++;if(!(key in state))state[key]=typeof initial==='function'?initial():initial;
+      return [state[key],value=>{state[key]=typeof value==='function'?value(state[key]):value;}];},
+    useRef(value){const key=index++;return state[key]??(state[key]={current:value});},useEffect(){},useCallback:fn=>fn}
+};
+vm.createContext(context);
+for (const file of ['client_management_panel.js','client_import_panel.js'])
+  vm.runInContext(fs.readFileSync(file,'utf8'),context);
+function walk(node){return !node||typeof node!=='object'?[]:[node,...node.props.children.flat(Infinity).flatMap(walk)];}
+function render(){index=0;return walk(vm.runInContext('PanelClientsPage()',context));}
+function button(tree,label){const found=tree.find(node=>node.type==='button'&&node.props.children[0]===label);assert.ok(found,label);return found;}
+function importPanel(tree){return tree.find(node=>node.type?.name==='PanelClientImport');}
+(async()=>{
+  button(render(),'users.import').props.onClick();
+  let tree = render();
+  let panel = importPanel(tree);
+  assert.ok(panel);
+  assert.equal(button(tree,'users.remove').props.disabled,false,'opening Excel import blocked removal');
+  panel.props.onResult({createdCount:3,issued:rows.map(({id,display_name})=>({id,displayName:display_name,key:'fixture-'+id}))});
+  panel.props.onBusy(true);
+  assert.equal(button(render(),'users.remove').props.disabled,true,'active import writes must block removal');
+  panel.props.onBusy(false);
+  await button(render(),'users.remove').props.onClick();
+  tree = render();
+  panel = importPanel(tree);
+  assert.deepEqual(Array.from(panel.props.result.issued,w=>w.id),['3','4']);
+  assert.equal(panel.props.result.createdCount,3);
+  button(tree,'users.bulkSelectFiltered').props.onClick();
+  const removal = button(render(),'users.bulkRemove');
+  assert.equal(removal.props.disabled,false,'the open import report blocked bulk removal');
+  await removal.props.onClick();
+  assert.deepEqual(calls,['/clients/2','/clients/3','/clients/4']);
+  assert.equal(importPanel(render()).props.result.issued.length,0,'revoked imported keys remained visible');
+})().catch(error=>{console.error(error);process.exitCode=1});
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("client removal interaction failed: %v\n%s", err, output)
+	}
+}
+
 func TestManagedQuotaNavigationAndExactEditing(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -69,10 +232,12 @@ const fs = require('node:fs');
 const state = []; let index = 0;
 const blank = new Proxy({}, {get: () => ''});
 const context = {Intl,URLSearchParams,BigInt,console,
-  window:{location:{hash:'#/quota?provider=glm-coding-plan',search:''},history:{pushState(a,b,url){context.window.location.hash=url;}},addEventListener(){},removeEventListener(){}},
+  window:{location:{hash:'#/quota'}},
+  dr:()=>({search:context.window.location.hash.split('?')[1] ?? ''}),
+  mr:()=>path=>{context.window.location.hash='#'+path;},
   Om:fn=>fn({connectionStatus:'connected'}),ng(){},Yi:'link',E9:blank,eN:blank,PN:blank,tN:blank,
   y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
-    useState(initial){const key=index++;if(!(key in state))state[key]=typeof initial==='function'?initial():initial;return[state[key],value=>{state[key]=typeof value==='function'?value(state[key]):value;}];},useEffect(){}}
+    useState(initial){const key=index++;if(!(key in state))state[key]=typeof initial==='function'?initial():initial;return[state[key],value=>{state[key]=typeof value==='function'?value(state[key]):value;}];},useRef:value=>({current:value}),useEffect(){},useCallback:fn=>fn}
 };
 vm.createContext(context);
 const rows = {};
@@ -83,13 +248,31 @@ context.consoleNumber = value=>new Intl.NumberFormat('zh-CN').format(value);
 context.notifications=[];
 context.consoleNotify=(key,params,tone)=>context.notifications.push({key,params,tone});
 context.useConsoleReadNotice=()=>{};
-for(const file of ['quota_locale.js','quota_bulk_panel.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
+for(const file of ['quota_locale.js','quota_bulk_panel.js','provider_catalog.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
 vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),context);
+assert.equal(vm.runInContext('buildProviderCatalog([]).length',context),0);
+assert.equal(vm.runInContext('buildProviderCatalog([],[{registration_id:"pending-plan",state:"deployment_pending"}]).length',context),0);
+assert.equal(vm.runInContext('buildProviderCatalog([],[{registration_id:"ready-plan",state:"ready"}],[],[{id:"codex",credentials:[{kind:"oauth"}]}]).length',context),1);
+assert.equal(vm.runInContext('buildProviderCatalog([{name:"Example Service","base-url":"https://example.test"}],[],[],[{id:"openai-compatible-example service",credentials:[]}])[0].name',context),'Example Service');
+vm.runInContext('useProviderCatalog=function(){return {providers:[...quotaProviders.map(provider=>({...provider,entries:[{}]})),{id:"openai-compatible-example",name:"Example Service",fields:[],entries:[{}]}],runtime:{},refresh(){}};};',context);
 vm.runInContext(
- 'usePanelRead = function(path){const provider=path.split("/").pop();return {pending:false,error:false,refresh(){},data:{provider,revision:"r1",saved_revision:"r1",applied_revision:"r1",active:true,policy:{"weekly-credits":"10","weekly-points":"10","five-hour-points":"10"},clients:[{id:"alice",policy:{"weekly-credits":"4","weekly-points":"4","five-hour-points":"4"}},{id:"disabled",disabled:true,policy:{"weekly-credits":"6","weekly-points":"6","five-hour-points":"6"}},{id:"zero",policy:null}]}};};',context);
+ 'usePanelRead = function(path,enabled){if(enabled && path.endsWith("openai-compatible-example")) throw Error("unsupported quota request"); const provider=path.split("/").pop();return {pending:false,error:false,refresh(){},data:{provider,revision:"r1",saved_revision:"r1",applied_revision:"r1",active:true,policy:{"weekly-credits":"10","weekly-points":"10","five-hour-points":"10"},clients:[{id:"alice",policy:{"weekly-credits":"4","weekly-points":"4","five-hour-points":"4"}},{id:"disabled",disabled:true,policy:{"weekly-credits":"6","weekly-points":"6","five-hour-points":"6"}},{id:"zero",policy:null}]}};};',context);
 function render(){index=0;return vm.runInContext('PanelManagedQuotaPage()',context);}
 function walk(node){if(!node||typeof node!=='object')return [];return [node,...(node.props?.children??[]).flat(Infinity).flatMap(walk)];}
 function button(tree,label){const found=walk(tree).find(n=>n.type==='button'&&n.props.children[0]===label);assert.ok(found,'missing button '+label);return found;}
+context.window.location.hash='#/quota?view=users';
+walk(render()).find(n=>n.type?.name==='ManagedClientTable').props.onEdit({id:'alice'});
+assert.match(context.window.location.hash,/provider=codex.*client=alice|client=alice.*provider=codex/);
+assert.equal(walk(render()).find(n=>n.type?.name==='ManagedClientPolicyEditor').props.client.id,'alice');
+context.window.location.hash='#/quota?provider=codex&view=overall';
+assert.ok(walk(render()).some(n=>n.type?.name==='ManagedQuotaSummary'));
+context.window.location.hash='#/quota?provider=codex&view=users';
+assert.ok(walk(render()).some(n=>n.type?.name==='ManagedClientTable'));
+button(render(),'Example Service').props.onClick();
+let exampleTree=render();
+assert.equal(exampleTree.props['data-managed-quota'],'openai-compatible-example');
+assert.ok(walk(exampleTree).some(node=>node.type==='link'&&node.props.to==='/usage-history?provider=openai-compatible-example'));
+assert.ok(!walk(exampleTree).some(node=>typeof node.type==='function'&&node.type.name==='ManagedPolicyEditor'));
 for(const [label,id] of [['Codex','codex'],['DeepSeek','deepseek'],['GLM','glm-coding-plan']]){
  let tree=render();button(tree,label).props.onClick();tree=render();assert.equal(tree.props['data-managed-quota'],id);
  button(tree,'用户分配').props.onClick();tree=render();
@@ -127,6 +310,25 @@ assert.equal(vm.runInContext("JSON.stringify(quotaSelectedRows([{id:'b',policy:{
  '[["a",{"weekly":"3","five":"0.000000002"}],["b",{"weekly":"2","five":"0.000000002"}],["c",{"five":"0.000000001"}]]',
  'equal division must conserve every nano-unit and retain unedited values');
 assert.equal(walk(tree).some(n=>typeof n.type==='function'&&n.type.name==='ManagedQuotaHistory'),false,'history ranking leaked into quota settings');
+const priorCatalog=context.useProviderCatalog;
+state.length=0;
+vm.runInContext('useProviderCatalog=()=>({providers:buildProviderCatalog([],[{registration_id:"pending-plan",email:"plan@example.test",state:"deployment_pending"}],[],[{id:"codex",credentials:[{kind:"oauth"}]}]),runtime:{},refresh(){}});',context);
+context.window.location.hash='#/quota';
+tree=render();
+assert.equal(tree.props['data-managed-quota'],'codex','registered Plan connection disappeared');
+assert.ok(button(tree,'Codex'));
+const planCard=walk(tree).find(n=>n.type?.name==='CodexPlanQuotaStatus');
+assert.equal(planCard.props.connections[0].state,'deployment_pending');
+context.planCardProps=planCard.props;
+const connectionCard=vm.runInContext('CodexPlanQuotaStatus(planCardProps)',context);
+assert.ok(walk(connectionCard.props.action).some(n=>n.type==='link'&&n.props.to==='/auth-files?setup=codex'),'missing connection settings path');
+assert.ok(walk(connectionCard).some(n=>n.type?.name==='PanelNote'),'pending connection has no setup explanation');
+vm.runInContext('useProviderCatalog=()=>({providers:[],runtime:{},refresh(){}});',context);
+context.window.location.hash='#/quota?provider=codex-pool-deleted';
+tree=render();
+assert.equal(tree.props['data-managed-quota'],'','quota deep link resurrected a deleted provider');
+assert.ok(!walk(tree).some(n=>n.type?.name==='ManagedQuotaSummary'));
+context.useProviderCatalog=priorCatalog;
 async function testAmbiguousBatchSave() {
  state.length=0;
  let writes=0, reads=0, cleared=0, outgoing;
@@ -213,7 +415,7 @@ for(const file of ['quota_locale.js','quota_bulk_panel.js']) vm.runInContext(fs.
 vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),context);
 vm.runInContext('usePanelRead = () => ({data:fixtureConnections,pending:false,error:false})',Object.assign(context,{fixtureConnections:connections}));
 function render(){index=0;context.fixtureConfig=config;context.fixtureProviderIndex=providerIndex;return vm.runInContext('ManagedPolicyEditor({provider:quotaProviders[fixtureProviderIndex],state:fixtureConfig,refresh:async()=>{counter.refreshes++;},disabled:false})',context);}
-function walk(node){if(!node||typeof node!=='object')return [];return[node,...(node.props?.children??[]).flat(Infinity).flatMap(walk)];}
+function walk(node){if(!node||typeof node!=='object')return [];if(['QuotaCards','QuotaDetailCard'].includes(node.type?.name))return walk(node.type(node.props));return[node,...(node.props?.children??[]).flat(Infinity).flatMap(walk)];}
 function button(tree,label){const found=walk(tree).find(n=>n.type==='button'&&n.props.children[0]===label);assert.ok(found,'missing button '+label);return found;}
 function choose(tree,id){walk(tree).find(n=>n.type==='select').props.onChange({target:{value:id}});}
 function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});}
@@ -242,10 +444,11 @@ function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit(
  let saved=calls.filter(call=>call.path.endsWith('/setup')).at(-1);
  assert.equal(saved.body.limits['five-hour-points'],'4.123456789','decimal precision changed');
  assert.equal(saved.body.connection_id,'a');
- assert.equal(saved.body.allowed_models[0],'glm-5.3');
+ assert.equal('allowed_models' in saved.body,false,'quota setup must inherit model intent rather than rewrite it');
+ assert.equal(walk(tree).some(n=>n.type==='fieldset'&&n.props.className==='console-models'),false,'duplicate editable model selection remains in quota setup');
  assert.equal(walk(tree).some(n=>n.props?.children?.includes('套餐设置已保存；服务仍需满足上游状态和用户分配条件。')),true,'saved is incorrectly reported as active');
  deferPreview=true;
- const pending=button(tree,'读取套餐').props.onClick();tree=render();choose(tree,'b');tree=render();
+ const pending=button(tree,'读取套餐').props.onClick();tree=render();assert.equal(walk(tree).find(n=>n.type==='select').props.disabled,true,'bound quota pool can be switched to another account');choose(tree,'b');tree=render();assert.equal(walk(tree).find(n=>n.type==='select').props.value,'a','bound account changed');connections.selected_connection_id='';tree=render();choose(tree,'b');tree=render();
  resolvePreview({connection_id:'a',verified:true,capacity:{'five-hour-points':'100','weekly-points':'100'},observed_at:new Date().toISOString()});
  await pending;tree=render();assert.equal(button(tree,'保存套餐设置').props.disabled,true,'stale connection response enabled save');
  deferPreview=false;verified=false;
@@ -257,11 +460,9 @@ function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit(
  customLabel.props.children[0].props.onChange({target:{checked:true}});tree=render();
  let customInput=walk(tree).find(n=>n.type==='input'&&n.props.inputMode==='decimal');
  customInput.props.onChange({target:{value:'3.141592653'}});tree=render();
- const modelLabel=walk(tree).find(n=>n.type==='label'&&n.props.children.includes('glm-5.3-flash'));
- modelLabel.props.children[0].props.onChange({target:{checked:true}});tree=render();
  await button(tree,'读取套餐').props.onClick();tree=render();
  assert.equal(walk(tree).find(n=>n.type==='input'&&n.props.inputMode==='decimal').props.value,'3.141592653','refresh cleared a new connection draft');
- assert.equal(walk(tree).find(n=>n.type==='label'&&n.props.children.includes('glm-5.3-flash')).props.children[0].props.checked,true,'refresh cleared the model selection');
+ assert.ok(walk(tree).some(n=>n.props?.['data-inherited-models']),'missing inherited model summary');
  hooks.length=0;index=0;providerIndex=0;calls.length=0;
  config.revision='codex-r1';config.policy={};connections.selected_connection_id='c';
  connections.connections=[{id:'c',label:'Codex 连接',models:['codex-model'],disabled:false}];
@@ -286,7 +487,8 @@ function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit(
  assert.equal(walk(tree).find(n=>n.type==='input'&&n.props.name==='weekly-credits').props.value,'123.123456789','status refresh replaced manual weekly budget');
  verified=true;await button(tree,'刷新上游状态').props.onClick();tree=render();
  assert.equal(walk(tree).find(n=>n.type==='input'&&n.props.name==='weekly-credits').props.value,'123.123456789','verified status inferred a different budget');
- assert.equal(walk(tree).filter(n=>n.type==='time').length,1,'Codex reset is not a semantic time value');
+ const resetRow=walk(tree).find(n=>n.props?.['data-quota-row']==='reset');
+ assert.equal(walk(resetRow).filter(n=>n.type==='time'&&Date.parse(n.props.dateTime)>Date.now()).length,1,'Codex reset is not a semantic time value');
  for(const outcome of ['saved','rejected']){
    hooks.length=0;index=0;config.revision='before-late-'+outcome;config.policy={'weekly-credits':'10'};
    context.counter.unmounted=false;context.counter.lateWrites=0;context.counter.refreshes=0;
@@ -315,5 +517,62 @@ function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit(
 	}
 	if output, err := exec.Command(node, path, script).CombinedOutput(); err != nil {
 		t.Fatalf("connection setup interaction failed: %v\n%s", err, output)
+	}
+}
+
+func TestGLMModelAccessHasSingleEditableIntentAndRateFallback(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	fixture := `const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+ const hooks=[];let index=0,writes=[],reads=[];
+ const data={revision:'r1',policy_configured:true,enabled_models:['glm-5.3'],models:[
+  {name:'glm-5.3',enabled:true,priced:true},{name:'glm-5.4',enabled:false,priced:false}],
+  available_models:['glm-5.3'],snapshot:{catalog:{source:'https://docs.bigmodel.cn/cn/coding-plan/overview.md',updated_at:'2026-11-24T00:00:00Z'},bootstrap:true}};
+ const context={console,Intl,Date,URLSearchParams,BigInt,Set,Yi:'link',historyStamp:x=>x,
+  consoleRegisterRows(){},consoleText:x=>x,consoleNotify:(...x)=>context.notifications.push(x),notifications:[],
+  y:{createElement:(type,props,...children)=>({type,props:{...props,children}}),
+   useState(initial){const k=index++;if(!(k in hooks))hooks[k]=typeof initial==='function'?initial():initial;return[hooks[k],v=>{hooks[k]=typeof v==='function'?v(hooks[k]):v}];},
+   useRef(value){const k=index++;return hooks[k]??(hooks[k]={current:value})},useEffect(){}},
+  Gp:base=>base+'/models',Xp:()=>false,Lp:result=>String(result.statusCode),Pp:body=>body,
+  Rp:{request:async()=>({statusCode:context.probeCode,body:[{name:'live-model'}]})},
+  op:{patch:async(path,body)=>writes.push({path,body}),post:async(path)=>writes.push(path),
+    get:async path=>{reads.push(path);return data}}};
+ vm.createContext(context);vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),context);
+ const patchSource=fs.readFileSync('client_quota_panel.go','utf8');
+ const matching=[...patchSource.matchAll(/async fetchModelsViaApiCall\([^\n]*?return Pp\(s\.body\?\?s\.bodyText,\{dedupe:!0\}\)/g)];
+ assert.equal(matching.length,2,'expected original and patched probe functions');
+ vm.runInContext('const probe=({'+matching[1][0]+'}}).fetchModelsViaApiCall',context);
+ context.models=data.models;
+ function render(){index=0;return vm.runInContext('GLMProviderModelReadiness({models})',context)}
+ function walk(n){if(!n||typeof n!=='object')return [];return[n,...(n.props?.children??[]).flat(Infinity).flatMap(walk)]}
+ (async()=>{
+  let tree=render();assert.equal(walk(tree).filter(n=>n.type==='input').length,0,'quota policy duplicates connection model editing');
+  assert.ok(walk(tree).some(n=>n.type==='link'&&n.props.to==='/ai-providers'),'missing authoritative connection model editor');
+  assert.equal(writes.length,0,'viewing rate status changed model policy');
+  const probeGLM=()=>vm.runInContext('probe(panelGLMCodingBase,"")',context);
+  context.probeCode=200;
+  assert.equal((await probeGLM())[0].name,'live-model');
+  assert.equal(reads.length,0,'live model discovery unnecessarily loaded the rate catalog');
+  context.probeCode=404;
+  const models=await probeGLM();assert.equal(models.length,1);assert.equal(models[0].name,'glm-5.3');
+  assert.deepEqual(reads,['/provider-quota-policies/glm-coding-plan/rates']);
+  context.probeCode=401;
+  await assert.rejects(probeGLM(),/401/);
+  assert.equal(reads.length,1,'credential rejection was hidden by a rate fallback');
+  assert.equal(writes.length,0,'model discovery performed a rate mutation');
+  assert.ok(context.notifications.some(n=>n[0]==='rates.documentModels'),'document source not disclosed');
+ })().catch(e=>{console.error(e);process.exitCode=1});`
+	path := filepath.Join(t.TempDir(), "glm-model-access.cjs")
+	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("client_quota_panel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(node, path, script).CombinedOutput(); err != nil {
+		t.Fatalf("GLM model access failed: %v\n%s", err, output)
 	}
 }

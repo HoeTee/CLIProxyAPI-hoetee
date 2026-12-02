@@ -138,7 +138,10 @@ type TenantClientTotals struct {
 	IdentityFields
 	Totals
 	TokenCoverage TokenCoverage `json:"token_coverage"`
+	ChargedByUnit chargedByUnit `json:"charged_by_unit,omitempty"`
 }
+
+type tenantClientKey struct{ provider, id, tenant, attribution string }
 
 type TenantTotals struct {
 	Provider    string  `json:"provider"`

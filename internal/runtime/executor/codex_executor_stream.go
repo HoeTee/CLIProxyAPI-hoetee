@@ -23,9 +23,14 @@ import (
 
 func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
 	if officialPlanAuth(auth) {
-		return e.executeOfficialPlanStream(ctx, auth, req, opts)
+		return e.executeManagedCodexStream(ctx, auth, req, opts)
 	}
-	return nil, statusErr{code: http.StatusForbidden, msg: "managed Codex Plan requires the separately verified official Plan connection; legacy CLI token imports do not grant Plan authorization"}
+	ready, reason := helps.ManagedCodexOAuthReadiness(e.cfg, auth)
+	if ready {
+		return e.executeManagedCodexStream(ctx, auth, req, opts)
+	}
+	log.WithField("reason", reason).Warn("managed Codex OAuth stream is not ready")
+	return nil, helps.CodexOAuthReadinessError(reason)
 }
 
 func (e *CodexExecutor) executeLegacyCodexStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {

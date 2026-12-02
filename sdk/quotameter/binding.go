@@ -86,6 +86,25 @@ func (j *Journal) ResolveCycleAnchor(provider, account, pool string, configured,
 	return candidate, err
 }
 
+// BindLocalCycleAnchor chooses a local accounting phase once, preserving any
+// prior phase for the same account and pool.
+func (j *Journal) BindLocalCycleAnchor(provider, account, pool string, anchor time.Time) (time.Time, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	key := "cycle:" + provider + ":" + account + ":" + pool
+	if old, ok := j.attempts[key]; ok {
+		return time.Parse(time.RFC3339Nano, old.Reason)
+	}
+	if anchor.IsZero() || provider != "codex" || account == "" || pool == "" {
+		return time.Time{}, errors.New("invalid local Codex accounting phase")
+	}
+	now := time.Now().UTC()
+	if err := j.append(AttemptSnapshot{AttemptID: key, Provider: provider, AccountID: account, PoolID: pool, Reason: anchor.UTC().Format(time.RFC3339Nano), State: "binding", AdmittedAt: now, UpdatedAt: now}); err != nil {
+		return time.Time{}, err
+	}
+	return anchor, nil
+}
+
 func (j *Journal) RequiredLedgerSequence(provider string) uint64 {
 	j.mu.Lock()
 	defer j.mu.Unlock()

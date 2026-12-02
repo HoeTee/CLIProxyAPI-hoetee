@@ -36,15 +36,17 @@ func TestPlanHTTPClientInjectionKeepsOfficialEndpointsAndCopiesClient(t *testing
 }
 
 type planAuthFixture struct {
-	service    *PlanService
-	server     *httptest.Server
-	key        *rsa.PrivateKey
-	now        time.Time
-	nonce      string
-	scope      string
-	subject    string
-	grantCount atomic.Int32
-	lastForm   url.Values
+	service       *PlanService
+	server        *httptest.Server
+	key           *rsa.PrivateKey
+	now           time.Time
+	nonce         string
+	scope         string
+	subject       string
+	grantCount    atomic.Int32
+	refreshStatus atomic.Int32
+	lastForm      url.Values
+	planType      string
 }
 
 func newPlanAuthFixture(t *testing.T) *planAuthFixture {
@@ -71,7 +73,15 @@ func newPlanAuthFixture(t *testing.T) *planAuthFixture {
 		}
 		f.lastForm = r.PostForm
 		f.grantCount.Add(1)
+		if status := f.refreshStatus.Load(); status != 0 && r.PostForm.Get("grant_type") == "refresh_token" {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(int(status))
+			return
+		}
 		claims := map[string]any{"iss": PlanIssuer, "sub": f.subject, "aud": r.PostForm.Get("client_id"), "exp": f.now.Add(time.Hour).Unix(), "iat": f.now.Unix(), "email": "verified@example.test"}
+		if f.planType != "" {
+			claims["https://api.openai.com/auth"] = map[string]string{"chatgpt_plan_type": f.planType}
+		}
 		if r.PostForm.Get("grant_type") == "authorization_code" {
 			claims["nonce"] = f.nonce
 		}
@@ -117,6 +127,46 @@ func (f *planAuthFixture) complete(t *testing.T) PlanStatus {
 		t.Fatal("code exchange did not retain issued client ID, callback and PKCE")
 	}
 	return status
+}
+
+func TestPlanManualCallbackValidatesURLStateAndRetainsPKCE(t *testing.T) {
+	f := newPlanAuthFixture(t)
+	flow, err := f.service.StartManual(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(flow.AuthorizationURL)
+	f.nonce = u.Query().Get("nonce")
+	q := url.Values{"state": {flow.State}, "code": {"fixture-code"}, "client_id": {"oaiapp_fixture"}}
+	for _, invalid := range []string{
+		"https://example.test/auth/callback?" + q.Encode(),
+		flow.RedirectURI + "?state=other&code=fixture-code",
+	} {
+		if _, err := f.service.CompleteManual(context.Background(), flow.State, invalid); err == nil {
+			t.Fatal("invalid callback was accepted")
+		}
+	}
+	if f.grantCount.Load() != 0 {
+		t.Fatal("invalid callback reached the token endpoint")
+	}
+	status, err := f.service.CompleteManual(context.Background(), flow.State, flow.RedirectURI+"?"+q.Encode())
+	if err != nil || !status.IdentityVerified || !status.PlanAuthorized {
+		t.Fatalf("manual callback: %+v %v", status, err)
+	}
+	got, ok := f.service.Flow(flow.State)
+	if !ok || got.Status != "complete" || got.Connection == nil {
+		t.Fatalf("manual flow not completed: %+v", got)
+	}
+	if f.lastForm.Get("redirect_uri") != flow.RedirectURI || len(f.lastForm.Get("code_verifier")) < 43 {
+		t.Fatal("manual callback lost the original redirect or PKCE verifier")
+	}
+	if _, err := f.service.CompleteManual(context.Background(), flow.State, flow.RedirectURI+"?"+q.Encode()); err == nil {
+		t.Fatal("manual callback replay accepted")
+	}
+	got, _ = f.service.Flow(flow.State)
+	if got.Status != "complete" || f.grantCount.Load() != 1 {
+		t.Fatal("callback replay changed the completed flow")
+	}
 }
 
 func TestPlanRegistrationIdentityScopeAndDeploymentAreIndependent(t *testing.T) {
@@ -281,5 +331,32 @@ func TestPlanRestartCanRefreshExpiredSignedRegistration(t *testing.T) {
 	status, err = restarted.Refresh(context.Background(), status.RegistrationID)
 	if err != nil || status.State != "ready" {
 		t.Fatalf("expired registration could not refresh: %+v %v", status, err)
+	}
+}
+
+func TestPlanModelPrefixSurvivesRefreshAndReopen(t *testing.T) {
+	fixture := newPlanAuthFixture(t)
+	fixture.planType = "self_serve_business_prolite"
+	ctx := context.Background()
+	status := fixture.complete(t)
+	if status.PlanType != fixture.planType {
+		t.Fatalf("verified plan type = %q", status.PlanType)
+	}
+	if _, err := fixture.service.ConfirmDeploymentEvidence(ctx, status.RegistrationID, true, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := fixture.service.SetModelPrefix(ctx, status.RegistrationID, "team"); err != nil || saved.ModelPrefix != "team" {
+		t.Fatalf("save prefix = %q, %v", saved.ModelPrefix, err)
+	}
+	reopened := NewPlanService(fixture.service.dir)
+	reopened.now = fixture.service.now
+	reopened.jwksURL = fixture.service.jwksURL
+	reopened.tokenURL = fixture.service.tokenURL
+	refreshed, err := reopened.Refresh(ctx, status.RegistrationID)
+	if err != nil || refreshed.ModelPrefix != "team" || refreshed.PlanType != fixture.planType || refreshed.State != "ready" {
+		t.Fatalf("refresh did not restore verified Plan configuration: %+v, %v", refreshed, err)
+	}
+	if saved, err := reopened.SetModelPrefix(ctx, status.RegistrationID, ""); err != nil || saved.ModelPrefix != "" {
+		t.Fatalf("clear prefix = %q, %v", saved.ModelPrefix, err)
 	}
 }

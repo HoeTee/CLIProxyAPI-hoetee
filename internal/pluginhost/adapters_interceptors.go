@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
@@ -93,7 +95,7 @@ func (h *Host) InterceptRequestBeforeAuth(ctx context.Context, req pluginapi.Req
 func (h *Host) InterceptRequestBeforeAuthExcept(ctx context.Context, req pluginapi.RequestInterceptRequest, skipPluginID string) pluginapi.RequestInterceptResponse {
 	return h.interceptRequest(ctx, req, "RequestInterceptor.InterceptRequestBeforeAuth", func(interceptor pluginapi.RequestInterceptor, ctx context.Context, req pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
 		return interceptor.InterceptRequestBeforeAuth(ctx, req)
-	}, skipPluginID)
+	}, skipPluginID, false)
 }
 
 func (h *Host) InterceptRequestAfterAuth(ctx context.Context, req pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
@@ -103,18 +105,31 @@ func (h *Host) InterceptRequestAfterAuth(ctx context.Context, req pluginapi.Requ
 func (h *Host) InterceptRequestAfterAuthExcept(ctx context.Context, req pluginapi.RequestInterceptRequest, skipPluginID string) pluginapi.RequestInterceptResponse {
 	return h.interceptRequest(ctx, req, "RequestInterceptor.InterceptRequestAfterAuth", func(interceptor pluginapi.RequestInterceptor, ctx context.Context, req pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
 		return interceptor.InterceptRequestAfterAuth(ctx, req)
-	}, skipPluginID)
+	}, skipPluginID, true)
 }
 
-func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterceptRequest, method string, invoke func(pluginapi.RequestInterceptor, context.Context, pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error), skipPluginID string) pluginapi.RequestInterceptResponse {
+func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterceptRequest, method string, invoke func(pluginapi.RequestInterceptor, context.Context, pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error), skipPluginID string, afterAuth bool) pluginapi.RequestInterceptResponse {
+	cfg := h.currentRuntimeConfig()
+	quotaIDs := managedQuotaPlugins(cfg)
+	records := h.activeRecords()
+	if afterAuth {
+		if failure := h.managedQuotaRequestError(cfg, req.Provider, quotaIDs, records); failure != nil {
+			return pluginapi.RequestInterceptResponse{
+				Terminate:       true,
+				StatusCode:      failure.StatusCode(),
+				ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+				ResponseBody:    handlers.BuildErrorResponseBodyWithError(failure.StatusCode(), failure.Error(), failure),
+			}
+		}
+	}
 	current := pluginapi.RequestInterceptResponse{
 		Headers: cloneHeader(req.Headers),
 		Body:    bytes.Clone(req.Body),
 	}
 	skipPluginID = strings.TrimSpace(skipPluginID)
-	for _, record := range h.activeRecords() {
+	for _, record := range records {
 		interceptor := record.plugin.Capabilities.RequestInterceptor
-		if h.isPluginFused(record.id) || interceptor == nil || record.id == skipPluginID {
+		if h.isPluginFused(record.id) || interceptor == nil || record.id == skipPluginID || slices.Contains(quotaIDs[:], record.id) {
 			continue
 		}
 		nextReq := req
@@ -360,6 +375,9 @@ func streamChunkOmitsHistory(schemaVersion uint32) bool {
 func (h *Host) HasRequestInterceptors() bool {
 	if h == nil {
 		return false
+	}
+	if managedQuotaPlugins(h.currentRuntimeConfig()) != [3]string{} {
+		return true
 	}
 	for _, record := range h.activeRecords() {
 		if h.isPluginFused(record.id) {

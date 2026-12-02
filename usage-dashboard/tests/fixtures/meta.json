@@ -1,0 +1,18 @@
+{
+  "from": "2026-11-20T00:00:00+08:00",
+  "to": "2026-11-20T12:39:09+08:00",
+  "tenant_filter_ok": true,
+  "request_rows": 579,
+  "request_total": 579,
+  "roster": [
+    ["chenhaotian", "陈浩天"],
+    ["linyang", "林杨"],
+    ["guoyuchen", "郭雨辰"],
+    ["heyuling", "何雨玲"],
+    ["panjiawan", "潘佳莞"],
+    ["sunyushi", "孙宇时"],
+    ["wangliyang", "王立央"],
+    ["wangjinyi", "王金逸"],
+    ["zhuwanting", "朱婉婷"]
+  ]
+}

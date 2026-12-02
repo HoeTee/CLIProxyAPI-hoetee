@@ -84,14 +84,30 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 	if ttl <= 0 {
 		ttl = 60
 	}
-	v.Active = up.Allowed && !up.ObservedAt.IsZero() && now.Sub(up.ObservedAt) <= time.Duration(ttl)*time.Second
-	if provider == "codex" && up.UsedPercent >= p.AccountProtection.StopUsedPercent {
+	fresh := !up.ObservedAt.IsZero() && now.Sub(up.ObservedAt) <= time.Duration(ttl)*time.Second
+	localWindow := provider == "codex" && p.LocalWeeklyWindow
+	automaticCycle, automatic := j.CodexCycle(p.AccountID, p.PoolID)
+	automatic = automatic && provider == "codex"
+	if automatic {
+		localWindow = false
+	}
+	freeLocalWindow := !automatic && up.verifiedCodexWithoutWeeklyWindow()
+	v.Active = (fresh && up.Allowed) || (localWindow && !freeLocalWindow && !fresh)
+	if provider == "codex" && fresh && up.UsedPercent >= p.AccountProtection.StopUsedPercent {
 		v.Active = false
 	}
 	if !v.Active {
 		v.Reason = "upstream status is unverified, expired or restricted"
 	}
-	if provider == "deepseek" && (p.CalendarVersion == "" || p.CalendarSource == "" || p.CalendarValidFrom.IsZero() || now.Before(p.CalendarValidFrom) || !now.Before(p.CalendarValidUntil)) {
+	if provider == "codex" && !localWindow && !automatic && !freeLocalWindow {
+		v.Active = false
+		v.Reason = "verified Codex upstream accounting cycle is not ready"
+	}
+	if provider == "codex" && automatic && up.CodexNoWeeklyWindow {
+		v.Active = false
+		v.Reason = "verified Codex upstream accounting cycle is not ready"
+	}
+	if provider == "deepseek" && !p.CalendarCovers(now) {
 		v.Active = false
 		v.Reason = "DeepSeek holiday calendar does not cover the current dispatch time"
 	}
@@ -104,11 +120,18 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 		weekStart, _ = resolveManagedCycle(cfg, provider, p, previous)
 	}
 	const week = 7 * 24 * time.Hour
-	if !weekStart.IsZero() {
+	if !automatic && !weekStart.IsZero() {
 		weekStart = quotameter.CycleStart(weekStart, now)
 	}
 	cycle := weekStart.UTC().Format(time.RFC3339)
 	reset := weekStart.Add(week)
+	if automatic {
+		weekStart, reset, cycle = automaticCycle.Start, automaticCycle.End, automaticCycle.ID
+		if !now.Before(reset) {
+			v.Active = false
+			v.Reason = "upstream accounting cycle awaits a fresh confirmed window"
+		}
+	}
 	var resetAt *time.Time
 	if !weekStart.IsZero() {
 		resetAt = &reset

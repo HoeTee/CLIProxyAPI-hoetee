@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	kimiauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/kimi"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -83,6 +83,9 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 	if ctx == nil || len(data) == 0 {
 		return nil, nil
 	}
+	if absolute, err := filepath.Abs(fullPath); err == nil && baseauth.IsInternalAuthStatePath(ctx.AuthDir, absolute) {
+		return nil, nil
+	}
 	now := ctx.Now
 	cfg := ctx.Config
 	var metadata map[string]any
@@ -120,6 +123,12 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 				if auth == nil {
 					continue
 				}
+				profileMetadata := make(map[string]any, len(auth.Metadata)+4)
+				for key, value := range auth.Metadata {
+					profileMetadata[key] = value
+				}
+				auth.Metadata = profileMetadata
+				coreauth.RestoreOAuthSourceProfile(auth, metadata)
 				coreauth.NormalizeCredentialMetadata(auth.Metadata)
 				if len(auths) > 1 {
 					coreauth.MarkPluginVirtualAuth(auth, fullPath, index)

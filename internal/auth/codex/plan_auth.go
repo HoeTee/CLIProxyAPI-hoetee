@@ -8,18 +8,24 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 )
 
 const (
@@ -49,6 +55,14 @@ type planCredentials struct {
 	DeploymentEvidence  string    `json:"deployment_evidence,omitempty"`
 	IdentityExpiresAt   time.Time `json:"identity_expires_at"`
 	Revoked             bool      `json:"revoked,omitempty"`
+	PlanProfile
+	PlanType string `json:"-"`
+}
+
+type PlanProfile struct {
+	ProviderName string `json:"provider_name,omitempty"`
+	ModelPrefix  string `json:"model_prefix,omitempty"`
+	Disabled     bool   `json:"disabled,omitempty"`
 }
 
 // PlanStatus exposes verification outcomes without exposing bearer credentials.
@@ -65,16 +79,20 @@ type PlanStatus struct {
 	ExpiresAt           time.Time `json:"expires_at,omitempty"`
 	State               string    `json:"state"`
 	Reason              string    `json:"reason,omitempty"`
+	PlanProfile
+	PlanType string `json:"plan_type,omitempty"`
 }
 
 type planPending struct {
 	State, Nonce, Verifier, RedirectURI, ClientID, RegistrationID, Subject string
 	ExpiresAt                                                              time.Time
+	Profile                                                                PlanProfile
 }
 
 type planIncompleteRegistration struct {
 	ClientID string `json:"client_id"`
 	HostID   string `json:"ext_agent_host_id"`
+	PlanProfile
 }
 
 func planIncompleteID(clientID string) string {
@@ -84,7 +102,7 @@ func planIncompleteID(clientID string) string {
 
 func (s *PlanService) incompleteRegistration(id string) (planIncompleteRegistration, error) {
 	var r planIncompleteRegistration
-	if len(id) != 72 || !strings.HasPrefix(id, "pending-") || strings.ContainsAny(id, "/\\.") {
+	if !strings.HasPrefix(id, "pending-") || !validPlanRegistrationID(strings.TrimPrefix(id, "pending-")) {
 		return r, errors.New("invalid incomplete Plan registration")
 	}
 	b, err := os.ReadFile(filepath.Join(s.dir, id+".json"))
@@ -153,17 +171,34 @@ func (s *PlanService) ensureHost() error {
 		if json.Unmarshal(b, &host) != nil || strings.TrimSpace(host.ID) == "" {
 			return errors.New("invalid Plan host registration")
 		}
-		s.hostID = host.ID
-		return nil
+		if !strings.HasPrefix(host.ID, "urn:cliproxyapi:") {
+			s.hostID = host.ID
+			return nil
+		}
+		entries, errRead := os.ReadDir(s.dir)
+		if errRead != nil {
+			return errRead
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() && entry.Name() != "host.json" && strings.HasSuffix(entry.Name(), ".json") {
+				// Keep the host identifier bound to existing registrations.
+				s.hostID = host.ID
+				return nil
+			}
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	id, err := planRandom(32)
+	id, err := uuid.NewRandom()
 	if err != nil {
 		return err
 	}
-	s.hostID = "urn:cliproxyapi:" + id
-	return planWriteAtomic(path, map[string]string{"ext_agent_host_id": s.hostID})
+	hostID := id.URN()
+	if errWrite := planWriteAtomic(path, map[string]string{"ext_agent_host_id": hostID}); errWrite != nil {
+		return errWrite
+	}
+	s.hostID = hostID
+	return nil
 }
 
 func planWriteAtomic(path string, value any) error {
@@ -200,7 +235,7 @@ func planRegistrationID(clientID, sub string) string {
 
 // Begin requires an already listening IPv4 loopback callback. Reauthorization
 // retains the selected account's issued client ID and identity independently.
-func (s *PlanService) Begin(ctx context.Context, redirectURI, registrationID string) (string, string, error) {
+func (s *PlanService) Begin(ctx context.Context, redirectURI, registrationID string, profile ...PlanProfile) (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, err := url.Parse(redirectURI)
@@ -223,6 +258,9 @@ func (s *PlanService) Begin(ctx context.Context, redirectURI, registrationID str
 		return "", "", err
 	}
 	p := planPending{State: state, Nonce: nonce, Verifier: verifier, RedirectURI: redirectURI, ClientID: "dynamic_agent_client", ExpiresAt: s.now().Add(10 * time.Minute), RegistrationID: registrationID}
+	if len(profile) > 0 {
+		p.Profile = profile[0]
+	}
 	params := url.Values{"response_type": {"code"}, "redirect_uri": {redirectURI}, "scope": {"openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"}, "resource": {s.resource}, "ext_agent_host_id": {s.hostID}, "state": {state}, "nonce": {nonce}, "code_challenge_method": {"S256"}}
 	if strings.HasPrefix(registrationID, "pending-") {
 		registration, errRegistration := s.incompleteRegistration(registrationID)
@@ -230,6 +268,7 @@ func (s *PlanService) Begin(ctx context.Context, redirectURI, registrationID str
 			return "", "", errRegistration
 		}
 		p.ClientID = registration.ClientID
+		p.Profile = registration.PlanProfile
 	} else if registrationID != "" {
 		c, errLoad := s.loadVerified(ctx, registrationID)
 		if errLoad != nil {
@@ -289,7 +328,10 @@ func (s *PlanService) Complete(ctx context.Context, q url.Values) (PlanStatus, e
 	}
 	incompleteID := planIncompleteID(p.ClientID)
 	if p.Subject == "" {
-		if errSave := planWriteAtomic(filepath.Join(s.dir, incompleteID+".json"), planIncompleteRegistration{ClientID: p.ClientID, HostID: s.hostID}); errSave != nil {
+		if previous, errRead := s.incompleteRegistration(incompleteID); errRead == nil {
+			p.Profile = previous.PlanProfile
+		}
+		if errSave := planWriteAtomic(filepath.Join(s.dir, incompleteID+".json"), planIncompleteRegistration{ClientID: p.ClientID, HostID: s.hostID, PlanProfile: p.Profile}); errSave != nil {
 			return PlanStatus{}, fmt.Errorf("save issued Plan registration: %w", errSave)
 		}
 	}
@@ -298,15 +340,15 @@ func (s *PlanService) Complete(ctx context.Context, q url.Values) (PlanStatus, e
 		if p.Subject != "" {
 			return PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: p.RegistrationID, ClientID: p.ClientID, State: "reauthorization_required", Reason: "Previous verified registration was preserved"}, err
 		}
-		return PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: incompleteID, ClientID: p.ClientID, State: "registration_incomplete", Reason: "Issued registration retained; start a fresh sign-in"}, err
-	}
-	if p.RegistrationID != "" {
-		if old := s.validated[p.RegistrationID]; old != nil {
-			c.DeploymentConfirmed = old.DeploymentConfirmed
-			c.DeploymentEvidence = old.DeploymentEvidence
-		}
+		return incompletePlanStatus(incompleteID, planIncompleteRegistration{ClientID: p.ClientID, PlanProfile: p.Profile}), err
 	}
 	id := planRegistrationID(c.ClientID, c.Subject)
+	c.PlanProfile = p.Profile
+	if old, errRead := s.readPlanCredentials(id); errRead == nil {
+		c.DeploymentConfirmed = old.DeploymentConfirmed
+		c.DeploymentEvidence = old.DeploymentEvidence
+		c.PlanProfile = old.PlanProfile
+	}
 	if err = planWriteAtomic(filepath.Join(s.dir, id+".json"), c); err != nil {
 		return PlanStatus{}, fmt.Errorf("save verified Plan credentials: %w", err)
 	}
@@ -317,7 +359,12 @@ func (s *PlanService) Complete(ctx context.Context, q url.Values) (PlanStatus, e
 
 func (s *PlanService) status(id string, c *planCredentials) PlanStatus {
 	status := PlanStatus{ConnectionType: PlanConnectionType, RegistrationID: id, ClientID: c.ClientID, Subject: c.Subject, Email: c.Email, IdentityVerified: true, PlanAuthorized: planHasScope(c.Scopes, PlanDirectScope), DeploymentConfirmed: c.DeploymentConfirmed, DeploymentEvidence: c.DeploymentEvidence, ExpiresAt: c.ExpiresAt, State: "ready"}
-	if c.Revoked {
+	status.PlanProfile = c.PlanProfile
+	status.PlanType = c.PlanType
+	if c.Disabled {
+		status.State = "disabled"
+		status.Reason = "Plan connection disabled by the administrator"
+	} else if c.Revoked {
 		status.State = "revoked"
 		status.Reason = "Plan grant was revoked; sign in again"
 		status.PlanAuthorized = false
@@ -355,7 +402,11 @@ func (s *PlanService) exchange(ctx context.Context, form url.Values, clientID, n
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, planTokenError{Status: resp.StatusCode}
+		var failure struct {
+			Code string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&failure)
+		return nil, planTokenError{Status: resp.StatusCode, Code: failure.Code, RetryAt: planRetryAt(resp.Header.Get("Retry-After"), s.now())}
 	}
 	var tokens struct {
 		IDToken      string `json:"id_token"`
@@ -378,13 +429,35 @@ func (s *PlanService) exchange(ctx context.Context, form url.Values, clientID, n
 	if subject != "" && claims.Subject != subject {
 		return nil, errors.New("Plan account identity changed; active credentials were preserved")
 	}
-	return &planCredentials{Type: PlanConnectionType, ClientID: clientID, HostID: s.hostID, Subject: claims.Subject, Email: claims.Email, Issuer: s.issuer, IDToken: tokens.IDToken, AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, Scopes: strings.Fields(tokens.Scope), ExpiresAt: s.now().Add(time.Duration(tokens.ExpiresIn) * time.Second), IdentityExpiresAt: time.Unix(claims.Expires, 0).UTC(), Nonce: nonce}, nil
+	return &planCredentials{Type: PlanConnectionType, ClientID: clientID, HostID: s.hostID, Subject: claims.Subject, Email: claims.Email, Issuer: s.issuer, IDToken: tokens.IDToken, AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, Scopes: strings.Fields(tokens.Scope), ExpiresAt: s.now().Add(time.Duration(tokens.ExpiresIn) * time.Second), IdentityExpiresAt: time.Unix(claims.Expires, 0).UTC(), Nonce: nonce, PlanType: claims.CodexAuthInfo.ChatgptPlanType}, nil
 }
 
-type planTokenError struct{ Status int }
+type planTokenError struct {
+	Status  int
+	Code    string
+	RetryAt time.Time
+}
 
 func (e planTokenError) Error() string {
 	return fmt.Sprintf("Plan token endpoint returned HTTP %d", e.Status)
+}
+
+func (e planTokenError) grantRejected() bool {
+	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden ||
+		e.Status == http.StatusBadRequest && (e.Code == "invalid_grant" || e.Code == "invalid_client")
+}
+
+func planRetryAt(raw string, now time.Time) time.Time {
+	raw = strings.TrimSpace(raw)
+	if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil && seconds >= 0 && seconds <= math.MaxInt64/int64(time.Second) {
+		return now.Add(time.Duration(seconds) * time.Second)
+	}
+	retry, _ := http.ParseTime(raw)
+	return retry
+}
+
+func planAuthorizationError(message string) *clienterror.GatewayError {
+	return &clienterror.GatewayError{Status: http.StatusServiceUnavailable, Code: "upstream_authentication_required", Message: message}
 }
 
 type planClaims struct {
@@ -397,6 +470,9 @@ type planClaims struct {
 	Nonce           string          `json:"nonce"`
 	Email           string          `json:"email"`
 	AuthorizedParty string          `json:"azp"`
+	CodexAuthInfo   struct {
+		ChatgptPlanType string `json:"chatgpt_plan_type"`
+	} `json:"https://api.openai.com/auth"`
 }
 
 func (s *PlanService) verifyIDToken(ctx context.Context, token, clientID, nonce string) (planClaims, error) {
@@ -500,11 +576,13 @@ func (s *PlanService) verifyIDTokenSignature(ctx context.Context, token, clientI
 	return claims, nil
 }
 
-func (s *PlanService) loadVerified(ctx context.Context, id string) (*planCredentials, error) {
-	if c := s.validated[id]; c != nil {
-		return c, nil
-	}
-	if len(id) != 64 || strings.ContainsAny(id, "/\\.") {
+func validPlanRegistrationID(id string) bool {
+	_, err := hex.DecodeString(id)
+	return len(id) == 64 && err == nil
+}
+
+func (s *PlanService) readPlanCredentials(id string) (*planCredentials, error) {
+	if !validPlanRegistrationID(id) {
 		return nil, errors.New("invalid Plan registration ID")
 	}
 	b, err := os.ReadFile(filepath.Join(s.dir, id+".json"))
@@ -515,6 +593,17 @@ func (s *PlanService) loadVerified(ctx context.Context, id string) (*planCredent
 	if json.Unmarshal(b, &c) != nil || c.Type != PlanConnectionType || c.HostID != s.hostID || c.ClientID == "dynamic_agent_client" || planRegistrationID(c.ClientID, c.Subject) != id {
 		return nil, errors.New("invalid Plan credential registration")
 	}
+	return &c, nil
+}
+
+func (s *PlanService) loadVerified(ctx context.Context, id string) (*planCredentials, error) {
+	if c := s.validated[id]; c != nil {
+		return c, nil
+	}
+	c, err := s.readPlanCredentials(id)
+	if err != nil {
+		return nil, err
+	}
 	// Expired signed identity may identify the old registration for refresh only.
 	// status and AccessToken still prohibit inference until a fresh grant validates.
 	claims, err := s.verifyIDTokenSignature(ctx, c.IDToken, c.ClientID, c.Nonce, true)
@@ -522,8 +611,9 @@ func (s *PlanService) loadVerified(ctx context.Context, id string) (*planCredent
 		return nil, errors.New("stored Plan identity requires sign-in verification")
 	}
 	c.IdentityExpiresAt = time.Unix(claims.Expires, 0).UTC()
-	s.validated[id] = &c
-	return &c, nil
+	c.PlanType = claims.CodexAuthInfo.ChatgptPlanType
+	s.validated[id] = c
+	return c, nil
 }
 
 func (s *PlanService) Status(ctx context.Context, id string) (PlanStatus, error) {
@@ -532,11 +622,14 @@ func (s *PlanService) Status(ctx context.Context, id string) (PlanStatus, error)
 	if err := s.ensureHost(); err != nil {
 		return PlanStatus{}, err
 	}
+	if disabled, ok := s.disabledStoredStatus(id); ok {
+		return disabled, nil
+	}
 	c, err := s.loadVerified(ctx, id)
 	if err != nil {
 		return PlanStatus{}, err
 	}
-	if !c.Revoked && c.RefreshToken != "" && (!c.ExpiresAt.After(s.now().Add(time.Minute)) || !c.IdentityExpiresAt.After(s.now().Add(time.Minute))) {
+	if !c.Disabled && !c.Revoked && c.RefreshToken != "" && (!c.ExpiresAt.After(s.now().Add(time.Minute)) || !c.IdentityExpiresAt.After(s.now().Add(time.Minute))) {
 		if _, errRefresh := s.refreshLocked(ctx, id); errRefresh != nil {
 			return s.status(id, s.validated[id]), errRefresh
 		}
@@ -555,34 +648,65 @@ func (s *PlanService) refreshLocked(ctx context.Context, id string) (PlanStatus,
 	if err := s.ensureHost(); err != nil {
 		return PlanStatus{}, err
 	}
+	if disabled, ok := s.disabledStoredStatus(id); ok {
+		return disabled, nil
+	}
 	old, err := s.loadVerified(ctx, id)
 	if err != nil {
 		return PlanStatus{}, err
 	}
 	if old.RefreshToken == "" {
-		return PlanStatus{}, errors.New("Plan refresh token is unavailable; sign in again")
+		return PlanStatus{}, planAuthorizationError("Codex Plan cannot refresh its credentials. Reauthorize this provider.")
 	}
 	c, err := s.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {old.ClientID}, "refresh_token": {old.RefreshToken}, "resource": {s.resource}}, old.ClientID, "", old.Subject)
 	if err != nil {
+		if ctx.Err() != nil {
+			return PlanStatus{}, ctx.Err()
+		}
 		var rejection planTokenError
-		if errors.As(err, &rejection) && rejection.Status >= 400 && rejection.Status < 500 {
+		if errors.As(err, &rejection) && rejection.grantRejected() {
 			updated := *old
 			updated.Revoked = true
 			s.validated[id] = &updated
 			_ = planWriteAtomic(filepath.Join(s.dir, id+".json"), &updated)
+			return s.status(id, &updated), planAuthorizationError("Codex Plan rejected the OAuth grant. Reauthorize this provider.")
 		}
-		return PlanStatus{}, err
+		return s.status(id, old), &clienterror.GatewayError{
+			Status: http.StatusServiceUnavailable, Code: "upstream_oauth_refresh_unavailable",
+			Message: "Codex Plan OAuth refresh is temporarily unavailable.", Retryable: true, RetryAt: rejection.RetryAt,
+		}
 	}
 	if c.RefreshToken == "" {
 		c.RefreshToken = old.RefreshToken
 	}
 	c.DeploymentConfirmed = old.DeploymentConfirmed
 	c.DeploymentEvidence = old.DeploymentEvidence
+	c.PlanProfile = old.PlanProfile
 	if err = planWriteAtomic(filepath.Join(s.dir, id+".json"), c); err != nil {
 		return PlanStatus{}, err
 	}
 	s.validated[id] = c
 	return s.status(id, c), nil
+}
+
+// SetModelPrefix stores the namespace alongside the verified Plan registration.
+func (s *PlanService) SetModelPrefix(ctx context.Context, id, prefix string) (PlanStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.loadVerified(ctx, id)
+	if err != nil {
+		return PlanStatus{}, err
+	}
+	if c.ModelPrefix == prefix {
+		return s.status(id, c), nil
+	}
+	updated := *c
+	updated.ModelPrefix = prefix
+	if err := planWriteAtomic(filepath.Join(s.dir, id+".json"), &updated); err != nil {
+		return PlanStatus{}, err
+	}
+	s.validated[id] = &updated
+	return s.status(id, &updated), nil
 }
 
 // ConfirmDeployment records an explicit operator acknowledgement. It never
@@ -636,9 +760,12 @@ func (p *PlanSession) AccessToken(ctx context.Context) (string, error) {
 	defer p.service.mu.Unlock()
 	c, err := p.service.loadVerified(ctx, p.registrationID)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", planAuthorizationError("Codex Plan credentials could not be verified. Reauthorize this provider.")
 	}
-	if !c.Revoked && c.RefreshToken != "" && (!c.ExpiresAt.After(p.service.now().Add(time.Minute)) || !c.IdentityExpiresAt.After(p.service.now().Add(time.Minute))) {
+	if !c.Disabled && !c.Revoked && c.RefreshToken != "" && (!c.ExpiresAt.After(p.service.now().Add(time.Minute)) || !c.IdentityExpiresAt.After(p.service.now().Add(time.Minute))) {
 		if _, errRefresh := p.service.refreshLocked(ctx, p.registrationID); errRefresh != nil {
 			return "", errRefresh
 		}
@@ -646,7 +773,15 @@ func (p *PlanSession) AccessToken(ctx context.Context) (string, error) {
 	}
 	status := p.service.status(p.registrationID, c)
 	if status.State != "ready" {
-		return "", fmt.Errorf("Plan connection unavailable: %s", status.Reason)
+		switch status.State {
+		case "permission_required", "deployment_pending", "disabled":
+			return "", &clienterror.GatewayError{
+				Status: http.StatusServiceUnavailable, Code: "upstream_connection_unavailable",
+				Message: "Codex Plan is unavailable: " + status.Reason,
+			}
+		default:
+			return "", planAuthorizationError("Codex Plan credentials expired or were revoked. Reauthorize this provider.")
+		}
 	}
 	return c.AccessToken, nil
 }

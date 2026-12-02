@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
@@ -42,18 +45,22 @@ var managedMeters = struct {
 
 // ManagedUpstreamState is populated by a verified read-only provider adapter, not client input.
 type ManagedUpstreamState struct {
-	Remaining        *quotameter.Amount `json:"remaining,omitempty"`
-	WeeklyCapacity   *quotameter.Amount `json:"weekly_capacity,omitempty"`
-	FiveHourCapacity *quotameter.Amount `json:"five_hour_capacity,omitempty"`
-	AccountID        string             `json:"account_id"`
-	PoolID           string             `json:"pool_id"`
-	Provider         string             `json:"provider"`
-	Source           string             `json:"source"`
-	ObservedAt       time.Time          `json:"observed_at"`
-	WeeklyReset      time.Time          `json:"weekly_reset"`
-	Allowed          bool               `json:"allowed"`
-	UsedPercent      int                `json:"used_percent"`
-	Reason           string             `json:"reason,omitempty"`
+	Remaining           *quotameter.Amount `json:"remaining,omitempty"`
+	WeeklyCapacity      *quotameter.Amount `json:"weekly_capacity,omitempty"`
+	FiveHourCapacity    *quotameter.Amount `json:"five_hour_capacity,omitempty"`
+	AccountID           string             `json:"account_id"`
+	PoolID              string             `json:"pool_id"`
+	Provider            string             `json:"provider"`
+	Source              string             `json:"source"`
+	ObservedAt          time.Time          `json:"observed_at"`
+	WeeklyReset         time.Time          `json:"weekly_reset"`
+	Allowed             bool               `json:"allowed"`
+	UsedPercent         int                `json:"used_percent"`
+	WeeklyUsedPercent   string             `json:"weekly_used_percent,omitempty"`
+	WeeklyWindowSeconds int64              `json:"-"`
+	CodexNoWeeklyWindow bool               `json:"codex_no_weekly_window,omitempty"`
+	QuotaScope          string             `json:"-"`
+	Reason              string             `json:"reason,omitempty"`
 }
 
 func SetManagedQuotaPluginLookup(f func(string) pluginapi.ClientQuotaPlugin) {
@@ -167,7 +174,74 @@ type ManagedAttempt struct {
 	pendingJSON   []byte
 }
 
+type managedQuotaDenial struct{ *clienterror.GatewayError }
+
+func (e managedQuotaDenial) IsRequestStop() bool { return true }
+func (e managedQuotaDenial) Unwrap() error       { return e.GatewayError }
+
+func managedUpstreamVerificationError(provider string, cause error) error {
+	var gatewayErr *clienterror.GatewayError
+	if errors.As(cause, &gatewayErr) {
+		return managedQuotaDenial{gatewayErr}
+	}
+	response := &clienterror.GatewayError{
+		Status: http.StatusServiceUnavailable, Code: "upstream_quota_verification_pending",
+		Message: "Upstream quota verification is pending", Retryable: true,
+	}
+	var usageErr *codexQuotaReadError
+	if provider == "codex" && errors.As(cause, &usageErr) {
+		switch usageErr.status {
+		case http.StatusUnauthorized:
+			response.Code = "upstream_oauth_refresh_unavailable"
+			response.Message = "Upstream rejected the Codex OAuth access token during quota verification. Refresh the credential in Authentication Files."
+		case http.StatusForbidden:
+			response.Code, response.Retryable = "upstream_account_restricted", false
+			response.Message = "The upstream account denied Codex OAuth quota access for this workspace"
+		case http.StatusTooManyRequests:
+			response.Code, response.Status, response.RetryAt = "upstream_rate_limit_exceeded", http.StatusTooManyRequests, usageErr.retryAt
+			response.Message = "The upstream Codex quota endpoint rate limited the verification request"
+		}
+	}
+	return managedQuotaDenial{response}
+}
+
+func managedQuotaAdmissionError(err error) error {
+	var admission *quotameter.AdmissionError
+	if !errors.As(err, &admission) {
+		log.WithError(err).Warn("durable quota ledger rejected request admission")
+		return glmquota.QuotaError{Status: http.StatusServiceUnavailable, Message: "durable quota ledger could not admit this request"}
+	}
+	response := &clienterror.GatewayError{Status: http.StatusServiceUnavailable, Message: admission.Message}
+	switch admission.Failure {
+	case quotameter.AdmissionCycleUnverified:
+		response.Code, response.Retryable = "upstream_quota_verification_pending", true
+	case quotameter.AdmissionUsageUnreconciled:
+		response.Code = "quota_reconciliation_pending"
+	case quotameter.AdmissionUpstreamExhausted:
+		response.Code = "upstream_rate_limit_exceeded"
+	case quotameter.AdmissionPoolExhausted:
+		response.Code = "quota_pool_exhausted"
+	case quotameter.AdmissionClientExhausted:
+		response.Code = "quota_exhausted"
+	}
+	return managedQuotaDenial{response}
+}
+
 func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider string, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options, model string) (*ManagedAttempt, error) {
+	if cfg != nil {
+		scope := provider
+		if auth != nil && auth.Attributes["provider_key"] != "" {
+			scope = auth.Attributes["provider_key"]
+		}
+		if cfg.IsCompatibilityPool(scope) {
+			projected, err := cfg.ProjectCompatibilityPool(scope)
+			if err != nil {
+				return nil, glmquota.QuotaError{Status: http.StatusServiceUnavailable, Message: err.Error()}
+			}
+			cfg = projected
+		}
+		provider = cfg.ProtocolProvider(provider)
+	}
 	provider = quotameter.CanonicalProvider(provider)
 	if provider != "codex" && provider != "deepseek" && provider != glmquota.ProviderName {
 		return nil, nil
@@ -175,13 +249,16 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	deny := func(s string) (*ManagedAttempt, error) {
 		return nil, glmquota.QuotaError{Status: http.StatusServiceUnavailable, Message: s}
 	}
+	denyWithCode := func(status int, code, message string) (*ManagedAttempt, error) {
+		return nil, managedQuotaDenial{&clienterror.GatewayError{Status: status, Code: code, Message: message}}
+	}
 	if cfg == nil || !cfg.Plugins.Enabled {
 		return deny("managed quota plugins are disabled")
 	}
 	if err := cfg.CloneForRuntime().ValidateClients(); err != nil {
 		return deny("invalid managed quota configuration: " + err.Error())
 	}
-	p, err := cfg.QuotaPolicy(provider)
+	p, err := managedBoundPolicy(cfg, provider, auth)
 	if err != nil || !p.Enabled {
 		return deny("managed quota policy is unavailable")
 	}
@@ -189,17 +266,17 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	lookup := managedMeters.lookup
 	s := managedMeters.states[provider+":"+p.AccountID+":"+p.PoolID]
 	managedMeters.Unlock()
-	id := provider + "-key-quota"
-	if provider == glmquota.ProviderName {
-		id = "glm-key-quota"
-	}
+	id := quotameter.QuotaPluginID(provider)
 	if lookup == nil {
-		return deny("quota plugin is unavailable")
+		return nil, managedQuotaDenial{clienterror.QuotaPluginUnavailable(id)}
 	}
 	plugin := lookup(id)
+	if plugin == nil {
+		return nil, managedQuotaDenial{clienterror.QuotaPluginUnavailable(id)}
+	}
 	v, ok := plugin.(interface{ QuotaContractVersion() int })
 	if !ok || v.QuotaContractVersion() != quotameter.ContractVersion {
-		return deny("quota plugin accounting contract mismatch")
+		return nil, managedQuotaDenial{clienterror.QuotaPluginIncompatible(id)}
 	}
 	clientID, _ := opts.Metadata[cliproxyexecutor.ClientIDMetadataKey].(string)
 	var client *config.ClientConfig
@@ -212,14 +289,53 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	if client == nil || client.Disabled {
 		return deny("a managed client identity is required")
 	}
+	accessProvider := provider
+	if cfg.CompatibilityPoolProjectionID != "" {
+		accessProvider = cfg.CompatibilityPoolProjectionID
+	}
+	if provider == "codex" {
+		if id, _, errPool := cfg.CodexPolicyForAccount(p.AccountID); errPool == nil {
+			accessProvider = id
+		}
+	}
 	allowed := len(client.AllowedProviders) == 0
 	for _, v := range client.AllowedProviders {
-		if v == provider {
+		if v == accessProvider {
 			allowed = true
 		}
 	}
 	if !allowed {
-		return deny("provider is not allowed for this client")
+		return denyWithCode(http.StatusForbidden, "provider_not_allowed", "This client is not allowed to use the requested provider")
+	}
+	policy := quotameter.Policy{Provider: provider, AccountID: p.AccountID, PoolID: p.PoolID, Unit: quotameter.BillingUnit(provider), Reserve: p.Reservation, CycleStart: p.WeeklyAnchor, AllowedModels: append([]string(nil), p.AllowedModels...)}
+	switch provider {
+	case glmquota.ProviderName:
+		policy.Weekly, policy.FiveHour = p.WeeklyPoints, p.FiveHourPoints
+		q := client.Quotas.GLM
+		if q == nil || q.FiveHourPoints == nil || q.WeeklyPoints == nil || *q.FiveHourPoints <= 0 || *q.WeeklyPoints <= 0 {
+			return denyWithCode(http.StatusForbidden, "quota_allocation_required", "No GLM quota is allocated to this client for both quota windows")
+		}
+		policy.ClientWeekly, policy.ClientFiveHour = *q.WeeklyPoints, *q.FiveHourPoints
+		if !slices.Contains(p.AllowedModels, model) {
+			return deny("model is not allowed by GLM policy")
+		}
+	case "codex":
+		policy.Weekly = p.WeeklyCredits
+		q := cfg.CodexClientQuota(*client, p.AccountID)
+		if q == nil || q.WeeklyCredits <= 0 {
+			return denyWithCode(http.StatusForbidden, "quota_allocation_required", "No Codex quota is allocated to this client for the requested provider")
+		}
+		policy.ClientWeekly = q.WeeklyCredits
+	case "deepseek":
+		if client.Quotas.DeepSeek != nil {
+			policy.ClientLifetime, err = client.Quotas.DeepSeek.Amount()
+			if err != nil {
+				return deny("invalid DeepSeek amount")
+			}
+		}
+		if policy.ClientLifetime <= 0 {
+			return denyWithCode(http.StatusForbidden, "quota_allocation_required", "No DeepSeek quota is allocated to this client for the requested provider")
+		}
 	}
 	now := time.Now()
 	ttl := p.AccountProtection.StateTTLSeconds
@@ -229,23 +345,49 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	if _, errBound := managedBoundPolicy(cfg, provider, auth); errBound != nil {
 		return deny(errBound.Error())
 	}
-	if s.ObservedAt.IsZero() || now.Sub(s.ObservedAt) > time.Duration(ttl)*time.Second || (provider != "deepseek" && !s.WeeklyReset.IsZero() && !now.Before(s.WeeklyReset)) {
+	localWindow := provider == "codex" && p.LocalWeeklyWindow
+	freeWithoutCycle := false
+	if provider == "codex" {
+		_, weekly := currentCodexCycle(p)
+		freeWithoutCycle = !weekly && freeCodexOAuth(auth)
+		localWindow = localWindow && !weekly && !freeWithoutCycle
+	}
+	if localWindow {
+		if _, ok := auth.Runtime.(*codexauth.PlanSession); !ok {
+			return deny("a verified Codex Plan session is required for the local weekly window")
+		}
+	}
+	if !localWindow && (s.ObservedAt.IsZero() || now.Sub(s.ObservedAt) > time.Duration(ttl)*time.Second || (provider != "deepseek" && !s.WeeklyReset.IsZero() && !now.Before(s.WeeklyReset))) {
 		if errRefresh := RefreshManagedUpstreamState(ctx, cfg, provider, auth); errRefresh != nil {
-			return deny("upstream account status could not be verified: " + errRefresh.Error())
+			if errCtx := ctx.Err(); errCtx != nil {
+				return nil, errCtx
+			}
+			return nil, managedUpstreamVerificationError(provider, errRefresh)
 		}
 		managedMeters.Lock()
 		s = managedMeters.states[provider+":"+p.AccountID+":"+p.PoolID]
 		managedMeters.Unlock()
 		now = time.Now()
 	}
-	if !s.Allowed || s.ObservedAt.IsZero() || now.Sub(s.ObservedAt) > time.Duration(ttl)*time.Second {
-		return deny("upstream account status is unavailable, expired, or restricted")
+	fresh := !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) <= time.Duration(ttl)*time.Second
+	if !localWindow && !fresh {
+		return nil, managedUpstreamVerificationError(provider, nil)
 	}
-	if provider == "codex" && s.UsedPercent >= p.AccountProtection.StopUsedPercent {
-		return deny("upstream package protection threshold reached")
+	if fresh && !s.Allowed {
+		if s.Remaining != nil && *s.Remaining <= 0 {
+			return denyWithCode(http.StatusServiceUnavailable, "upstream_rate_limit_exceeded", "The upstream account has no available quota")
+		}
+		return denyWithCode(http.StatusServiceUnavailable, "upstream_account_restricted", "The upstream account rejected requests for the verified quota window")
 	}
-	if provider != "deepseek" && (s.WeeklyReset.IsZero() || !now.Before(s.WeeklyReset)) {
-		return deny("upstream weekly boundary is unverified")
+	if provider == "codex" && fresh && s.UsedPercent >= p.AccountProtection.StopUsedPercent {
+		return denyWithCode(http.StatusServiceUnavailable, "upstream_rate_limit_exceeded", "upstream package protection threshold reached")
+	}
+	if freeWithoutCycle && s.WeeklyReset.IsZero() && !verifiedFreeCodexUsage(auth, s) {
+		return deny("Codex Free upstream permission is unverified for this workspace")
+	}
+	freeLocalWindow := freeWithoutCycle && verifiedFreeCodexUsage(auth, s)
+	if !localWindow && !freeLocalWindow && provider != "deepseek" && (s.WeeklyReset.IsZero() || !now.Before(s.WeeklyReset)) {
+		return nil, managedUpstreamVerificationError(provider, nil)
 	}
 	if p.AccountID == "" || p.PoolID == "" || p.LedgerPath == "" {
 		return deny("account, pool and durable ledger must be configured")
@@ -260,60 +402,26 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	if bound != p.AccountID {
 		return deny("selected credential does not match quota account")
 	}
-	policy := quotameter.Policy{Provider: provider, AccountID: p.AccountID, PoolID: p.PoolID, Reserve: p.Reservation, CycleStart: p.WeeklyAnchor, AllowedModels: append([]string(nil), p.AllowedModels...)}
 	policy.UpstreamRemaining, policy.UpstreamObservedAt = s.Remaining, s.ObservedAt
 	policy.Rates = quotameter.Rates{Version: quotameter.CurrentRateVersion, CalendarVersion: p.CalendarVersion, DispatchAt: now, Provider: provider, Holidays: append([]string(nil), p.Holidays...)}
 	policy.Rates.CalendarValidFrom, policy.Rates.CalendarValidUntil, policy.Rates.CalendarSource = p.CalendarValidFrom, p.CalendarValidUntil, p.CalendarSource
 	switch provider {
 	case "glm-coding-plan":
 		policy.Rates.Source = "https://docs.bigmodel.cn/cn/coding-plan/overview"
-	case "codex":
-		policy.Rates.Source = "https://learn.chatgpt.com/docs/pricing"
-	case "deepseek":
-		policy.Rates.Source = "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
-	}
-	switch provider {
-	case glmquota.ProviderName:
-		policy.Unit = "points"
-		policy.Weekly = p.WeeklyPoints
-		policy.FiveHour = p.FiveHourPoints
-		q := client.Quotas.GLM
-		if q == nil || q.FiveHourPoints == nil || q.WeeklyPoints == nil {
-			return deny("GLM point allocation is missing")
-		}
-		policy.ClientWeekly = *q.WeeklyPoints
-		policy.ClientFiveHour = *q.FiveHourPoints
-		found := false
-		for _, v := range p.AllowedModels {
-			if v == model {
-				found = true
+		if cfg.GLMRateSource != nil {
+			policy.Rates, err = cfg.GLMRateSource(now)
+			if err != nil {
+				return deny("verified GLM rates are unavailable: " + err.Error())
 			}
 		}
-		if !found {
-			return deny("model is not allowed by GLM policy")
-		}
-	case "codex":
-		policy.Unit = "credits"
-		policy.Weekly = p.WeeklyCredits
-		if client.Quotas.Codex == nil {
-			return deny("Codex credit allocation is missing")
-		}
-		policy.ClientWeekly = client.Quotas.Codex.WeeklyCredits
-	case "deepseek":
-		policy.Unit = "CNY"
-		if client.Quotas.DeepSeek == nil {
-			return deny("DeepSeek allocation is missing")
-		}
-		policy.ClientLifetime, err = client.Quotas.DeepSeek.Amount()
-		if err != nil {
-			return deny("invalid DeepSeek amount")
-		}
+	case "codex", "deepseek":
+		policy.Rates = OfficialProviderRates(cfg, auth, policy.Rates)
 	}
 	if policy.Reserve <= 0 {
 		return deny("positive reservation is required")
 	}
 	if s.Remaining != nil && policy.Reserve > *s.Remaining {
-		return deny("upstream remaining capacity is below the reservation")
+		return denyWithCode(http.StatusServiceUnavailable, "upstream_rate_limit_exceeded", "Upstream remaining capacity is below the reservation")
 	}
 	if s.WeeklyCapacity != nil && policy.Weekly > *s.WeeklyCapacity {
 		policy.Weekly = *s.WeeklyCapacity
@@ -334,6 +442,15 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	if err != nil {
 		return deny(err.Error())
 	}
+	if provider == "codex" {
+		journal, errJournal := managedJournal(p.LedgerPath)
+		if errJournal != nil {
+			return deny("durable quota ledger is unavailable")
+		}
+		if _, ok := journal.CodexCycle(p.AccountID, p.PoolID); ok {
+			policy.CycleMode = "upstream"
+		}
+	}
 	raw, _ := json.Marshal(policy)
 	policy.Revision = fmt.Sprintf("%x", sha256.Sum256(raw))
 	j, err := managedJournal(p.LedgerPath)
@@ -349,7 +466,7 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	}
 	a := quotameter.AttemptSnapshot{TraceID: logging.GetRequestID(ctx), ExecutionID: executionID, AttemptID: uuid.NewString(), ClientID: clientID, Policy: policy}
 	if err = j.Admit(a, now); err != nil {
-		return deny(err.Error())
+		return nil, managedQuotaAdmissionError(err)
 	}
 	a.Provider, a.AccountID, a.PoolID, a.Unit = provider, p.AccountID, p.PoolID, policy.Unit
 	return &ManagedAttempt{journal: j, snapshot: a}, nil
@@ -380,7 +497,11 @@ func (a *ManagedAttempt) ObserveJSON(raw []byte, terminal bool) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.observeJSON(raw, terminal)
+	err := a.observeJSON(raw, terminal)
+	if err != nil {
+		log.WithError(err).WithFields(log.Fields{"provider": a.snapshot.Provider, "attempt_id": a.snapshot.AttemptID}).Error("managed quota: usage observation failed")
+	}
+	return err
 }
 func (a *ManagedAttempt) observeJSON(raw []byte, terminal bool) error {
 	if !gjson.ValidBytes(raw) {
@@ -406,10 +527,10 @@ func (a *ManagedAttempt) observeJSON(raw []byte, terminal bool) error {
 		a.responseModel = model
 	}
 	u := root.Get("usage")
-	if !u.Exists() {
+	if !u.Exists() || u.Type == gjson.Null {
 		u = root.Get("response.usage")
 	}
-	if !u.Exists() {
+	if !u.Exists() || u.Type == gjson.Null {
 		return nil
 	}
 	a.revision++
@@ -434,11 +555,17 @@ func (a *ManagedAttempt) observeJSON(raw []byte, terminal bool) error {
 	usage := quotameter.Usage{Model: a.responseModel, Speed: "standard", Mode: "cumulative", Complete: terminal, Tools: map[string]int64{}, Raw: json.RawMessage(u.Raw)}
 	if a.snapshot.Provider == "codex" {
 		tier := root.Get("response.service_tier")
-		if !tier.Exists() {
+		if !tier.Exists() || tier.Type == gjson.Null {
 			tier = root.Get("service_tier")
 		}
-		if tier.Exists() && tier.String() != "default" {
-			usage.Speed = "unverified:" + tier.String()
+		if tier.Exists() && tier.Type != gjson.Null {
+			switch tier.String() {
+			case "default":
+			case "priority", "fast":
+				usage.Speed = "fast"
+			default:
+				usage.Speed = "unverified:" + tier.String()
+			}
 		}
 	}
 	ptr := func(x gjson.Result) *int64 {

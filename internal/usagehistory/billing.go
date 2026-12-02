@@ -45,28 +45,40 @@ type BillingTotal struct {
 	Pending  int64             `json:"pending"`
 }
 
-// billingTotals sums the latest committed attempt targets, never individual
-// revisions and never different units. Money stays exact in the response.
-func billingTotals(ctx context.Context, db rowQueryer, f Filter) ([]BillingTotal, error) {
+type chargedByUnit map[string]quotameter.Amount
+
+func (charges *chargedByUnit) add(unit string, charged quotameter.Amount) error {
+	if *charges == nil {
+		*charges = make(chargedByUnit)
+	}
+	total, err := quotameter.Add((*charges)[unit], charged)
+	if err != nil {
+		return err
+	}
+	(*charges)[unit] = total
+	return nil
+}
+
+// billingTotals attributes each committed attempt target once. Prefer the
+// request's provider group when both a request and token observations match.
+func billingTotals(ctx context.Context, db rowQueryer, f Filter, format string, users map[tenantClientKey]*TenantClientTotals, timeline map[string]*TimeTotals) ([]BillingTotal, error) {
 	query, args := f.facts()
-	query += `SELECT snapshot FROM history_billing b WHERE b.request_id IN (SELECT DISTINCT id FROM filtered)`
-	if f.Provider != "" {
-		query += " AND b.provider = ?"
-		args = append(args, providerID(f.Provider))
-	}
-	if f.BillingStatus != "" {
-		query += " AND b.state = ?"
-		args = append(args, f.BillingStatus)
-	}
-	if f.Unit != "" {
-		query += " AND b.unit = ?"
-		args = append(args, f.Unit)
-	}
+	query += `, billed_requests AS (
+ SELECT id, at, client_id, COALESCE(tenant_id, '') AS tenant_id, attribution,
+ COALESCE(MAX(provider) FILTER (WHERE primary_row = 1), MIN(provider)) AS provider
+ FROM filtered GROUP BY id, at, client_id, tenant_id, attribution
+)
+SELECT b.snapshot, r.provider, r.client_id, r.tenant_id, r.attribution,
+ strftime(?, r.at / 1000, 'unixepoch', '+8 hours')
+FROM history_billing b JOIN billed_requests r ON r.id = b.request_id`
+	args = append(args, format)
+	where, values := billingFilter(f)
 	type key struct{ provider, client, unit string }
 	totals := map[key]BillingTotal{}
-	err := eachRow(ctx, db, query, args, func(rows *sql.Rows) error {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
+	err := eachRow(ctx, db, query+" WHERE "+where, append(args, values...), func(rows *sql.Rows) error {
+		var raw, bucket string
+		var group tenantClientKey
+		if err := rows.Scan(&raw, &group.provider, &group.id, &group.tenant, &group.attribution, &bucket); err != nil {
 			return err
 		}
 		var a usage.BillingSnapshot
@@ -87,7 +99,17 @@ func billingTotals(ctx context.Context, db rowQueryer, f Filter) ([]BillingTotal
 			t.Pending++
 		}
 		totals[k] = t
-		return nil
+		if !hasRecordedCharge(a.State, a.Charged) {
+			return nil
+		}
+		user, timeGroup := users[group], timeline[bucket]
+		if user == nil || timeGroup == nil {
+			return errors.New("billing attempt has no matching usage summary group")
+		}
+		if err := user.ChargedByUnit.add(a.Unit, a.Charged); err != nil {
+			return err
+		}
+		return timeGroup.ChargedByUnit.add(a.Unit, a.Charged)
 	})
 	result := make([]BillingTotal, 0, len(totals))
 	for _, t := range totals {
@@ -97,9 +119,46 @@ func billingTotals(ctx context.Context, db rowQueryer, f Filter) ([]BillingTotal
 		if n := strings.Compare(a.Provider, b.Provider); n != 0 {
 			return n
 		}
-		return strings.Compare(a.ClientID, b.ClientID)
+		if n := strings.Compare(a.ClientID, b.ClientID); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Unit, b.Unit)
 	})
 	return result, err
+}
+
+func billingFilter(f Filter) (string, []any) {
+	var conditions []string
+	var args []any
+	if f.Provider != "" && f.PoolID == "" {
+		conditions = append(conditions, "b.provider = ?")
+		args = append(args, providerID(f.Provider))
+	}
+	if f.PoolID != "" {
+		conditions = append(conditions, "json_extract(b.snapshot, '$.pool_id') = ?")
+		args = append(args, f.PoolID)
+	}
+	if f.BoardProviders != nil {
+		where, values := boardBillingPredicate(f.BoardProviders)
+		conditions = append(conditions, where)
+		args = append(args, values...)
+	}
+	if f.BillingStatus != "" {
+		conditions = append(conditions, "b.state = ?")
+		args = append(args, f.BillingStatus)
+	}
+	if f.Unit != "" {
+		conditions = append(conditions, "b.unit = ?")
+		args = append(args, f.Unit)
+	}
+	if len(conditions) == 0 {
+		return "1 = 1", nil
+	}
+	return strings.Join(conditions, " AND "), args
+}
+
+func hasRecordedCharge(state string, charged quotameter.Amount) bool {
+	return state == "settled" || charged != 0
 }
 
 // RecordBilling projects a committed journal snapshot. Older and repeated events
@@ -178,7 +237,7 @@ func (s *Store) ReplayBilling(snapshots []usage.BillingSnapshot) error {
 	return nil
 }
 
-func attachBilling(ctx context.Context, db rowQueryer, result *Requests) error {
+func attachBilling(ctx context.Context, db rowQueryer, result *Requests, filter Filter) error {
 	for i := range result.Rows {
 		row := &result.Rows[i]
 		if row.RequestID == "" {
@@ -188,7 +247,20 @@ func attachBilling(ctx context.Context, db rowQueryer, result *Requests) error {
 		if err := eachRow(ctx, db, `SELECT trace_id FROM history_execution WHERE request_id = ?`, []any{key}, func(rows *sql.Rows) error { return rows.Scan(&row.TraceID) }); err != nil {
 			return err
 		}
-		if err := eachRow(ctx, db, `SELECT snapshot FROM history_billing WHERE request_id = ? AND provider = ? ORDER BY attempt_id`, []any{key, row.Provider}, func(rows *sql.Rows) error {
+		query, args := "SELECT snapshot FROM history_billing b WHERE request_id = ?", []any{key}
+		if filter.BoardProviders != nil {
+			where, values := boardBillingPredicate(filter.BoardProviders)
+			query += " AND " + where
+			args = append(args, values...)
+		} else if filter.PoolID != "" {
+			query += " AND json_extract(snapshot, '$.pool_id') = ?"
+			args = append(args, filter.PoolID)
+		} else {
+			query += " AND provider = ?"
+			args = append(args, row.Provider)
+		}
+		query += " ORDER BY attempt_id"
+		if err := eachRow(ctx, db, query, args, func(rows *sql.Rows) error {
 			var raw string
 			if err := rows.Scan(&raw); err != nil {
 				return err

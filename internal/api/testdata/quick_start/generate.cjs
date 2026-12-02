@@ -34,7 +34,8 @@ const specialModel = "模型-😀-'\"; $(printf changed) \\ %!<>`";
 const fixtureDefinitions = [
   ["chat", "glm-coding-plan", "/chat/中文 '[1-9]", false],
   ["chat-stream", "deepseek", "/chat-stream/", true],
-  ["responses", "codex", "/responses/v1/", false],
+  ["codex-chat", "codex", "/codex/v1/", false],
+  ["codex-chat-stream", "codex", "/codex-stream/v1/", true],
   ["http-error", "glm-coding-plan", "/http-error", false],
   ["redirect", "glm-coding-plan", "/redirect", false],
 ];
@@ -42,19 +43,13 @@ const fixtures = fixtureDefinitions.map(([name, provider, prefix, stream]) => {
   const spec = request(provider, origin + prefix, specialModel, stream);
   assert.equal(spec.model, specialModel);
   assert.ok(!spec.error);
-  assert.match(spec.endpoint, /\/v1\/(?:chat\/completions|responses)$/);
-  if (provider === "codex") {
-    assert.equal(spec.body.store, false);
-    assert.equal(spec.body.stream, true);
-    assert.equal(spec.body.input[0].content[0].text, "Hello");
-    assert.equal(client(spec, provider), "");
-  } else {
-    assert.equal(spec.body.messages[0].role, "user");
-    assert.equal(spec.body.stream, stream);
-    const config = JSON.parse(client(spec, provider));
-    assert.equal(config.models[0].url, spec.endpoint);
-    assert.equal(config.models[0].apiKey, "${CLIPROXY_API_KEY}");
-  }
+  assert.match(spec.endpoint, /\/v1\/chat\/completions$/);
+  assert.equal(spec.body.messages[0].role, "user");
+  assert.equal(spec.body.stream, stream);
+  assert.equal(spec.body.stream_options?.include_usage, stream ? true : undefined);
+  const config = JSON.parse(client(spec, provider));
+  assert.equal(config.models[0].url, spec.endpoint);
+  assert.equal(config.models[0].apiKey, "YOUR_API_KEY");
   const examples = Object.fromEntries(["curl", "python", "typescript", "go"].map(lang => [lang, example(lang, spec)]));
   return {name, spec, examples};
 });

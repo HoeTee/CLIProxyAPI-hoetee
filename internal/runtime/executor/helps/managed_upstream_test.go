@@ -15,7 +15,7 @@ func TestManagedCodexWeeklyWindowUsesDurationAndPreservesRestriction(t *testing.
 	h.Set("X-Codex-Secondary-Window-Minutes", "300")
 	h.Set("X-Codex-Secondary-Used-Percent", "100")
 	state, err := parseManagedCodexHeaders(h, ManagedUpstreamState{ObservedAt: at})
-	if err != nil || state.UsedPercent != 13 || !state.WeeklyReset.Equal(at.Add(7*24*time.Hour)) || state.Allowed {
+	if err != nil || state.UsedPercent != 13 || state.WeeklyUsedPercent != "12.25" || !state.WeeklyReset.Equal(at.Add(7*24*time.Hour)) || state.Allowed {
 		t.Fatalf("wrong window or restriction: %+v error %v", state, err)
 	}
 	h.Del("X-Codex-Primary-Window-Minutes")

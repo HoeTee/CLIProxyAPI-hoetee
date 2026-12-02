@@ -8,7 +8,7 @@
   gap: 6px 30px;
   margin: 0 0 20px;
   padding-inline-start: 24px;
-  font-size: 14px;
+  font-size: 1rem;
   color: var(--console-muted);
 }
 
@@ -20,6 +20,8 @@
   font-weight: 650;
   color: var(--console-text);
 }
+
+.quick-start-steps a { display: inline-flex; align-items: center; min-height: 44px; }
 
 .quick-start .quick-start-tabs {
   margin-block: 0 16px;
@@ -129,7 +131,7 @@
   color: var(--console-text);
   white-space: pre;
   tab-size: 4;
-  font: 13px/1.6 ui-monospace, Consolas, monospace;
+  font: 13px/1.6 var(--console-code-font);
 }
 
 .quick-start-code pre code {

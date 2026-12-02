@@ -6,6 +6,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
@@ -81,6 +83,28 @@ func BuildErrorResponseBodyWithError(status int, errText string, err error) []by
 	}
 
 	trimmed := strings.TrimSpace(errText)
+	if gatewayErr := responseGatewayError(err); gatewayErr != nil {
+		errType := "server_error"
+		switch gatewayErr.Code {
+		case "upstream_authentication_required", "upstream_oauth_access_rejected":
+			errType = "authentication_error"
+		case "provider_not_allowed", "quota_allocation_required":
+			errType = "permission_error"
+		case "quota_exhausted", "quota_pool_exhausted", "upstream_rate_limit_exceeded":
+			errType = "rate_limit_error"
+		}
+		body, _ := json.Marshal(ErrorResponse{Error: ErrorDetail{
+			Message: gatewayErr.Message, Type: errType, Code: gatewayErr.Code, Retryable: &gatewayErr.Retryable,
+		}})
+		return body
+	}
+	var policyErr *coreauth.Error
+	if errors.As(err, &policyErr) && policyErr != nil && policyErr.Code == "provider_not_allowed" {
+		body, _ := json.Marshal(ErrorResponse{Error: ErrorDetail{
+			Message: policyErr.Message, Type: "permission_error", Code: policyErr.Code,
+		}})
+		return body
+	}
 
 	if coreauth.IsTerminalAuthError(err) {
 		message := errText
@@ -148,6 +172,22 @@ func BuildErrorResponseBodyWithError(status int, errText string, err error) []by
 		return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"server_error","code":"internal_server_error"}}`, errText))
 	}
 	return payload
+}
+
+func responseGatewayError(err error) *clienterror.GatewayError {
+	var gatewayErr *clienterror.GatewayError
+	if errors.As(err, &gatewayErr) {
+		return gatewayErr
+	}
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		if authErr, ok := cause.(*coreauth.Error); ok {
+			switch authErr.Code {
+			case "upstream_authentication_required", "upstream_oauth_access_rejected", "upstream_oauth_refresh_unavailable":
+				return &clienterror.GatewayError{Code: authErr.Code, Message: authErr.Message, Retryable: authErr.Retryable}
+			}
+		}
+	}
+	return nil
 }
 
 // StreamingKeepAliveInterval returns the streaming keep-alive interval for this server (SSE heartbeats and WebSocket Ping frames).

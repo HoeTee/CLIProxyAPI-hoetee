@@ -149,8 +149,8 @@ func TestQuotaSetupConnectionsHaveDistinctStableLabels(t *testing.T) {
 func TestQuotaSetupCanonicalModelsMatchSelectedExecution(t *testing.T) {
 	h, router, _, _ := quotaSetupFixture(t)
 	h.cfg.OpenAICompatibility = []config.OpenAICompatibility{
-		{Name: "glm-coding-plan", Models: []config.OpenAICompatibilityModel{{Name: "glm-5.3", Alias: "team-glm"}, {Name: "glm-5.3-flash", Alias: "team-glm"}}},
-		{Name: "glm-coding-plan", Models: []config.OpenAICompatibilityModel{{Name: "other-upstream-model", Alias: "foreign-glm"}}},
+		{Name: "glm-coding-plan", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", Models: []config.OpenAICompatibilityModel{{Name: "glm-5.3", Alias: "team-glm"}, {Name: "glm-5.3-flash", Alias: "team-glm"}}},
+		{Name: "other-glm", Models: []config.OpenAICompatibilityModel{{Name: "other-upstream-model", Alias: "foreign-glm"}}},
 	}
 	auth, _ := h.authManager.GetByID("setup-glm")
 	auth.Provider, auth.Prefix = "openai-compatible-glm-coding-plan", "team"
@@ -162,7 +162,7 @@ func TestQuotaSetupCanonicalModelsMatchSelectedExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.authManager.SetConfig(h.cfg)
-	registry.GetGlobalRegistry().RegisterClient(auth.ID, "glm-coding-plan", []*registry.ModelInfo{{ID: "team/team-glm", MetadataModelID: "glm-5.3"}})
+	registry.GetGlobalRegistry().RegisterClient(auth.ID, "glm-coding-plan", []*registry.ModelInfo{{ID: "team-team-glm", MetadataModelID: "glm-5.3"}})
 	choices := quotaSetupConnections(h.cfg, h.authManager, "glm-coding-plan")
 	for _, choice := range choices {
 		if choice.ID == auth.ID && (len(choice.Models) != 2 || choice.Models[0] != "glm-5.3" || choice.Models[1] != "glm-5.3-flash") {
@@ -170,7 +170,7 @@ func TestQuotaSetupCanonicalModelsMatchSelectedExecution(t *testing.T) {
 		}
 	}
 	body := setupBody(t, router)
-	body["allowed_models"] = []string{"team/team-glm"}
+	body["allowed_models"] = []string{"team-team-glm"}
 	setupRequest(t, router, "setup", body, http.StatusOK)
 	policy, err := h.cfg.QuotaPolicy("glm-coding-plan")
 	if err != nil {
@@ -180,11 +180,11 @@ func TestQuotaSetupCanonicalModelsMatchSelectedExecution(t *testing.T) {
 	for _, model := range policy.AllowedModels {
 		allowed[model] = true
 	}
-	if len(allowed) != 2 || allowed["team/team-glm"] {
+	if len(allowed) != 2 || allowed["team-team-glm"] {
 		t.Fatalf("public alias was not normalized: %v", policy.AllowedModels)
 	}
 	for i := 0; i < 2; i++ {
-		executed := h.authManager.ResolveExecutionModel(auth, "team/team-glm")
+		executed := h.authManager.ResolveExecutionModel(auth, "team-team-glm")
 		if !allowed[executed] {
 			t.Fatalf("configured allowlist rejects actual selected execution model %q", executed)
 		}
@@ -193,8 +193,8 @@ func TestQuotaSetupCanonicalModelsMatchSelectedExecution(t *testing.T) {
 	body["allowed_models"] = []string{"glm-5.3"}
 	setupRequest(t, router, "setup", body, http.StatusOK)
 	policy, _ = h.cfg.QuotaPolicy("glm-coding-plan")
-	if len(policy.AllowedModels) != 1 || policy.AllowedModels[0] != "glm-5.3" {
-		t.Fatal("direct canonical model selection changed")
+	if len(policy.AllowedModels) != 2 || policy.AllowedModels[0] != "glm-5.3" {
+		t.Fatal("legacy allowed_models must not override the connection model scope")
 	}
 	body = setupBody(t, router)
 	body["allowed_models"] = []string{"other-upstream-model"}
@@ -227,6 +227,33 @@ func TestQuotaSetupPreviewDoesNotSaveOrBind(t *testing.T) {
 	if _, err := os.Stat(h.cfg.AuthDir); !os.IsNotExist(err) {
 		t.Fatalf("preview created binding files: %v", err)
 	}
+}
+
+func TestQuotaPreviewReadsTargetCredentialWithoutRebindingExistingPool(t *testing.T) {
+	h, router, path, _ := quotaSetupFixture(t)
+	setupRequest(t, router, "setup", setupBody(t, router), http.StatusOK)
+	if _, err := h.authManager.Register(context.Background(), &coreauth.Auth{ID: "other-glm", Provider: "glm-coding-plan", Status: coreauth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := setupRequest(t, router, "preview", map[string]any{"connection_id": "other-glm"}, http.StatusOK)
+	if string(response["verified"]) != "true" || string(response["connection_id"]) != `"other-glm"` {
+		t.Fatalf("wrong target preview: %v", response)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("preview changed saved pool")
+	}
+	p, _ := h.cfg.QuotaPolicy("glm-coding-plan")
+	if p.AccountID != "setup-glm" {
+		t.Fatal("preview rebound existing pool")
+	}
+	body := setupBody(t, router)
+	body["connection_id"] = "other-glm"
+	setupRequest(t, router, "setup", body, http.StatusConflict)
 }
 
 func TestQuotaSetupDerivesDefaultsAndPreservesInactiveState(t *testing.T) {
@@ -443,7 +470,7 @@ func codexSetupFixture(t *testing.T, verified bool) (*Handler, *gin.Engine, time
 			return helps.ManagedUpstreamState{}, errors.New("no verified read-only quota adapter is available for this connection")
 		}
 		return helps.ManagedUpstreamState{Provider: "codex", AccountID: p.AccountID, PoolID: p.PoolID,
-			Source: "isolated-codex-status", ObservedAt: time.Now().UTC(), WeeklyReset: reset, Allowed: true, UsedPercent: 42}, nil
+			Source: "isolated-codex-status", ObservedAt: time.Now().UTC(), WeeklyReset: reset, Allowed: true, UsedPercent: 42, WeeklyUsedPercent: "41.25"}, nil
 	})
 	t.Cleanup(func() { helps.RegisterManagedUpstreamRefresher("codex", nil) })
 	return h, router, reset
@@ -466,18 +493,21 @@ func codexSetupCall(t *testing.T, router *gin.Engine, suffix string, extra map[s
 }
 
 func TestQuotaSetupCodexUsesManualWeeklyBudgetWithPercentOnlyStatus(t *testing.T) {
-	h, router, reset := codexSetupFixture(t, true)
+	h, router, _ := codexSetupFixture(t, true)
 	preview := codexSetupCall(t, router, "preview", nil, http.StatusOK)
 	if string(preview["verified"]) != "true" || string(preview["manual_budget_required"]) != "true" || string(preview["capacity"]) != "{}" {
 		t.Fatalf("Codex percentage became an inferred Credits total: %+v", preview)
+	}
+	if string(preview["weekly_used_percent"]) != `"41.25"` {
+		t.Fatalf("unexpected official weekly percentage: %s", preview["weekly_used_percent"])
 	}
 	response := codexSetupCall(t, router, "setup", map[string]any{"limits": map[string]string{"weekly-credits": "123.456789123"}}, http.StatusOK)
 	if string(response["upstream_verified"]) != "true" || string(response["manual_budget_required"]) != "true" {
 		t.Fatal("manual budget and verified status were not distinguished")
 	}
 	p, err := h.cfg.QuotaPolicy("codex")
-	if err != nil || p.WeeklyCredits.String() != "123.456789123" || !p.WeeklyAnchor.Equal(reset.Add(-7*24*time.Hour)) {
-		t.Fatalf("manual weekly allocation or verified reset was changed: %v", err)
+	if err != nil || p.WeeklyCredits.String() != "123.456789123" || !p.WeeklyAnchor.IsZero() {
+		t.Fatalf("budget changed or monitored period was written into config: %v", err)
 	}
 	if string(response["active"]) != "false" {
 		t.Fatal("saving a budget incorrectly activated the isolated account")
@@ -485,6 +515,40 @@ func TestQuotaSetupCodexUsesManualWeeklyBudgetWithPercentOnlyStatus(t *testing.T
 	capacity := quotameter.Amount(quotameter.Scale)
 	if len(quotaSetupCapacity("codex", helps.ManagedUpstreamState{WeeklyCapacity: &capacity, UsedPercent: 42})) != 0 {
 		t.Fatal("Codex preview exposed an upstream Credits total")
+	}
+}
+
+func TestQuotaSetupCodexFreeUsesLocalWeekWithoutInventingUpstreamReset(t *testing.T) {
+	h, router, _ := codexSetupFixture(t, false)
+	auth, _ := h.authManager.GetByID("setup-codex")
+	auth.Attributes = map[string]string{"plan_type": "free"}
+	auth.Metadata = map[string]any{"access_token": "fixture-token", "account_id": "fixture-workspace"}
+	if _, err := h.authManager.Update(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	var pool string
+	helps.RegisterManagedUpstreamRefresher("codex", func(_ context.Context, _ *config.Config, _ *coreauth.Auth, p config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		pool = p.PoolID
+		return helps.ManagedUpstreamState{Provider: "codex", AccountID: p.AccountID, PoolID: p.PoolID,
+			Source: "https://chatgpt.com/backend-api/wham/usage", ObservedAt: time.Now().UTC(), Allowed: true,
+			CodexNoWeeklyWindow: true, QuotaScope: "fixture-workspace"}, nil
+	})
+	t.Cleanup(func() {
+		helps.InvalidateManagedUpstreamState("codex", auth.ID, pool)
+		if err := helps.CloseManagedQuotaLedgers(); err != nil {
+			t.Error(err)
+		}
+	})
+	preview := codexSetupCall(t, router, "preview", nil, http.StatusOK)
+	if string(preview["verified"]) != "true" || string(preview["codex_no_weekly_window"]) != "true" || string(preview["weekly_reset"]) != "null" {
+		t.Fatalf("Free status or reset was displayed incorrectly: %+v", preview)
+	}
+	response := codexSetupCall(t, router, "setup", map[string]any{"limits": map[string]string{"weekly-credits": "20"}}, http.StatusOK)
+	if string(response["upstream_verified"]) != "true" || string(response["reason_code"]) == `"quota.not_ready"` && strings.Contains(string(response["reason"]), "本地统计周期尚未就绪") {
+		t.Fatalf("Free quota could not be saved: %+v", response)
+	}
+	if !helps.MonitoredCodexOAuth(h.cfg, auth) {
+		t.Fatal("saved Free connection cannot use managed admission")
 	}
 }
 
@@ -585,5 +649,54 @@ func TestQuotaSetupCodexManualBudgetWarnsAboutAllocationSum(t *testing.T) {
 		assessment.Warnings[0].Code != "quota.allocations_exceed_local" || assessment.Warnings[0].Excess.String() != "10" ||
 		assessment.UpstreamVerified || assessment.Dimensions[0].UpstreamCapacity != nil {
 		t.Fatalf("manual budget reduction did not save with only a local warning: %+v", assessment)
+	}
+}
+
+func TestNamedCompatibilityProviderHasIndependentQuotaPolicy(t *testing.T) {
+	h, r, _, _ := quotaSetupFixture(t)
+	h.cfg.OpenAICompatibility = []config.OpenAICompatibility{{Name: "CustomGLM", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", Prefix: "work", Models: []config.OpenAICompatibilityModel{{Name: "glm-5.3"}}}}
+	response := policyCall(t, r, http.MethodGet, "/policies/openai-compatible-customglm", "", http.StatusOK)
+	if string(response["provider"]) != `"openai-compatible-customglm"` {
+		t.Fatalf("lost named provider identity: %s", response["provider"])
+	}
+}
+
+func TestNamedCompatibilityQuotaSetupAndAllocationRemainInSelectedProvider(t *testing.T) {
+	h, r, _, _ := quotaSetupFixture(t)
+	h.cfg.OpenAICompatibility = []config.OpenAICompatibility{
+		{Name: "One", Prefix: "one", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", Models: []config.OpenAICompatibilityModel{{Name: "glm-5.3"}}},
+		{Name: "Two", Prefix: "two", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", Models: []config.OpenAICompatibilityModel{{Name: "glm-5.3"}}},
+	}
+	auth, _ := h.authManager.GetByID("setup-glm")
+	auth.Provider = "openai-compatible-one"
+	auth.Attributes["provider_key"], auth.Attributes["compat_name"], auth.Attributes["quota_account_id"] = "openai-compatible-one", "One", "openai-compatible-one"
+	if _, err := h.authManager.Update(context.Background(), auth); err != nil {
+		t.Fatal(err)
+	}
+	h.authManager.SetConfig(h.cfg)
+	scope := "/policies/openai-compatible-one"
+	response := policyCall(t, r, http.MethodGet, scope, "", http.StatusOK)
+	var revision string
+	_ = json.Unmarshal(response["revision"], &revision)
+	raw, _ := json.Marshal(map[string]any{"expected_revision": revision, "connection_id": "setup-glm"})
+	response = policyCall(t, r, http.MethodPost, scope+"/setup", string(raw), http.StatusOK)
+	_ = json.Unmarshal(response["revision"], &revision)
+	raw, _ = json.Marshal(map[string]any{"expected_revision": revision, "clients": []any{map[string]any{"id": "owner", "policy": map[string]string{"five-hour-points": "10", "weekly-points": "20"}}}})
+	policyCall(t, r, http.MethodPatch, scope, string(raw), http.StatusOK)
+	one, err := h.cfg.ProjectCompatibilityPool("openai-compatible-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := h.cfg.ProjectCompatibilityPool("openai-compatible-two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.Clients[0].Quotas.GLM == nil || one.Clients[0].Quotas.GLM.WeeklyPoints.String() != "20" || two.Clients[0].Quotas.GLM != nil || h.cfg.Clients[0].Quotas.GLM != nil {
+		t.Fatal("named API allocation escaped selected pool")
+	}
+	p, _ := one.QuotaPolicy("glm-coding-plan")
+	q, _ := two.QuotaPolicy("glm-coding-plan")
+	if p.PoolID == q.PoolID || p.AccountID == q.AccountID || p.LedgerPath == q.LedgerPath {
+		t.Fatal("independent API provider accounting identity was merged")
 	}
 }

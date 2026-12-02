@@ -24,6 +24,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+	"github.com/tidwall/gjson"
 	"gopkg.in/yaml.v3"
 )
 
@@ -165,8 +166,12 @@ func TestManagedNativeHTTPRoutesPreserveFieldsAndEnforceSettledQuota(t *testing.
 				t.Fatalf("request did not settle under stable identity: %+v", attempt)
 			}
 			blocked := nativeAPIRequest(server, request)
-			if blocked.Code < 400 || calls.Load() != 1 {
-				t.Fatalf("settled quota did not stop next upstream send: HTTP %d, calls %d", blocked.Code, calls.Load())
+			wantCode := "quota_exhausted"
+			if provider == "glm-coding-plan" {
+				wantCode = "quota_pool_exhausted"
+			}
+			if blocked.Code != http.StatusServiceUnavailable || gjson.GetBytes(blocked.Body.Bytes(), "error.code").String() != wantCode || calls.Load() != 1 {
+				t.Fatalf("settled quota did not explain the stopped upstream request: HTTP %d, calls %d, body %s", blocked.Code, calls.Load(), blocked.Body.String())
 			}
 		})
 	}

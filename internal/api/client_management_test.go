@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,12 +18,118 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 )
 
 type clientPolicyExecutor struct {
 	codexSearchCaptureExecutor
 	provider string
 	calls    int
+}
+
+func TestClientRemovalAndIDReuse(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "remove-client-fixture")
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+	databasePath := filepath.Join(dir, "usage.sqlite")
+	const key = "fixture-single-user-key"
+	const id = "87052611"
+	if err := os.WriteFile(configPath, []byte("api-keys: ["+key+"]\nclients:\n  - {id: "+id+", api-key: "+key+", display-name: Fixture, note: private-note}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var server *Server
+	start := func() *Server {
+		cfg, err := config.LoadConfig(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager := auth.NewManager(nil, nil, nil)
+		server = NewServer(cfg, manager, sdkaccess.NewManager(), configPath, WithUsageHistory(databasePath),
+			WithConfigReloadHook(func(_ context.Context, next *config.Config) { server.UpdateClients(next) }))
+		server.UpdateClients(cfg)
+		return server
+	}
+	start()
+	t.Cleanup(func() { _ = server.Stop(context.Background()) })
+	var lastHeaders http.Header
+	call := func(method, path, credential, body string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if credential != "" {
+			req.Header.Set("Authorization", "Bearer "+credential)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		server.Handler().ServeHTTP(res, req)
+		if res.Code != status {
+			t.Fatalf("%s %s: status %d, want %d: %s", method, path, res.Code, status, res.Body)
+		}
+		lastHeaders = res.Header()
+		return res.Body.String()
+	}
+	const management = "remove-client-fixture"
+	const clients = "/v0/management/clients"
+	const history = "/v0/management/usage-history/"
+	const board = "/v0/management/usage-board/providers"
+	call(http.MethodGet, board, management, "", http.StatusOK)
+	originalBoardRevision := lastHeaders.Get("X-Usage-Client-Revision")
+	call(http.MethodGet, "/v1/models", key, "", http.StatusOK)
+	server.usageHistory.RecordRequest(coreusage.HistoryResult{ID: "removed-fixture-call", ClientID: id, At: time.Now().Add(-time.Second),
+		Provider: "codex", Model: "fixture-model", Outcome: "succeeded", StatusCode: 200})
+	if before := call(http.MethodGet, history+"requests?client="+id, management, "", http.StatusOK); !strings.Contains(before, "removed-fixture-call") {
+		t.Fatalf("fixture did not record usage: %s", before)
+	}
+	call(http.MethodPatch, clients+"/"+id, management, `{"remove":true,"expected_revision":"stale"}`, http.StatusConflict)
+	call(http.MethodGet, "/v1/models", key, "", http.StatusOK)
+	var inventory struct{ Revision string }
+	if err := json.Unmarshal([]byte(call(http.MethodGet, clients, management, "", http.StatusOK)), &inventory); err != nil || inventory.Revision == "" {
+		t.Fatal("missing revision", err)
+	}
+	call(http.MethodPatch, clients+"/"+id, management, `{"remove":true,"expected_revision":"`+inventory.Revision+`"}`, http.StatusOK)
+	if err := server.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	start()
+	call(http.MethodGet, "/v1/models", key, "", http.StatusUnauthorized)
+	call(http.MethodGet, "/v1/models", "", "", http.StatusUnauthorized)
+	for _, path := range []string{clients, history + "requests?client=" + id, history + "clients?q=" + id, history + "summary"} {
+		if got := call(http.MethodGet, path, management, "", http.StatusOK); strings.Contains(got, id) {
+			t.Errorf("removed identity still visible at %s: %s", path, got)
+		}
+	}
+	saved, err := os.ReadFile(configPath)
+	if err != nil || strings.Contains(string(saved), key) || strings.Contains(string(saved), "private-note") || strings.Contains(string(saved), id) {
+		t.Fatal("removed profile or bearer key remains in the configuration", err)
+	}
+	db, err := sql.Open("sqlite3", filepath.ToSlash(databasePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var entries int
+	if err := db.QueryRow(`SELECT count(*) FROM history_request WHERE client_id=?`, id).Scan(&entries); err != nil || entries != 1 {
+		t.Fatalf("historical use must remain in SQLite: %d, %v", entries, err)
+	}
+	if err := json.Unmarshal([]byte(call(http.MethodGet, clients, management, "", http.StatusOK)), &inventory); err != nil {
+		t.Fatal(err)
+	}
+	created := call(http.MethodPost, clients, management, `{"id":"`+id+`","expected_revision":"`+inventory.Revision+`"}`, http.StatusCreated)
+	var credential struct {
+		Key string `json:"api_key"`
+	}
+	if err := json.Unmarshal([]byte(created), &credential); err != nil || credential.Key == "" || credential.Key == key {
+		t.Fatal("recreated client did not receive a new key", err)
+	}
+	call(http.MethodGet, "/v1/models", key, "", http.StatusUnauthorized)
+	for _, query := range []struct{ path, token string }{{history + "requests?client=" + id, management}, {"/v1/usage", credential.Key}} {
+		if got := call(http.MethodGet, query.path, query.token, "", http.StatusOK); !strings.Contains(got, "removed-fixture-call") {
+			t.Errorf("previous usage for the reused ID did not return at %s: %s", query.path, got)
+		}
+	}
+	call(http.MethodGet, board, management, "", http.StatusOK)
+	if revision := lastHeaders.Get("X-Usage-Client-Revision"); revision == "" || revision == originalBoardRevision {
+		t.Fatal("usage board could reuse reports from the previous registration")
+	}
 }
 
 func TestTenantManagementAppliesToRequestStartHistory(t *testing.T) {
@@ -130,6 +237,11 @@ func TestTenantManagementAppliesToRequestStartHistory(t *testing.T) {
 	}
 	call("GET", "/v0/management/usage-history/summary?tenant=default&attribution=unknown", "", true, 400)
 	call("GET", "/v0/management/tenants", "", false, 401)
+	mutate("/v0/management/tenants/default", map[string]any{"remove": true}, 409)
+	mutate("/v0/management/tenants/b", map[string]any{"remove": true}, 409)
+	if result := mutate("/v0/management/tenants/c", map[string]any{"remove": true}, 200); strings.Contains(string(result), `"id":"c"`) {
+		t.Fatal("removed empty tenant is still registered")
+	}
 	skipReload = true
 	mutate("/v0/management/tenants/a", map[string]any{"name": "Not applied"}, 503)
 }

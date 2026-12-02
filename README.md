@@ -146,6 +146,12 @@ docker compose -f docker-compose.yaml ps
 
 The management page path is `/management.html`; the API base path is `/v1`. Use the server IP when connecting from your computer, not `localhost`. The deployment instructions include the current server's full address.
 
+Maintain Compose settings in the root [`docker-compose.yml`](docker-compose.yml). When packaging a release, generate both server Compose files from the repository root and set `-image` to the image tag exported into the bundle.
+
+```bash
+go run ./cmd/render-deploy-compose -image cli-proxy-api:v0.0.3
+```
+
 ## Build and run from local source
 
 Run these commands from the repository root in WSL/Linux Bash. On Windows, start Docker Desktop with Linux containers.
@@ -168,11 +174,13 @@ docker compose ps
 docker compose logs -f --tail 100 cli-proxy-api
 ```
 
-`cli-proxy-api` is the Compose service name. `cli-proxy-api:v0.0.0` is the image name and tag. Set the version through `CLI_PROXY_IMAGE`; do not use `cli-proxy-api-v0.0.0` as a service name. Set the same image variable again when opening a new terminal.
+`cli-proxy-api` is the Compose service name. `cli-proxy-api:v0.0.0` is the image name and tag. Put `CLI_PROXY_IMAGE` in `.env` to reuse the same image reference across terminal sessions. Compose builds use the image tag as the default program version. Set `VERSION` explicitly if the build needs a different version.
 
 In PowerShell, replace the `export` line with `$env:CLI_PROXY_IMAGE = 'cli-proxy-api:v0.0.0'`. The Docker commands remain the same.
 
 Open the [management page](http://localhost:8317/management.html) and sign in with your existing management key. Pressing `Ctrl+C` while viewing logs leaves the service running in the background.
+
+**Version Information** shows the configured deployment image and program build metadata. Save the console title and logo on that page. The console stores the branding in `remote-management.console-branding` in the gateway configuration.
 
 After updating the source, repeat `build` and `up`. To stop the service:
 
@@ -220,6 +228,8 @@ Full CLIProxyAPI management center with request-level monitoring and cost estima
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
+
+Read the [project design preferences](DESIGN.md) and consult the [architecture decision records](docs/adr/README.md) relevant to your change.
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/amazing-feature`)

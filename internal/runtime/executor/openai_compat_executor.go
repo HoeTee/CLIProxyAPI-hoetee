@@ -60,6 +60,10 @@ func (e *OpenAICompatExecutor) SetGLMQuotaPlugin(lookup func() pluginapi.ClientQ
 // Identifier implements cliproxyauth.ProviderExecutor.
 func (e *OpenAICompatExecutor) Identifier() string { return e.provider }
 
+func (e *OpenAICompatExecutor) UsesConfig(cfg *config.Config) bool {
+	return e != nil && e.cfg == cfg
+}
+
 func (e *OpenAICompatExecutor) ManagedQuotaContractVersion() int { return 2 }
 
 // PrepareRequest injects OpenAI-compatible credentials into the outgoing HTTP request.

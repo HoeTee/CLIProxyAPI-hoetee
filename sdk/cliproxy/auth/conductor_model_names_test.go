@@ -15,16 +15,16 @@ func TestResolveExecutionModelNamesInspectsAliasesWithoutRotating(t *testing.T) 
 	manager.SetConfig(cfg)
 	credential := &Auth{ID: "pure-model-inspection", Provider: "openai-compatible-glm-coding-plan", Prefix: "team",
 		Attributes: map[string]string{"api_key": "isolated-inspection-key", "compat_name": "glm-coding-plan", "provider_key": "openai-compatible-glm-coding-plan"}}
-	first := manager.ResolveExecutionModel(credential, "team/team-glm")
-	names := manager.ResolveExecutionModelNames(credential, "team/team-glm")
+	first := manager.ResolveExecutionModel(credential, "team-team-glm")
+	names := manager.ResolveExecutionModelNames(credential, "team-team-glm")
 	if !reflect.DeepEqual(names, []string{"glm-5.3", "glm-5.3-flash"}) {
 		t.Fatalf("incorrect canonical pool: %v", names)
 	}
-	next := manager.ResolveExecutionModel(credential, "team/team-glm")
+	next := manager.ResolveExecutionModel(credential, "team-team-glm")
 	if first == next || first != "glm-5.3" || next != "glm-5.3-flash" {
 		t.Fatalf("inspection changed execution rotation: first=%q next=%q", first, next)
 	}
-	if names := manager.ResolveExecutionModelNames(credential, "team/literal-model"); !reflect.DeepEqual(names, []string{"literal-model"}) {
+	if names := manager.ResolveExecutionModelNames(credential, "team-literal-model"); !reflect.DeepEqual(names, []string{"literal-model"}) {
 		t.Fatalf("literal prefix was not stripped: %v", names)
 	}
 }

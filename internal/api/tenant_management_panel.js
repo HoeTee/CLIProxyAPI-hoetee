@@ -18,11 +18,18 @@ function reportTenantUserSearchError() {
   consoleNotify("history.userSearchFailed", {}, "error");
 }
 
-function PanelTenantManager({state, refresh, disabled}) {
+function PanelTenantManager({state, refresh, disabled, onBusy}) {
   useConsoleLocale();
   const create = y.createElement;
   const [editing, setEditing] = y.useState(null);
   const [busy, setBusy] = y.useState(false);
+  const [checked, setChecked] = y.useState(() => new Set());
+  const [removeError, setRemoveError] = y.useState("");
+  const removing = y.useRef(false);
+  const rows = state?.tenants || [];
+  const canRemove = tenant => tenant.id !== "default" && !tenant.member_count;
+  const removable = rows.filter(canRemove);
+  const selected = removable.filter(tenant => checked.has(tenant.id));
   async function save(event) {
     event.preventDefault();
     if (busy || disabled) return;
@@ -38,9 +45,27 @@ function PanelTenantManager({state, refresh, disabled}) {
     } catch {consoleNotify("tenant.saveFailed", {}, "error");}
     finally {setBusy(false);}
   }
+  async function removeTenants() {
+    if (busy || disabled || removing.current || !selected.length || !state.revision) return;
+    if (!window.confirm(consoleText("tenant.bulkRemoveConfirm", {count: selected.length}))) return;
+    removing.current = true;
+    setBusy(true); onBusy(true); setEditing(null); setRemoveError("");
+    try {
+      const result = await patchIdentityBatch("/tenants", selected, state.revision, {remove: true}, (path, body) => op.patch(path, body));
+      setChecked(new Set(selected.slice(result.saved).map(tenant => tenant.id)));
+      await refresh();
+      if (result.stopped) setRemoveError(removalBatchMessage(result));
+      else consoleNotify("tenant.bulkRemoved", {count: result.saved}, "success");
+    } finally {removing.current = false; setBusy(false); onBusy(false);}
+  }
   return create(PanelSection, {title: consoleText("users.tenants"), action: create("button", {type: "button", className: eN.actionPill,
     disabled: disabled || busy, onClick: () => setEditing({})}, consoleText("tenant.add"))},
     create(PanelNote, null, consoleText("tenant.detail")),
+    create("p", {className: "console-help"}, consoleText("tenant.removeHelp")),
+    removeError && create(PanelNote, {error: true}, removeError),
+    selected.length > 0 && create("div", {className: "console-toolbar"},
+      create("button", {type: "button", className: "console-button", disabled: disabled || busy || !state.revision, onClick: removeTenants},
+        consoleText("tenant.bulkRemove", {count: selected.length}))),
     editing && create("form", {key: editing.id ? "edit:" + editing.id : "create", onSubmit: save, style: {...quotaControls, alignItems: "end"}},
       !editing.id && create("label", null, consoleText("tenant.id"), create("input", {name: "id", className: "input", required: true,
         maxLength: 64, pattern: "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"})),
@@ -49,8 +74,18 @@ function PanelTenantManager({state, refresh, disabled}) {
       create("button", {type: "button", className: eN.actionPill, onClick: () => setEditing(null)}, consoleText("users.cancel"))),
 
     create("div", {className: "console-table-wrap"}, create("table", {className: "console-table", "aria-label": consoleText("tenant.list")},
-      create("thead", null, create("tr", null, [consoleText("tenant.label"), consoleText("tenant.id"), consoleText("tenant.members"), consoleText("users.actions")].map(label => create("th", {key: label, scope: "col"}, label)))),
-      create("tbody", null, (state?.tenants || []).map(tenant => create("tr", {key: tenant.id},
+      create("thead", null, create("tr", null,
+        create("th", {scope: "col"}, create("input", {type: "checkbox", disabled: disabled || busy || !removable.length,
+          checked: removable.length > 0 && selected.length === removable.length, "aria-label": consoleText("tenant.selectRemovable"),
+          onChange: event => setChecked(new Set(event.target.checked ? removable.map(tenant => tenant.id) : []))})),
+        [consoleText("tenant.label"), consoleText("tenant.id"), consoleText("tenant.members"), consoleText("users.actions")].map(label => create("th", {key: label, scope: "col"}, label)))),
+      create("tbody", null, rows.map(tenant => create("tr", {key: tenant.id},
+        create("td", {"data-label": consoleText("users.bulkSelect")}, create("input", {type: "checkbox", disabled: disabled || busy || !canRemove(tenant),
+          checked: canRemove(tenant) && checked.has(tenant.id), "aria-label": consoleText("tenant.selectNamed", {name: tenant.name}), onChange: event => {
+            const next = new Set(checked);
+            if (event.target.checked) next.add(tenant.id); else next.delete(tenant.id);
+            setChecked(next);
+          }})),
         create("td", {"data-label": consoleText("tenant.label")}, create("strong", null, tenant.name)), create("td", {"data-label": consoleText("tenant.id")}, tenant.id),
         create("td", {"data-label": consoleText("tenant.members")}, consoleNumber(tenant.member_count || 0)),
         create("td", {"data-label": consoleText("users.actions")}, create("button", {type: "button", className: "console-button", disabled: disabled || busy, onClick: () => setEditing(tenant)}, consoleText("tenant.rename")))))))));

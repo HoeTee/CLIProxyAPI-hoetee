@@ -3,6 +3,7 @@ package usagehistory
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -17,8 +18,14 @@ type Filter struct {
 	From, To                                            time.Time
 	Provider, Client, Model, Outcome, RequestID, Bucket string
 	BillingStatus, Unit                                 string
+	PoolID                                              string
 	Tenant, Attribution                                 string
 	Limit, Offset                                       int
+	// BoardProviders restricts both facts and billing before aggregation. Nil preserves
+	// management behavior; an empty list allows no facts.
+	BoardProviders []BoardProviderScope
+	// ConfiguredClients keep records visible for registered IDs, including reused IDs.
+	ConfiguredClients []string
 }
 
 type Coverage struct {
@@ -76,6 +83,7 @@ type ClientTotals struct {
 type TimeTotals struct {
 	At string `json:"at"`
 	Totals
+	ChargedByUnit chargedByUnit `json:"charged_by_unit,omitempty"`
 }
 
 type Summary struct {
@@ -134,6 +142,10 @@ func (s *Store) coverage() Coverage {
 }
 
 func (f Filter) facts() (string, []any) {
+	return f.requestFacts(true, false)
+}
+
+func (f Filter) requestFacts(includeTokens, includeUnknown bool) (string, []any) {
 	query := `WITH attributed AS (
  SELECT r.*,
  CASE WHEN i.client_id=r.client_id AND i.attribution='captured' THEN i.tenant_id END AS tenant_id,
@@ -142,23 +154,41 @@ func (f Filter) facts() (string, []any) {
  CASE WHEN i.client_id=r.client_id AND i.attribution='captured' THEN 'captured' ELSE 'unknown' END AS attribution,
  CASE WHEN i.attribution='conflict' OR i.client_id!=r.client_id THEN 1 ELSE 0 END AS identity_conflict
  FROM history_request r LEFT JOIN history_identity i ON i.request_id=r.id
+ WHERE (NOT EXISTS (SELECT 1 FROM history_removed_client removed WHERE removed.client_id=r.client_id)`
+	var args []any
+	if len(f.ConfiguredClients) != 0 {
+		clients, _ := json.Marshal(f.ConfiguredClients)
+		query += ` OR r.client_id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(clients))
+	}
+	query += `)
 ), matched AS (
  SELECT * FROM attributed WHERE at >= ? AND at < ?`
-	args := []any{f.From.UnixMilli(), f.To.UnixMilli()}
+	args = append(args, f.From.UnixMilli(), f.To.UnixMilli())
 	for _, match := range []struct{ clause, value string }{
 		{"client_id = ?", f.Client},
 		{"instr(lower(model), lower(?)) > 0", f.Model},
 		{"outcome = ?", f.Outcome},
 		{"id = ?", requestKey(f.RequestID)},
-		{"tenant_id = ?", f.Tenant},
-		{"attribution = ?", f.Attribution},
 	} {
 		if match.value != "" {
 			query += " AND " + match.clause
 			args = append(args, match.value)
 		}
 	}
-	if f.BillingStatus != "" || f.Unit != "" {
+	if f.Tenant != "" {
+		query += " AND (tenant_id = ?"
+		if includeUnknown {
+			query += " OR attribution = 'unknown'"
+		}
+		query += ")"
+		args = append(args, f.Tenant)
+	}
+	if !includeUnknown && f.Attribution != "" {
+		query += " AND attribution = ?"
+		args = append(args, f.Attribution)
+	}
+	if f.BillingStatus != "" || f.Unit != "" || f.PoolID != "" {
 		query += " AND EXISTS (SELECT 1 FROM history_billing b WHERE b.request_id = attributed.id"
 		for _, match := range []struct{ column, value string }{{"state", f.BillingStatus}, {"unit", f.Unit}} {
 			if match.value != "" {
@@ -166,24 +196,56 @@ func (f Filter) facts() (string, []any) {
 				args = append(args, match.value)
 			}
 		}
+		if f.PoolID != "" {
+			query += " AND json_extract(b.snapshot, '$.pool_id') = ?"
+			args = append(args, f.PoolID)
+		}
 		query += ")"
 	}
 	query += `
 ), facts AS (
  SELECT id, at, client_id, provider, model, outcome, status_code, 1 AS primary_row,
         NULL AS input_tokens, NULL AS output_tokens, NULL AS cached_tokens,
-        tenant_id,tenant_name,user_name,attribution,identity_conflict,provider AS logical_provider FROM matched
- UNION ALL
+        tenant_id,tenant_name,user_name,attribution,identity_conflict,provider AS logical_provider FROM matched`
+	if includeTokens {
+		query += ` UNION ALL
  SELECT r.id, r.at, r.client_id, COALESCE(NULLIF(t.provider,''),r.provider), r.model, r.outcome, r.status_code, 0,
         t.input_tokens, t.output_tokens, t.cached_tokens,
         r.tenant_id,r.tenant_name,r.user_name,r.attribution,r.identity_conflict,r.provider AS logical_provider
- FROM matched r JOIN history_tokens t ON t.request_id = r.id
-), filtered AS (SELECT * FROM facts`
-	if f.Provider != "" {
+ FROM matched r JOIN history_tokens t ON t.request_id = r.id`
+	}
+	query += `), filtered AS (SELECT * FROM facts`
+	if f.BoardProviders != nil {
+		where, values := boardFactsPredicate(f.BoardProviders)
+		query += " WHERE " + where
+		args = append(args, values...)
+	} else if f.Provider != "" && f.PoolID == "" {
 		query += " WHERE provider = ?"
 		args = append(args, providerID(f.Provider))
 	}
 	return query + ") ", args
+}
+
+// ActiveTenants finds tenants with at least one request counted by Summary.
+func (s *Store) ActiveTenants(ctx context.Context, f Filter, allowed []string) ([]string, error) {
+	active := []string{}
+	if len(allowed) == 0 {
+		return active, nil
+	}
+	query, args := f.requestFacts(false, false)
+	ids, _ := json.Marshal(allowed)
+	query += `SELECT tenant.value FROM json_each(?) AS tenant
+WHERE EXISTS (SELECT 1 FROM filtered WHERE tenant_id = tenant.value AND outcome != 'imported')
+ORDER BY tenant.value`
+	err := eachRow(ctx, s.readDB(), query, append(args, string(ids)), func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		active = append(active, id)
+		return nil
+	})
+	return active, err
 }
 
 func requestKey(id string) string {
@@ -201,6 +263,17 @@ COUNT(*) FILTER (WHERE primary_row = 1 AND outcome = 'canceled'),
 COUNT(*) FILTER (WHERE primary_row = 1 AND outcome = 'imported'),
 SUM(input_tokens), SUM(output_tokens), SUM(cached_tokens)`
 
+func bucketFormat(bucket string) string {
+	switch bucket {
+	case "hour":
+		return "%Y-%m-%dT%H:00:00+08:00"
+	case "month":
+		return "%Y-%m-01T00:00:00+08:00"
+	default:
+		return "%Y-%m-%dT00:00:00+08:00"
+	}
+}
+
 func (s *Store) Summary(ctx context.Context, f Filter) (Summary, error) {
 	result := Summary{Coverage: s.coverage(), Clients: []ClientTotals{}, Timeline: []TimeTotals{}}
 	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -209,19 +282,12 @@ func (s *Store) Summary(ctx context.Context, f Filter) (Summary, error) {
 	}
 	defer rollbackQuery(tx)
 	query, args := f.facts()
-	format := "%Y-%m-%dT00:00:00+08:00"
-	switch f.Bucket {
-	case "hour":
-		format = "%Y-%m-%dT%H:00:00+08:00"
-	case "month":
-		format = "%Y-%m-01T00:00:00+08:00"
-	}
+	format := bucketFormat(f.Bucket)
 	type clientKey struct{ provider, id string }
 	clients := make(map[clientKey]*Totals)
-	type tenantClientKey struct{ provider, id, tenant, attribution string }
 	tenantClients := make(map[tenantClientKey]*TenantClientTotals)
 	latest := make(map[tenantClientKey]string)
-	timeline := make(map[string]*Totals)
+	timeline := make(map[string]*TimeTotals)
 	// A fixed-width retained timestamp plus request ID selects a deterministic latest name snapshot.
 	const clientsQuery = `SELECT provider, client_id,
 tenant_id,attribution,MAX(identity_conflict),MAX(printf('%020lld',at)||id), ` + sumColumns + `, ` + tokenCoverageColumns + `
@@ -269,9 +335,13 @@ FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
 		if err := rows.Scan(append([]any{&at}, counts.columns()...)...); err != nil {
 			return err
 		}
-		timeline[at] = &counts
+		timeline[at] = &TimeTotals{At: at, Totals: counts}
 		return nil
 	})
+	if err != nil {
+		return result, err
+	}
+	result.Billing, err = billingTotals(ctx, tx, f, format, tenantClients, timeline)
 	if err != nil {
 		return result, err
 	}
@@ -284,8 +354,8 @@ FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
 		}
 		return strings.Compare(a.ClientID, b.ClientID)
 	})
-	for at, totals := range timeline {
-		result.Timeline = append(result.Timeline, TimeTotals{At: at, Totals: *totals})
+	for _, totals := range timeline {
+		result.Timeline = append(result.Timeline, *totals)
 	}
 	slices.SortFunc(result.Timeline, func(a, b TimeTotals) int { return strings.Compare(a.At, b.At) })
 	result.TenantClients = []TenantClientTotals{}
@@ -295,10 +365,6 @@ FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
 		latestIDs[tenantGroupKey(*item)] = latest[key][20:]
 	}
 	slices.SortFunc(result.TenantClients, func(a, b TenantClientTotals) int { return strings.Compare(tenantGroupKey(a), tenantGroupKey(b)) })
-	result.Billing, err = billingTotals(ctx, tx, f)
-	if err != nil {
-		return result, err
-	}
 	if err := s.finishTenantSummary(ctx, tx, f, &result, latestIDs); err != nil {
 		return result, err
 	}
@@ -344,7 +410,7 @@ FROM filtered GROUP BY id, provider ORDER BY at DESC, id DESC, provider LIMIT ? 
 			return result, err
 		}
 	}
-	if err := attachBilling(ctx, tx, &result); err != nil {
+	if err := attachBilling(ctx, tx, &result, f); err != nil {
 		return result, err
 	}
 	return result, tx.Commit()

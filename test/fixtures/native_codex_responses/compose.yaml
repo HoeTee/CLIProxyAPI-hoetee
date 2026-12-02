@@ -1,0 +1,36 @@
+services:
+  gateway:
+    image: ${FIXTURE_IMAGE:-cliproxyapi:modify-codex-responses}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mkdir -p /preview/plugins
+        cp -n /CLIProxyAPI/bundled-plugins/*.so /preview/plugins/
+        exec ./CLIProxyAPI --config /preview/config.yaml
+    environment:
+      SSL_CERT_FILE: /preview/fixture-ca.pem
+      USAGE_BOARD_KEY: fixture-board
+      USAGE_BOARD_TENANTS: engineering,operations
+    ports: ["127.0.0.1:${FIXTURE_GATEWAY_PORT:-18322}:8317"]
+    volumes: ["./gateway:/preview"]
+    depends_on: [mock]
+  mock:
+    image: usage-dashboard:modify-baseline
+    user: "0"
+    entrypoint: ["python", "-u", "/mock/upstream.py"]
+    volumes: ["./mock:/mock"]
+    networks:
+      default:
+        aliases: ["chatgpt.com", "api.github.com"]
+    healthcheck:
+      disable: true
+  dashboard:
+    image: ${FIXTURE_DASHBOARD_IMAGE:-usage-dashboard:modify-baseline}
+    environment:
+      USAGE_UPSTREAM: http://gateway:8317
+      CLIPROXY_MANAGEMENT_KEY: fixture-board
+    ports: ["127.0.0.1:${FIXTURE_DASHBOARD_PORT:-18324}:8080"]
+    volumes: ["snapshots:/var/lib/usage-dashboard"]
+    depends_on: [gateway]
+volumes:
+  snapshots:

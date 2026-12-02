@@ -374,9 +374,6 @@ func normalizeModelPrefix(prefix string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if strings.Contains(trimmed, "/") {
-		return ""
-	}
 	return trimmed
 }
 

@@ -1,6 +1,7 @@
 package management
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,7 @@ func TestPlanManagementSeparatesLegacyCredentialsAndRequiresAdmin(t *testing.T) 
 	admin := router.Group("/plan", h.Middleware())
 	admin.GET("/status", h.GetPlanConnections)
 	admin.POST("/start", h.StartPlanSignIn)
+	admin.POST("/callback", h.CompletePlanSignIn)
 	admin.POST("/:id/confirmation", h.ConfirmPlanDeployment)
 	request := func(method, path, key, body string, status int) string {
 		t.Helper()
@@ -49,5 +51,16 @@ func TestPlanManagementSeparatesLegacyCredentialsAndRequiresAdmin(t *testing.T) 
 		t.Fatal("legacy credentials upgraded without verification")
 	}
 	request(http.MethodPost, "/plan/start", "fixture-management-secret", `{}`, http.StatusBadRequest)
+	start := request(http.MethodPost, "/plan/start", "fixture-management-secret", `{"manual_callback":true}`, http.StatusOK)
+	var flow struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal([]byte(start), &flow) != nil || flow.State == "" {
+		t.Fatal("remote sign-in did not return a pending flow")
+	}
+	request(http.MethodPost, "/plan/callback", "fixture-client-secret",
+		`{"state":"untrusted","redirect_url":"http://127.0.0.1:1455/auth/callback?state=untrusted&code=test"}`, http.StatusUnauthorized)
+	request(http.MethodPost, "/plan/callback", "fixture-management-secret",
+		`{"state":"untrusted","redirect_url":"http://127.0.0.1:1455/auth/callback?state=untrusted&code=test"}`, http.StatusBadRequest)
 	request(http.MethodPost, "/plan/legacy/confirmation", "fixture-management-secret", `{"confirmed":true,"evidence":""}`, http.StatusBadRequest)
 }

@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -8,73 +9,56 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
 type overviewProvider struct {
 	ID          string               `json:"id"`
+	Name        string               `json:"name,omitempty"`
+	Protocol    string               `json:"protocol"`
+	Status      string               `json:"status"`
+	Unit        string               `json:"unit"`
 	Monitored   bool                 `json:"monitored"`
 	Credentials []overviewCredential `json:"credentials"`
 }
 
 type overviewCredential struct {
-	Kind     string   `json:"kind"`
-	Name     string   `json:"name,omitempty"`
-	Disabled bool     `json:"disabled"`
-	Models   []string `json:"models"`
+	Kind        string               `json:"kind"`
+	Name        string               `json:"name,omitempty"`
+	Disabled    bool                 `json:"disabled"`
+	Models      []string             `json:"models"`
+	ModelRoutes []overviewModelRoute `json:"model_routes,omitempty"`
+}
+
+type overviewModelRoute struct {
+	Upstream string `json:"upstream"`
+	Public   string `json:"public"`
+}
+
+func (h *Handler) SetCodexCatalogRefreshHook(hook func(context.Context, string) error) {
+	h.mu.Lock()
+	h.codexCatalogRefreshHook = hook
+	h.mu.Unlock()
 }
 
 // GetProviderOverview exposes the effective model registry and client policies without API keys.
 func (h *Handler) GetProviderOverview(c *gin.Context) {
 	h.mu.Lock()
 	cfg, manager := h.cfg, h.authManager
+	refresh := h.codexCatalogRefreshHook
 	h.mu.Unlock()
 	if cfg == nil || manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "provider overview unavailable"})
 		return
 	}
-	providers := []overviewProvider{
-		{ID: "codex", Monitored: true, Credentials: []overviewCredential{}},
-		{ID: "deepseek", Monitored: deepSeekBalanceCredential(cfg) != nil, Credentials: []overviewCredential{}},
-		{ID: "glm-coding-plan", Monitored: glmPlanKey(cfg) != "", Credentials: []overviewCredential{}},
-	}
-	byID := make(map[string]*overviewProvider, len(providers))
-	for i := range providers {
-		byID[providers[i].ID] = &providers[i]
-	}
-	reg := registry.GetGlobalRegistry()
-	for _, auth := range manager.List() {
-		if auth == nil {
-			continue
+	if c.Query("refresh") == "codex" && refresh != nil {
+		if err := refresh(c.Request.Context(), ""); err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"error": "Codex model refresh failed; previous models remain available"})
+			return
 		}
-		id := apiKeyUsageProviderKey(auth)
-		provider := byID[id]
-		if provider == nil {
-			continue
-		}
-		kind, _ := auth.AccountInfo()
-		credential := overviewCredential{Kind: kind, Disabled: auth.Disabled, Models: []string{}}
-		if kind == "oauth" {
-			credential.Name = auth.FileName
-		}
-		for _, model := range reg.GetModelsForClient(auth.ID) {
-			credential.Models = append(credential.Models, model.ID)
-		}
-		sort.Strings(credential.Models)
-		provider.Credentials = append(provider.Credentials, credential)
 	}
-	for i := range providers {
-		credentials := providers[i].Credentials
-		sort.SliceStable(credentials, func(i, j int) bool {
-			a, b := credentials[i], credentials[j]
-			if a.Kind != b.Kind {
-				return a.Kind < b.Kind
-			}
-			if a.Name != b.Name {
-				return a.Name < b.Name
-			}
-			return strings.Join(a.Models, "\x00") < strings.Join(b.Models, "\x00")
-		})
-	}
+	providers := h.providerOverview(cfg, manager)
 	type clientPolicy struct {
 		ID     string              `json:"id"`
 		Quotas config.ClientQuotas `json:"quotas"`
@@ -86,6 +70,137 @@ func (h *Handler) GetProviderOverview(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"providers": providers, "clients": clients, "legacy_api_key_count": len(cfg.APIKeys),
-		"model_count": len(reg.GetAvailableModels("openai")),
+		"model_count": len(registry.GetGlobalRegistry().GetAvailableModels("openai")),
 	})
+}
+
+func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager) []overviewProvider {
+	byID := make(map[string]*overviewProvider)
+	compatibility := make(map[string]*overviewProvider)
+	for _, entry := range cfg.OpenAICompatibility {
+		if strings.TrimSpace(entry.BaseURL) == "" {
+			continue
+		}
+		id := usageBoardCompatibilityID(entry)
+		protocol := entry.BillingProvider()
+		if protocol == "" {
+			protocol = "openai-compatibility"
+		}
+		status := "configured"
+		if entry.Disabled {
+			status = "disabled"
+		}
+		name := strings.TrimSpace(entry.Name)
+		if name == "" {
+			name = id
+		}
+		item := &overviewProvider{ID: id, Name: name, Protocol: protocol, Status: status, Credentials: []overviewCredential{}}
+		byID[id], compatibility[entry.ProviderKey()] = item, item
+	}
+	var auths []*coreauth.Auth
+	if manager != nil {
+		auths = manager.List()
+	}
+	codexPools, _ := cfg.CodexPools()
+	reg := registry.GetGlobalRegistry()
+	for _, auth := range auths {
+		if auth == nil || h.isNonCredentialAuth(auth) || auth.OAuthProviderSetupPending() || authBackingFileMissing(auth) {
+			continue
+		}
+		id := apiKeyUsageProviderKey(auth)
+		name := strings.TrimSpace(auth.Attributes["compat_name"])
+		protocol := quotameter.CanonicalProvider(auth.Provider)
+		if profileID := auth.OAuthProviderID(); profileID != "" {
+			id, name = profileID, auth.OAuthProviderName()
+		}
+		if auth.Provider == "codex" {
+			if poolID, policy, err := cfg.CodexPolicyForAccount(quotaSetupAccount(auth)); err == nil {
+				id, name = poolID, policy.ProviderName
+				if poolID != "codex" {
+					name = codexPools[poolID].Name
+				}
+				if name == "" {
+					name = "Codex"
+				}
+			}
+		}
+		if coreauth.IsProtectedPlanAuth(auth) {
+			name = auth.OAuthProviderName()
+			if name == "" {
+				name = "Unnamed Codex Plan"
+			}
+		}
+		providerKey := strings.TrimSpace(auth.Attributes["provider_key"])
+		if providerKey == "" && auth.Attributes["compat_name"] != "" {
+			providerKey = config.OpenAICompatibleProviderKey(strings.TrimSpace(auth.Attributes["compat_name"]))
+		}
+		if item := compatibility[providerKey]; item != nil {
+			if item.Status == "disabled" && len(item.Credentials) == 0 {
+				continue
+			}
+			id, name, protocol = item.ID, item.Name, item.Protocol
+		} else if providerKey == "openai-compatibility" || strings.HasPrefix(providerKey, "openai-compatible-") || auth.Attributes["compat_name"] != "" {
+			if auth.AuthSourceKind() == coreauth.AuthSourceConfig {
+				continue
+			}
+			id = providerKey
+		}
+		provider := byID[id]
+		if provider == nil {
+			if name == "" {
+				name = id
+			}
+			provider = &overviewProvider{ID: id, Name: name, Protocol: protocol, Status: "disabled"}
+			byID[id] = provider
+		}
+		if name != "" {
+			provider.Name = name
+		}
+		kind, _ := auth.AccountInfo()
+		credential := overviewCredential{Kind: kind, Disabled: auth.Disabled || auth.Status == coreauth.StatusDisabled, Models: []string{}}
+		if !credential.Disabled {
+			provider.Status = "active"
+		}
+		if kind == "oauth" {
+			credential.Name = auth.FileName
+			if coreauth.IsProtectedPlanAuth(auth) {
+				credential.Name = auth.ID
+			}
+		}
+		for _, model := range reg.GetModelsForClient(auth.ID) {
+			credential.Models = append(credential.Models, model.ID)
+			upstream := model.MetadataModelID
+			if upstream == "" && auth.Provider == "codex" {
+				upstream = model.RouteModelID
+				if upstream == "" {
+					upstream = model.ID
+				}
+			}
+			if upstream != "" {
+				credential.ModelRoutes = append(credential.ModelRoutes, overviewModelRoute{Upstream: upstream, Public: model.ID})
+			}
+		}
+		sort.Strings(credential.Models)
+		sort.Slice(credential.ModelRoutes, func(i, j int) bool { return credential.ModelRoutes[i].Public < credential.ModelRoutes[j].Public })
+		provider.Credentials = append(provider.Credentials, credential)
+	}
+	providers := make([]overviewProvider, 0, len(byID))
+	for _, provider := range byID {
+		provider.Unit = quotameter.BillingUnit(provider.Protocol)
+		provider.Monitored = provider.Unit != ""
+		credentials := provider.Credentials
+		sort.SliceStable(credentials, func(i, j int) bool {
+			a, b := credentials[i], credentials[j]
+			if a.Kind != b.Kind {
+				return a.Kind < b.Kind
+			}
+			if a.Name != b.Name {
+				return a.Name < b.Name
+			}
+			return strings.Join(a.Models, "\x00") < strings.Join(b.Models, "\x00")
+		})
+		providers = append(providers, *provider)
+	}
+	sort.Slice(providers, func(i, j int) bool { return providers[i].ID < providers[j].ID })
+	return providers
 }

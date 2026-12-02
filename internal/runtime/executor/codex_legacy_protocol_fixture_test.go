@@ -10,8 +10,9 @@ import (
 )
 
 // Legacy protocol fixtures exercise retained translators and transport helpers.
-// They are test-only: production Execute entrypoints still require verified Plan
-// authorization, and public denial/accounting tests use the real constructors.
+// They are test-only: production Execute entrypoints require verified Plan
+// authorization or a bound monitored OAuth pool. Public accounting tests use
+// the real constructors.
 type legacyCodexProtocolFixture struct{ *CodexExecutor }
 
 func (e *legacyCodexProtocolFixture) HttpRequest(ctx context.Context, a *coreauth.Auth, r *http.Request) (*http.Response, error) {

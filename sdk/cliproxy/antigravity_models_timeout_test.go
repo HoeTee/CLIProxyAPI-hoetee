@@ -343,11 +343,11 @@ func TestAntigravityAsyncProbe_AppliesCapabilitiesToAliasedAndPrefixedModels(t *
 
 	// Pre-registered models with alias containing slash and prefix
 	models := []*ModelInfo{
-		{ID: "my-prefix/aliased-flash"},
+		{ID: "my-prefix-aliased-flash"},
 		{ID: "aliased-flash"},
-		{ID: "my-prefix/google/pro-flash"},
+		{ID: "my-prefix-google/pro-flash"},
 		{ID: "google/pro-flash"},
-		{ID: "my-prefix/gemini-pro"},
+		{ID: "my-prefix-gemini-pro"},
 	}
 	GlobalModelRegistry().RegisterClient(auth.ID, "antigravity", models)
 
@@ -359,33 +359,33 @@ func TestAntigravityAsyncProbe_AppliesCapabilitiesToAliasedAndPrefixedModels(t *
 	var prefixedAliased, plainAliased, slashedAliased, prefixedSlashedAliased, unrelated *ModelInfo
 	for _, m := range updated {
 		switch m.ID {
-		case "my-prefix/aliased-flash":
+		case "my-prefix-aliased-flash":
 			prefixedAliased = m
 		case "aliased-flash":
 			plainAliased = m
 		case "google/pro-flash":
 			slashedAliased = m
-		case "my-prefix/google/pro-flash":
+		case "my-prefix-google/pro-flash":
 			prefixedSlashedAliased = m
-		case "my-prefix/gemini-pro":
+		case "my-prefix-gemini-pro":
 			unrelated = m
 		}
 	}
 
 	if prefixedAliased == nil || !prefixedAliased.SupportsWebSearch {
-		t.Fatalf("expected my-prefix/aliased-flash to have SupportsWebSearch=true, got %+v", prefixedAliased)
+		t.Fatalf("expected my-prefix-aliased-flash to have SupportsWebSearch=true, got %+v", prefixedAliased)
 	}
 	if plainAliased == nil || !plainAliased.SupportsWebSearch {
 		t.Fatalf("expected aliased-flash to have SupportsWebSearch=true, got %+v", plainAliased)
 	}
 	if unrelated == nil || unrelated.SupportsWebSearch {
-		t.Fatalf("expected my-prefix/gemini-pro to NOT have SupportsWebSearch=true, got %+v", unrelated)
+		t.Fatalf("expected my-prefix-gemini-pro to NOT have SupportsWebSearch=true, got %+v", unrelated)
 	}
 	if slashedAliased == nil || !slashedAliased.SupportsWebSearch {
 		t.Fatalf("expected google/pro-flash to have SupportsWebSearch=true, got %+v", slashedAliased)
 	}
 	if prefixedSlashedAliased == nil || !prefixedSlashedAliased.SupportsWebSearch {
-		t.Fatalf("expected my-prefix/google/pro-flash to have SupportsWebSearch=true, got %+v", prefixedSlashedAliased)
+		t.Fatalf("expected my-prefix-google/pro-flash to have SupportsWebSearch=true, got %+v", prefixedSlashedAliased)
 	}
 }
 

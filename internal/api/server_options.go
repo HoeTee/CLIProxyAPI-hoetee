@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
@@ -29,10 +30,16 @@ type serverOptionConfig struct {
 	configReloadReady     func() bool
 	exampleAPIKeySafeMode bool
 	usageHistoryPath      string
+	glmRateStore          *glmrates.Store
 }
 
 // ServerOption customises HTTP server construction.
 type ServerOption func(*serverOptionConfig)
+
+// WithGLMRateStore shares the service's initialized rate catalog with its HTTP server.
+func WithGLMRateStore(store *glmrates.Store) ServerOption {
+	return func(cfg *serverOptionConfig) { cfg.glmRateStore = store }
+}
 
 // WithUsageHistory enables persistent client usage history at the supplied database path.
 func WithUsageHistory(path string) ServerOption {

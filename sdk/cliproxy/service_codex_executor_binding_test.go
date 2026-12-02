@@ -41,6 +41,37 @@ func TestEnsureExecutorsForAuth_CodexDoesNotReplaceInNormalMode(t *testing.T) {
 	}
 }
 
+func TestEnsureExecutorsForAuth_CodexRefreshesConfigWithoutRestart(t *testing.T) {
+	service := &Service{cfg: &config.Config{}, coreManager: coreauth.NewManager(nil, nil, nil)}
+	auth := &coreauth.Auth{ID: "newly-configured-oauth", Provider: "codex", Status: coreauth.StatusActive}
+	service.ensureExecutorsForAuth(auth)
+	before, _ := service.coreManager.Executor("codex")
+	service.cfg = service.cfg.CloneForRuntime()
+	service.ensureExecutorsForAuth(auth)
+	after, _ := service.coreManager.Executor("codex")
+	if before == after {
+		t.Fatal("Codex executor retained the startup configuration after the provider configuration changed")
+	}
+	service.ensureExecutorsForAuth(auth)
+	unchanged, _ := service.coreManager.Executor("codex")
+	if after != unchanged {
+		t.Fatal("unchanged provider configuration unnecessarily replaced the Codex executor")
+	}
+}
+
+func TestEnsureExecutorsForAuth_CompatibilityRefreshesConfigWithoutRestart(t *testing.T) {
+	service := &Service{cfg: &config.Config{}, coreManager: coreauth.NewManager(nil, nil, nil)}
+	auth := &coreauth.Auth{ID: "newly-configured-api-provider", Provider: "openai-compatible-custom", Status: coreauth.StatusActive, Attributes: map[string]string{"compat_name": "Custom", "provider_key": "openai-compatible-custom", "base_url": "https://example.test/v1"}}
+	service.ensureExecutorsForAuth(auth)
+	before, _ := service.coreManager.Executor(auth.Provider)
+	service.cfg = service.cfg.CloneForRuntime()
+	service.ensureExecutorsForAuth(auth)
+	after, _ := service.coreManager.Executor(auth.Provider)
+	if before == after {
+		t.Fatal("API provider executor retained the startup configuration after the provider configuration changed")
+	}
+}
+
 func TestEnsureExecutorsForAuthWithMode_CodexForceReplace(t *testing.T) {
 	service := &Service{
 		cfg:         &config.Config{},

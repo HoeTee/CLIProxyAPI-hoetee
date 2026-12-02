@@ -52,6 +52,9 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 			if runner == "" {
 				t.Skipf("runtime unavailable for %s", lang.id)
 			}
+			if lang.id == "python" && exec.Command(runner, "-c", "import requests").Run() != nil {
+				t.Skip("Python requests is required to run the generated example")
+			}
 			var fixtures []quickStartFixture
 			var active quickStartFixture
 			var fixtureMu sync.Mutex
@@ -92,10 +95,10 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 				active = fixture
 				fixtureMu.Unlock()
 				t.Run(fixture.Name, func(t *testing.T) {
-					t.Setenv("CLIPROXY_API_KEY", "quick-start-fixture-user-key")
 					t.Setenv("NO_PROXY", "127.0.0.1,localhost")
 					dir := t.TempDir()
-					if errWrite := os.WriteFile(filepath.Join(dir, lang.filename), []byte(fixture.Examples[lang.id]), 0600); errWrite != nil {
+					example := strings.ReplaceAll(fixture.Examples[lang.id], "YOUR_API_KEY", "quick-start-fixture-user-key")
+					if errWrite := os.WriteFile(filepath.Join(dir, lang.filename), []byte(example), 0600); errWrite != nil {
 						t.Fatal(errWrite)
 					}
 					args := []string{lang.filename}
@@ -171,9 +174,9 @@ func validateQuickStartRequest(request *http.Request, fixture quickStartFixture)
 	if !reflect.DeepEqual(fixture.Spec.Body, body) {
 		return fmt.Errorf("request body changed: %+v", body)
 	}
-	if fixture.Name == "responses" {
+	if strings.HasPrefix(fixture.Name, "codex-chat") {
 		model, _ := body["model"].(string)
-		if _, errPrepare := helps.PreparePlanRequest(raw, model, "openai-response"); errPrepare != nil {
+		if _, errPrepare := helps.PreparePlanRequest(raw, model, "openai"); errPrepare != nil {
 			return fmt.Errorf("official Plan rejects the generated example: %w", errPrepare)
 		}
 	}

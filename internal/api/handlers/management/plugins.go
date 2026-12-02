@@ -693,7 +693,8 @@ func yamlNodeToJSONValue(node *yaml.Node) (any, error) {
 		}
 		return out, nil
 	case yaml.ScalarNode:
-		if node.Tag == "!!str" || node.Tag == "" {
+		if node.Tag == "!!str" || node.Tag == "" || node.Tag == "!!timestamp" {
+			// JSON represents persisted YAML timestamps as strings, not time.Time.
 			return node.Value, nil
 		}
 		if node.Tag == "!!int" || node.Tag == "!!float" {

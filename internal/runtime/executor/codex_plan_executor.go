@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 
+	gjson "github.com/MoeForge/moego/ojson"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	codexchat "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/codex/openai/chat-completions"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
-	"github.com/tidwall/gjson"
 )
 
 func officialPlanAuth(auth *coreauth.Auth) bool {
@@ -27,7 +28,49 @@ func officialPlanAuth(auth *coreauth.Auth) bool {
 	return ok || auth.Attributes["connection_type"] == codexauth.PlanConnectionType
 }
 
+func (e *CodexExecutor) prepareManagedCodexBody(req coreexecutor.Request, opts coreexecutor.Options) ([]byte, error) {
+	raw := opts.OriginalRequest
+	if len(raw) == 0 {
+		raw = req.Payload
+	}
+	body, err := helps.PreparePlanRequest(raw, req.Model, opts.SourceFormat.String())
+	if err != nil {
+		return nil, err
+	}
+	final := helps.ApplyPayloadConfigWithRequest(e.cfg, req.Model, sdktranslator.FormatCodex.String(), opts.SourceFormat.String(), "", body, body,
+		helps.PayloadRequestedModel(opts, req.Model), helps.PayloadRequestPath(opts), opts.Headers)
+	if !bytes.Equal(final, body) {
+		if err := helps.ValidatePlanPayloadRules(final, req.Model, opts.SourceFormat == sdktranslator.FormatOpenAI); err != nil {
+			return nil, fmt.Errorf("invalid managed Codex payload after configured rules: %w", err)
+		}
+	}
+	return final, nil
+}
+
 func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*http.Request, *http.Client, []byte, error) {
+	if !officialPlanAuth(auth) && helps.MonitoredCodexOAuth(e.cfg, auth) {
+		if opts.Alt != "" || isCodexOpenAIImageRequest(opts) {
+			return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: "monitored Codex OAuth supports the Responses and Chat text endpoints"}
+		}
+		body, err := e.prepareManagedCodexBody(req, opts)
+		if err != nil {
+			return nil, nil, nil, coreauth.NewRequestScopedError(err.Error(), http.StatusBadRequest)
+		}
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", bytes.NewReader(body))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		token, _ := auth.Metadata["access_token"].(string)
+		applyCodexHeadersFromSources(r, auth, token, true, e.cfg, privateCodexHeaderSource(codexRequestHeaders(ctx, opts.Headers)))
+		scope, _ := auth.Metadata["account_id"].(string)
+		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+		r.Header.Set("ChatGPT-Account-ID", strings.TrimSpace(scope))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "text/event-stream")
+		helps.StripCodexOriginHeaders(r.Header)
+		client := helps.WithoutRedirects(helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0))
+		return r, client, body, nil
+	}
 	session, ok := auth.Runtime.(*codexauth.PlanSession)
 	if !ok {
 		return nil, nil, nil, statusErr{code: http.StatusForbidden, msg: "official Plan requires a verified identity, granted Plan scope and confirmed deployment eligibility"}
@@ -38,13 +81,9 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 	if opts.SourceFormat != sdktranslator.FormatOpenAI && opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
 		return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: "official Plan supports Responses and the documented Chat adapter"}
 	}
-	raw := opts.OriginalRequest
-	if len(raw) == 0 {
-		raw = req.Payload
-	}
-	body, err := helps.PreparePlanRequest(raw, req.Model, opts.SourceFormat.String())
+	body, err := e.prepareManagedCodexBody(req, opts)
 	if err != nil {
-		return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: err.Error()}
+		return nil, nil, nil, coreauth.NewRequestScopedError(err.Error(), http.StatusBadRequest)
 	}
 	client := helps.WithoutRedirects(helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0))
 	models, err := session.Models(ctx, client)
@@ -72,7 +111,48 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "text/event-stream")
 	r.Header.Set("Authorization", "Bearer "+token)
+	helps.StripCodexOriginHeaders(r.Header)
 	return r, client, body, nil
+}
+
+func planResponseError(event string, data []byte, chat bool) error {
+	if event == "response.completed" {
+		return nil
+	}
+	if event == "response.incomplete" {
+		reason := gjson.GetBytes(data, "response.incomplete_details.reason").String()
+		if reason == "max_output_tokens" || (chat && reason == "content_filter") {
+			return nil
+		}
+	}
+	if chat {
+		if failure, body, ok := codexTerminalFailureErr(data); ok {
+			if failure.code == http.StatusUnauthorized {
+				return codexOAuthAccessError(body)
+			}
+			return failure
+		}
+	}
+	return statusErr{code: http.StatusBadGateway, msg: "official Plan response ended with " + event}
+}
+
+func codexOAuthAccessError(body []byte) error {
+	switch gjson.GetBytes(body, "error.code").String() {
+	case "invalid_grant", "token_revoked", "refresh_token_reused", "refresh_token_revoked":
+		return &clienterror.GatewayError{
+			Status: http.StatusServiceUnavailable, Code: "upstream_authentication_required",
+			Message: "Upstream revoked the Codex OAuth credential. Reauthorize it in Authentication Files.",
+		}
+	default:
+		return &clienterror.GatewayError{
+			Status: http.StatusServiceUnavailable, Code: "upstream_oauth_access_rejected",
+			Message: "Upstream rejected the Codex OAuth access token. Refresh the credential in Authentication Files.",
+		}
+	}
+}
+
+func planResponseTerminal(event string, chat bool) bool {
+	return event == "response.completed" || event == "response.failed" || event == "response.incomplete" || (chat && event == "error")
 }
 
 // readPlanEvent preserves the complete SSE frame while extracting joined data
@@ -106,7 +186,7 @@ func readPlanEvent(reader *bufio.Reader) ([]byte, []byte, error) {
 	}
 }
 
-func (e *CodexExecutor) executeOfficialPlan(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (resp coreexecutor.Response, err error) {
+func (e *CodexExecutor) executeManagedCodex(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (resp coreexecutor.Response, err error) {
 	r, client, body, err := e.planRequest(ctx, auth, req, opts)
 	if err != nil {
 		return resp, err
@@ -131,29 +211,43 @@ func (e *CodexExecutor) executeOfficialPlan(ctx context.Context, auth *coreauth.
 	if upstream.StatusCode < 200 || upstream.StatusCode >= 300 {
 		raw, _ := io.ReadAll(upstream.Body)
 		_ = attempt.ObserveJSON(raw, true)
+		if upstream.StatusCode == http.StatusUnauthorized && opts.SourceFormat == sdktranslator.FormatOpenAI {
+			return resp, codexOAuthAccessError(raw)
+		}
 		return resp, nativeChatStatusError{statusErr: newOpenAICompatStatusError(upstream.StatusCode, upstream.Header, raw), headers: upstream.Header.Clone(), body: raw}
 	}
 	reader := bufio.NewReader(upstream.Body)
+	chat := opts.SourceFormat == sdktranslator.FormatOpenAI
+	original := opts.OriginalRequest
+	if len(original) == 0 {
+		original = req.Payload
+	}
+	outputItems := make(map[int64][]byte)
+	var unorderedItems [][]byte
 	for {
 		_, data, readErr := readPlanEvent(reader)
 		if len(data) > 0 && gjson.ValidBytes(data) {
 			_ = helps.ObserveManagedUpstreamHeaders(e.cfg, "codex", auth, helps.ParseCodexQuotaEventHeaders(data), time.Now())
 			helps.ObserveManagedUpstreamEvent(e.cfg, "codex", auth, data, time.Now())
 			event := gjson.GetBytes(data, "type").String()
-			terminal := event == "response.completed" || event == "response.failed" || event == "response.incomplete"
+			if chat && event == "response.output_item.done" {
+				collectCodexOutputItemDone(data, outputItems, &unorderedItems)
+			}
+			terminal := planResponseTerminal(event, chat)
 			_ = attempt.ObserveJSON(data, terminal)
 			if terminal {
 				if usage, ok := helps.ParseCodexUsage(data); ok {
 					reporter.Publish(ctx, usage)
 				}
-				if event != "response.completed" {
-					return resp, statusErr{code: http.StatusBadGateway, msg: "official Plan response ended with " + event}
+				if failure := planResponseError(event, data, chat); failure != nil {
+					return resp, failure
 				}
 				if opts.SourceFormat == sdktranslator.FormatOpenAIResponse {
 					return coreexecutor.Response{Payload: []byte(gjson.GetBytes(data, "response").Raw), Headers: upstream.Header.Clone()}, nil
 				}
 				var param any
-				out := codexchat.ConvertCodexResponseToOpenAINonStream(ctx, req.Model, opts.OriginalRequest, body, data, &param)
+				data = patchCodexCompletedOutput(data, outputItems, unorderedItems)
+				out := codexchat.ConvertManagedCodexResponseToOpenAINonStream(ctx, req.Model, original, body, data, &param)
 				return coreexecutor.Response{Payload: out, Headers: upstream.Header.Clone()}, nil
 			}
 		}
@@ -166,7 +260,7 @@ func (e *CodexExecutor) executeOfficialPlan(ctx context.Context, auth *coreauth.
 	}
 }
 
-func (e *CodexExecutor) executeOfficialPlanStream(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (_ *coreexecutor.StreamResult, err error) {
+func (e *CodexExecutor) executeManagedCodexStream(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (_ *coreexecutor.StreamResult, err error) {
 	r, client, body, err := e.planRequest(ctx, auth, req, opts)
 	if err != nil {
 		return nil, err
@@ -193,15 +287,25 @@ func (e *CodexExecutor) executeOfficialPlanStream(ctx context.Context, auth *cor
 		_ = upstream.Body.Close()
 		_ = attempt.ObserveJSON(raw, true)
 		attempt.Finish()
+		if upstream.StatusCode == http.StatusUnauthorized && opts.SourceFormat == sdktranslator.FormatOpenAI {
+			return nil, codexOAuthAccessError(raw)
+		}
 		return nil, nativeChatStatusError{statusErr: newOpenAICompatStatusError(upstream.StatusCode, upstream.Header, raw), headers: upstream.Header.Clone(), body: raw}
 	}
 	out := make(chan coreexecutor.StreamChunk)
+	chat := opts.SourceFormat == sdktranslator.FormatOpenAI
+	original := opts.OriginalRequest
+	if len(original) == 0 {
+		original = req.Payload
+	}
 	go func() {
 		defer close(out)
 		defer attempt.Finish()
 		defer func() { _ = upstream.Body.Close() }()
 		reader := bufio.NewReader(upstream.Body)
 		var param any
+		outputItems := make(map[int64][]byte)
+		var unorderedItems [][]byte
 		emit := func(chunk coreexecutor.StreamChunk) bool {
 			select {
 			case out <- chunk:
@@ -216,25 +320,34 @@ func (e *CodexExecutor) executeOfficialPlanStream(ctx context.Context, auth *cor
 				_ = helps.ObserveManagedUpstreamHeaders(e.cfg, "codex", auth, helps.ParseCodexQuotaEventHeaders(data), time.Now())
 				helps.ObserveManagedUpstreamEvent(e.cfg, "codex", auth, data, time.Now())
 				event := gjson.GetBytes(data, "type").String()
-				terminal := event == "response.completed" || event == "response.failed" || event == "response.incomplete"
+				if chat && event == "response.output_item.done" {
+					collectCodexOutputItemDone(data, outputItems, &unorderedItems)
+				}
+				terminal := planResponseTerminal(event, chat)
 				_ = attempt.ObserveJSON(data, terminal)
+				var failure error
+				if terminal {
+					if usage, ok := helps.ParseCodexUsage(data); ok {
+						reporter.Publish(ctx, usage)
+					}
+					failure = planResponseError(event, data, chat)
+				}
 				if opts.SourceFormat == sdktranslator.FormatOpenAIResponse {
 					if !emit(coreexecutor.StreamChunk{Payload: frame}) {
 						return
 					}
-				} else {
-					for _, chunk := range codexchat.ConvertCodexResponseToOpenAI(ctx, req.Model, opts.OriginalRequest, body, append([]byte("data: "), data...), &param) {
+				} else if failure == nil {
+					if terminal {
+						data = patchCodexCompletedOutput(data, outputItems, unorderedItems)
+					}
+					for _, chunk := range codexchat.ConvertManagedCodexResponseToOpenAI(ctx, req.Model, original, body, append([]byte("data: "), data...), &param) {
 						if !emit(coreexecutor.StreamChunk{Payload: chunk}) {
 							return
 						}
 					}
 				}
 				if terminal {
-					if usage, ok := helps.ParseCodexUsage(data); ok {
-						reporter.Publish(ctx, usage)
-					}
-					if event != "response.completed" {
-						failure := statusErr{code: http.StatusBadGateway, msg: "official Plan response ended with " + event}
+					if failure != nil {
 						reporter.PublishFailure(ctx, failure)
 						emit(coreexecutor.StreamChunk{Err: failure})
 					}

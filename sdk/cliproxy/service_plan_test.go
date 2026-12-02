@@ -20,7 +20,7 @@ func TestPlanModelReconciliationRetainsAccountCatalogAndRemovesOldStore(t *testi
 	}}
 	// The runtime value is a catalog-reconciliation fixture only. A zero session
 	// cannot authenticate inference; the auth package tests real signed grants.
-	a := &coreauth.Auth{ID: "plan:fixture", Provider: "codex", Status: coreauth.StatusActive, Runtime: &codex.PlanSession{}, Attributes: map[string]string{"plan_store_dir": filepath.Join(dir, "codex-plan-v1")}}
+	a := &coreauth.Auth{ID: "plan:fixture", Provider: "codex", Prefix: "team", Status: coreauth.StatusActive, Runtime: &codex.PlanSession{}, Attributes: map[string]string{"plan_store_dir": filepath.Join(dir, "codex-plan-v1")}}
 	if _, err := manager.Register(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestPlanModelReconciliationRetainsAccountCatalogAndRemovesOldStore(t *testi
 	GlobalModelRegistry().RegisterClient(a.ID, "codex", []*ModelInfo{{ID: "unverified-static-model"}})
 	s.registerModelsForAuth(ctx, a)
 	models := GlobalModelRegistry().GetModelsForClient(a.ID)
-	if len(models) != 1 || models[0].ID != "verified-account-model" {
+	if len(models) != 1 || models[0].ID != "team-verified-account-model" || models[0].RouteModelID != "verified-account-model" {
 		t.Fatalf("generic catalog replaced account catalog: %+v", models)
 	}
 	a.Disabled = true

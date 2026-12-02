@@ -1,0 +1,625 @@
+{
+  "now": "2026-11-20T13:14:40+08:00",
+  "periods": {
+    "today": {
+      "upstream_s": 10.445,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 648,
+        "input_reported": 648,
+        "output_reported": 648,
+        "cached_reported": 648,
+        "requests_without_observation": 4
+      },
+      "totals": {
+        "calls": 652,
+        "input_tokens": 87414915,
+        "output_tokens": 447164,
+        "tokens": 87862079,
+        "points": "8616.668495"
+      },
+      "users": [
+        {
+          "id": "panjiawan",
+          "name": "潘佳莞",
+          "calls": 325,
+          "points": "3470.267075",
+          "tokens": 36364171,
+          "input": 36149115,
+          "output": 215056
+        },
+        {
+          "id": "heyuling",
+          "name": "何雨玲",
+          "calls": 295,
+          "points": "4813.03398",
+          "tokens": 50041093,
+          "input": 49843628,
+          "output": 197465
+        },
+        {
+          "id": "zhuwanting",
+          "name": "朱婉婷",
+          "calls": 32,
+          "points": "333.36744",
+          "tokens": 1456815,
+          "input": 1422172,
+          "output": 34643
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-20T08:00:00+08:00",
+          "calls": 1,
+          "input_tokens": 95470,
+          "output_tokens": 2006
+        },
+        {
+          "at": "2026-11-20T09:00:00+08:00",
+          "calls": 111,
+          "input_tokens": 12623204,
+          "output_tokens": 71534
+        },
+        {
+          "at": "2026-11-20T10:00:00+08:00",
+          "calls": 270,
+          "input_tokens": 38032683,
+          "output_tokens": 150478
+        },
+        {
+          "at": "2026-11-20T11:00:00+08:00",
+          "calls": 57,
+          "input_tokens": 12844442,
+          "output_tokens": 42294
+        },
+        {
+          "at": "2026-11-20T12:00:00+08:00",
+          "calls": 185,
+          "input_tokens": 21567876,
+          "output_tokens": 134951
+        },
+        {
+          "at": "2026-11-20T13:00:00+08:00",
+          "calls": 28,
+          "input_tokens": 2251240,
+          "output_tokens": 45901
+        }
+      ],
+      "from": "2026-11-20T00:00:00+08:00",
+      "to": "2026-11-20T13:14:40+08:00"
+    },
+    "week": {
+      "upstream_s": 2.026,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 1621,
+        "input_reported": 1621,
+        "output_reported": 1621,
+        "cached_reported": 1621,
+        "requests_without_observation": 19
+      },
+      "totals": {
+        "calls": 1640,
+        "input_tokens": 208751119,
+        "output_tokens": 1123446,
+        "tokens": 209874565,
+        "points": "25488.566193"
+      },
+      "users": [
+        {
+          "id": "heyuling",
+          "name": "何雨玲",
+          "calls": 644,
+          "points": "16250.77566",
+          "tokens": 115680801,
+          "input": 115300660,
+          "output": 380141
+        },
+        {
+          "id": "panjiawan",
+          "name": "潘佳莞",
+          "calls": 573,
+          "points": "6923.837495",
+          "tokens": 66467001,
+          "input": 66023310,
+          "output": 443691
+        },
+        {
+          "id": "linyang",
+          "name": "林杨",
+          "calls": 277,
+          "points": "1403.686113",
+          "tokens": 24033109,
+          "input": 23824634,
+          "output": 208475
+        },
+        {
+          "id": "sunyushi",
+          "name": "孙宇时",
+          "calls": 91,
+          "points": "423.477315",
+          "tokens": 2046241,
+          "input": 2029746,
+          "output": 16495
+        },
+        {
+          "id": "zhuwanting",
+          "name": "朱婉婷",
+          "calls": 55,
+          "points": "486.78961",
+          "tokens": 1647413,
+          "input": 1572769,
+          "output": 74644
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-18T00:00:00+08:00",
+          "calls": 7,
+          "input_tokens": 101144,
+          "output_tokens": 1904
+        },
+        {
+          "at": "2026-11-19T00:00:00+08:00",
+          "calls": 981,
+          "input_tokens": 121235060,
+          "output_tokens": 674378
+        },
+        {
+          "at": "2026-11-20T00:00:00+08:00",
+          "calls": 652,
+          "input_tokens": 87414915,
+          "output_tokens": 447164
+        }
+      ],
+      "from": "2026-11-16T00:00:00+08:00",
+      "to": "2026-11-20T13:14:40+08:00"
+    },
+    "month": {
+      "upstream_s": 0.927,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": true,
+      "token_coverage": {
+        "observations": 1621,
+        "input_reported": 1621,
+        "output_reported": 1621,
+        "cached_reported": 1621,
+        "requests_without_observation": 19
+      },
+      "totals": {
+        "calls": 1640,
+        "input_tokens": 208751119,
+        "output_tokens": 1123446,
+        "tokens": 209874565,
+        "points": "25488.566193"
+      },
+      "users": [
+        {
+          "id": "heyuling",
+          "name": "何雨玲",
+          "calls": 644,
+          "points": "16250.77566",
+          "tokens": 115680801,
+          "input": 115300660,
+          "output": 380141
+        },
+        {
+          "id": "panjiawan",
+          "name": "潘佳莞",
+          "calls": 573,
+          "points": "6923.837495",
+          "tokens": 66467001,
+          "input": 66023310,
+          "output": 443691
+        },
+        {
+          "id": "linyang",
+          "name": "林杨",
+          "calls": 277,
+          "points": "1403.686113",
+          "tokens": 24033109,
+          "input": 23824634,
+          "output": 208475
+        },
+        {
+          "id": "sunyushi",
+          "name": "孙宇时",
+          "calls": 91,
+          "points": "423.477315",
+          "tokens": 2046241,
+          "input": 2029746,
+          "output": 16495
+        },
+        {
+          "id": "zhuwanting",
+          "name": "朱婉婷",
+          "calls": 55,
+          "points": "486.78961",
+          "tokens": 1647413,
+          "input": 1572769,
+          "output": 74644
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-18T00:00:00+08:00",
+          "calls": 7,
+          "input_tokens": 101144,
+          "output_tokens": 1904
+        },
+        {
+          "at": "2026-11-19T00:00:00+08:00",
+          "calls": 981,
+          "input_tokens": 121235060,
+          "output_tokens": 674378
+        },
+        {
+          "at": "2026-11-20T00:00:00+08:00",
+          "calls": 652,
+          "input_tokens": 87414915,
+          "output_tokens": 447164
+        }
+      ],
+      "from": "2026-11-01T00:00:00+08:00",
+      "to": "2026-11-20T13:14:40+08:00"
+    }
+  },
+  "daily": [
+    {
+      "upstream_s": 0.863,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 0,
+        "input_reported": 0,
+        "output_reported": 0,
+        "cached_reported": 0,
+        "requests_without_observation": 0
+      },
+      "totals": {
+        "calls": 0,
+        "input_tokens": null,
+        "output_tokens": null,
+        "tokens": null,
+        "points": null
+      },
+      "users": [],
+      "timeline": [],
+      "day": "2026-11-16",
+      "from": "2026-11-16T00:00:00+08:00",
+      "to": "2026-11-17T00:00:00+08:00"
+    },
+    {
+      "upstream_s": 0.772,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 0,
+        "input_reported": 0,
+        "output_reported": 0,
+        "cached_reported": 0,
+        "requests_without_observation": 0
+      },
+      "totals": {
+        "calls": 0,
+        "input_tokens": null,
+        "output_tokens": null,
+        "tokens": null,
+        "points": null
+      },
+      "users": [],
+      "timeline": [],
+      "day": "2026-11-17",
+      "from": "2026-11-17T00:00:00+08:00",
+      "to": "2026-11-18T00:00:00+08:00"
+    },
+    {
+      "upstream_s": 3.761,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 6,
+        "input_reported": 6,
+        "output_reported": 6,
+        "cached_reported": 6,
+        "requests_without_observation": 1
+      },
+      "totals": {
+        "calls": 7,
+        "input_tokens": 101144,
+        "output_tokens": 1904,
+        "tokens": 103048,
+        "points": "23.20188"
+      },
+      "users": [
+        {
+          "id": "panjiawan",
+          "name": "潘佳莞",
+          "calls": 5,
+          "points": "22.56411",
+          "tokens": 102498,
+          "input": 101118,
+          "output": 1380
+        },
+        {
+          "id": "sunyushi",
+          "name": "孙宇时",
+          "calls": 2,
+          "points": "0.63777",
+          "tokens": 550,
+          "input": 26,
+          "output": 524
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-18T20:00:00+08:00",
+          "calls": 7,
+          "input_tokens": 101144,
+          "output_tokens": 1904
+        }
+      ],
+      "day": "2026-11-18",
+      "from": "2026-11-18T00:00:00+08:00",
+      "to": "2026-11-19T00:00:00+08:00"
+    },
+    {
+      "upstream_s": 0.91,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 967,
+        "input_reported": 967,
+        "output_reported": 967,
+        "cached_reported": 967,
+        "requests_without_observation": 14
+      },
+      "totals": {
+        "calls": 981,
+        "input_tokens": 121235060,
+        "output_tokens": 674378,
+        "tokens": 121909438,
+        "points": "16848.695818"
+      },
+      "users": [
+        {
+          "id": "heyuling",
+          "name": "何雨玲",
+          "calls": 349,
+          "points": "11437.74168",
+          "tokens": 65639708,
+          "input": 65457032,
+          "output": 182676
+        },
+        {
+          "id": "linyang",
+          "name": "林杨",
+          "calls": 277,
+          "points": "1403.686113",
+          "tokens": 24033109,
+          "input": 23824634,
+          "output": 208475
+        },
+        {
+          "id": "panjiawan",
+          "name": "潘佳莞",
+          "calls": 243,
+          "points": "3431.00631",
+          "tokens": 30000332,
+          "input": 29773077,
+          "output": 227255
+        },
+        {
+          "id": "sunyushi",
+          "name": "孙宇时",
+          "calls": 89,
+          "points": "422.839545",
+          "tokens": 2045691,
+          "input": 2029720,
+          "output": 15971
+        },
+        {
+          "id": "zhuwanting",
+          "name": "朱婉婷",
+          "calls": 23,
+          "points": "153.42217",
+          "tokens": 190598,
+          "input": 150597,
+          "output": 40001
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-19T09:00:00+08:00",
+          "calls": 24,
+          "input_tokens": 296934,
+          "output_tokens": 4266
+        },
+        {
+          "at": "2026-11-19T10:00:00+08:00",
+          "calls": 8,
+          "input_tokens": 113006,
+          "output_tokens": 1358
+        },
+        {
+          "at": "2026-11-19T11:00:00+08:00",
+          "calls": 36,
+          "input_tokens": 2418421,
+          "output_tokens": 104383
+        },
+        {
+          "at": "2026-11-19T12:00:00+08:00",
+          "calls": 94,
+          "input_tokens": 14541412,
+          "output_tokens": 42346
+        },
+        {
+          "at": "2026-11-19T13:00:00+08:00",
+          "calls": 24,
+          "input_tokens": 650241,
+          "output_tokens": 8154
+        },
+        {
+          "at": "2026-11-19T14:00:00+08:00",
+          "calls": 132,
+          "input_tokens": 8371675,
+          "output_tokens": 83019
+        },
+        {
+          "at": "2026-11-19T15:00:00+08:00",
+          "calls": 174,
+          "input_tokens": 20094569,
+          "output_tokens": 78786
+        },
+        {
+          "at": "2026-11-19T16:00:00+08:00",
+          "calls": 111,
+          "input_tokens": 20877041,
+          "output_tokens": 66788
+        },
+        {
+          "at": "2026-11-19T17:00:00+08:00",
+          "calls": 155,
+          "input_tokens": 27800785,
+          "output_tokens": 85998
+        },
+        {
+          "at": "2026-11-19T18:00:00+08:00",
+          "calls": 91,
+          "input_tokens": 9274205,
+          "output_tokens": 57790
+        },
+        {
+          "at": "2026-11-19T19:00:00+08:00",
+          "calls": 112,
+          "input_tokens": 14677945,
+          "output_tokens": 121492
+        },
+        {
+          "at": "2026-11-19T20:00:00+08:00",
+          "calls": 20,
+          "input_tokens": 2118826,
+          "output_tokens": 19998
+        }
+      ],
+      "day": "2026-11-19",
+      "from": "2026-11-19T00:00:00+08:00",
+      "to": "2026-11-20T00:00:00+08:00"
+    },
+    {
+      "upstream_s": 3.628,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 648,
+        "input_reported": 648,
+        "output_reported": 648,
+        "cached_reported": 648,
+        "requests_without_observation": 4
+      },
+      "totals": {
+        "calls": 652,
+        "input_tokens": 87414915,
+        "output_tokens": 447164,
+        "tokens": 87862079,
+        "points": "8616.668495"
+      },
+      "users": [
+        {
+          "id": "panjiawan",
+          "name": "潘佳莞",
+          "calls": 325,
+          "points": "3470.267075",
+          "tokens": 36364171,
+          "input": 36149115,
+          "output": 215056
+        },
+        {
+          "id": "heyuling",
+          "name": "何雨玲",
+          "calls": 295,
+          "points": "4813.03398",
+          "tokens": 50041093,
+          "input": 49843628,
+          "output": 197465
+        },
+        {
+          "id": "zhuwanting",
+          "name": "朱婉婷",
+          "calls": 32,
+          "points": "333.36744",
+          "tokens": 1456815,
+          "input": 1422172,
+          "output": 34643
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-20T08:00:00+08:00",
+          "calls": 1,
+          "input_tokens": 95470,
+          "output_tokens": 2006
+        },
+        {
+          "at": "2026-11-20T09:00:00+08:00",
+          "calls": 111,
+          "input_tokens": 12623204,
+          "output_tokens": 71534
+        },
+        {
+          "at": "2026-11-20T10:00:00+08:00",
+          "calls": 270,
+          "input_tokens": 38032683,
+          "output_tokens": 150478
+        },
+        {
+          "at": "2026-11-20T11:00:00+08:00",
+          "calls": 57,
+          "input_tokens": 12844442,
+          "output_tokens": 42294
+        },
+        {
+          "at": "2026-11-20T12:00:00+08:00",
+          "calls": 185,
+          "input_tokens": 21567876,
+          "output_tokens": 134951
+        },
+        {
+          "at": "2026-11-20T13:00:00+08:00",
+          "calls": 28,
+          "input_tokens": 2251240,
+          "output_tokens": 45901
+        }
+      ],
+      "day": "2026-11-20",
+      "from": "2026-11-20T00:00:00+08:00",
+      "to": "2026-11-20T13:14:40+08:00"
+    },
+    {
+      "upstream_s": 0.708,
+      "coverage_start": "2026-11-11T06:48:56.289Z",
+      "unknown_usage": false,
+      "token_coverage": {
+        "observations": 0,
+        "input_reported": 0,
+        "output_reported": 0,
+        "cached_reported": 0,
+        "requests_without_observation": 0
+      },
+      "totals": {
+        "calls": 0,
+        "input_tokens": null,
+        "output_tokens": null,
+        "tokens": null,
+        "points": null
+      },
+      "users": [],
+      "timeline": [],
+      "day": "2026-11-11",
+      "from": "2026-11-11T00:00:00+08:00",
+      "to": "2026-11-12T00:00:00+08:00"
+    }
+  ]
+}

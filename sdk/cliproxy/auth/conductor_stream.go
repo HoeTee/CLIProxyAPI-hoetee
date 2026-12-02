@@ -128,7 +128,7 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
 		var failed bool
 		forward := true
 		var rewriter *StreamRewriter
-		if strings.TrimPrefix(provider, "openai-compatible-") != "deepseek" && strings.TrimPrefix(provider, "openai-compatible-") != "glm-coding-plan" && aliasResult.ForceMapping && strings.TrimSpace(aliasResult.OriginalAlias) != "" {
+		if aliasResult.ForceMapping && strings.TrimSpace(aliasResult.OriginalAlias) != "" {
 			rewriter = NewStreamRewriter(StreamRewriteOptions{RewriteModel: aliasResult.OriginalAlias})
 		}
 		emit := func(chunk cliproxyexecutor.StreamChunk) bool {
@@ -202,7 +202,8 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, provider, re
 			m.recordExecutionResult(ctx, Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: true, Options: opts}, auth, ephemeralResult)
 		}
 	}()
-	return &cliproxyexecutor.StreamResult{NativeChat: strings.TrimPrefix(provider, "openai-compatible-") == "deepseek" || strings.TrimPrefix(provider, "openai-compatible-") == "glm-coding-plan", StatusCode: statusCode, Headers: headers, Chunks: out}
+	protocol := m.runtimeConfigSnapshot().ProtocolProvider(provider)
+	return &cliproxyexecutor.StreamResult{NativeChat: protocol == "deepseek" || protocol == "glm-coding-plan", StatusCode: statusCode, Headers: headers, Chunks: out}
 }
 
 func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor ProviderExecutor, auth *Auth, provider string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, routeModel, executionModel string, execModels []string, pooled bool, aliasResult OAuthModelAliasResult, routing *apiKeyModelRoutingSnapshot, allowRetry bool, ephemeralResult bool) (*cliproxyexecutor.StreamResult, error) {
@@ -223,6 +224,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		}
 		execOpts := opts
 		var errIntercept error
+		ctx = withOAuthProviderHistory(ctx, auth)
 		execReq, execOpts, errIntercept = applyRequestAfterAuthInterceptor(ctx, executor, provider, execReq, execOpts, requestedModelAliasFromOptions(execOpts, routeModel))
 		if errIntercept != nil {
 			return nil, errIntercept
@@ -241,7 +243,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		execOpts.Metadata = ensureCanonicalSessionMetadata(execOpts.Metadata, execOpts.Headers, payload)
 		ctx = syncMetadataSessionToContext(ctx, execOpts.Metadata)
 		startStream := time.Now()
-		if errManaged := validateManagedQuotaExecutor(provider, executor, execOpts); errManaged != nil {
+		if errManaged := validateManagedQuotaExecutor(m.runtimeConfigSnapshot().ProtocolProvider(provider), executor, execOpts); errManaged != nil {
 			return nil, errManaged
 		}
 		streamResult, errStream := executor.ExecuteStream(ctx, auth, execReq, execOpts)

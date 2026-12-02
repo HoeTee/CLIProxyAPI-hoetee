@@ -114,6 +114,26 @@ func TestNativeChatPreservesRequestResponseAndSemanticHeaders(t *testing.T) {
 	}
 }
 
+func TestNativeChatProviderPrefixUsesCanonicalUpstreamModel(t *testing.T) {
+	executor, auth, opts := nativeExecutorFixture(t, "deepseek", "deepseek-flash")
+	auth.Prefix = "rewardee"
+	request := []byte(`{"model":"rewardee-deepseek-flash","messages":[],"vendor_extension":{"model":"preserve"}}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		want := `{"model":"deepseek-flash","messages":[],"vendor_extension":{"model":"preserve"}}`
+		if string(body) != want {
+			t.Errorf("upstream payload = %s, want %s", body, want)
+		}
+		_, _ = w.Write([]byte(`{"model":"deepseek-flash","usage":{"prompt_tokens":10,"completion_tokens":2}}`))
+	}))
+	defer server.Close()
+	auth.Attributes["base_url"] = server.URL
+	opts.OriginalRequest = request
+	if _, err := executor.Execute(context.Background(), auth, coreexecutor.Request{Model: "deepseek-flash", Payload: request}, opts); err != nil {
+		t.Fatalf("provider prefix rejected: %v", err)
+	}
+}
+
 func TestNativeChatPreservesAllSSEBytesWithoutFabricatingTermination(t *testing.T) {
 	executor, auth, opts := nativeExecutorFixture(t, "deepseek", "deepseek-flash")
 	request := []byte(`{"model":"deepseek-flash","messages":[],"stream":true,"stream_options":{"include_usage":false}}`)

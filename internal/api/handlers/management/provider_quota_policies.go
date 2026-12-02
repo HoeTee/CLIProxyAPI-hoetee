@@ -49,6 +49,9 @@ type providerPolicyClient struct {
 }
 
 func quotaProvider(provider string) (plugin, field string, ok bool) {
+	if namedCodexProvider(provider) {
+		return "codex-key-quota", "codex", true
+	}
 	switch provider {
 	case "codex":
 		return "codex-key-quota", "codex", true
@@ -59,6 +62,13 @@ func quotaProvider(provider string) (plugin, field string, ok bool) {
 	default:
 		return "", "", false
 	}
+}
+
+func (h *Handler) resolveQuotaProvider(id string) (string, string, bool) {
+	h.mu.Lock()
+	cfg := h.cfg
+	h.mu.Unlock()
+	return quotaProvider(cfg.ProtocolProvider(quotaProtocolProvider(id)))
 }
 
 func quotaConfigRevision(cfg *config.Config) string {
@@ -94,6 +104,11 @@ func visibleQuotaPolicy(cfg *config.Config, plugin string) map[string]any {
 			}
 		}
 	}
+	if plugin == "glm-key-quota" {
+		if p, err := cfg.QuotaPolicy("glm-coding-plan"); err == nil {
+			out["allowed-models"] = p.AllowedModels
+		}
+	}
 	return out
 }
 
@@ -102,7 +117,7 @@ func quotaPolicyKeys(plugin string) []string {
 	case "glm-key-quota":
 		return []string{"five-hour-points", "weekly-points", "allowed-models", "weekly-anchor", "account-id", "pool-id", "ledger-path", "reservation", "account-protection"}
 	case "codex-key-quota":
-		return []string{"weekly-credits", "weekly-anchor", "account-id", "pool-id", "ledger-path", "reservation", "account-protection"}
+		return []string{"weekly-credits", "weekly-anchor", "local-weekly-window", "account-id", "pool-id", "ledger-path", "reservation", "account-protection"}
 	default:
 		return []string{"account-id", "pool-id", "ledger-path", "reservation", "calendar-version", "calendar-source", "calendar-valid-from", "calendar-valid-until", "holidays", "account-protection"}
 	}
@@ -121,11 +136,11 @@ func quotaClientPolicy(client config.ClientConfig, field string) json.RawMessage
 }
 
 func (h *Handler) quotaPolicyResponse(ctx context.Context, provider string) (gin.H, error) {
-	return h.quotaPolicyResponseForSnapshot(ctx, provider, nil, nil)
+	return h.quotaPolicyResponseForSnapshot(ctx, provider, nil, nil, false)
 }
 
-func (h *Handler) quotaPolicyResponseForSnapshot(ctx context.Context, provider string, saved *config.Config, observed *helps.ManagedUpstreamState) (gin.H, error) {
-	plugin, field, ok := quotaProvider(provider)
+func (h *Handler) quotaPolicyResponseForSnapshot(ctx context.Context, provider string, saved *config.Config, observed *helps.ManagedUpstreamState, includeRates bool) (gin.H, error) {
+	plugin, field, ok := h.resolveQuotaProvider(provider)
 	if !ok {
 		return nil, errors.New("unsupported provider")
 	}
@@ -140,12 +155,27 @@ func (h *Handler) quotaPolicyResponseForSnapshot(ctx context.Context, provider s
 	}
 	runtime := h.runtimeConfig
 	readState := h.quotaPolicyState
+	store, glmStore, manager := h.officialRateStore, h.glmRateStore, h.authManager
 	h.mu.Unlock()
+	revision := quotaConfigRevision(cfg)
+	originalAccess := map[string][]string{}
+	for _, client := range cfg.Clients {
+		originalAccess[client.ID] = append([]string{}, client.AllowedProviders...)
+	}
+	var errScope error
+	cfg, errScope = quotaScopedConfig(cfg, provider)
+	if errScope != nil {
+		return nil, errScope
+	}
+	if runtime != nil {
+		runtime, _ = quotaScopedConfig(runtime, provider)
+	}
+	protocol := cfg.ProtocolProvider(quotaProtocolProvider(provider))
 	state := QuotaRuntimeState{Reason: "quota engine status unavailable; managed requests remain paused"}
 	reasonCode := "quota.runtime_unavailable"
 	if readState != nil {
 		var err error
-		state, err = readState(ctx, provider, cfg)
+		state, err = readState(ctx, protocol, cfg)
 		if err != nil {
 			state = QuotaRuntimeState{Reason: "quota ledger or runtime status unavailable"}
 		} else if state.Active {
@@ -158,16 +188,16 @@ func (h *Handler) quotaPolicyResponseForSnapshot(ctx context.Context, provider s
 	if observed != nil && !observed.ObservedAt.Before(upstream.ObservedAt) {
 		upstream = *observed
 	}
-	assessment, err := cfg.AssessQuota(provider, config.QuotaUpstreamEvidence{
+	assessment, err := cfg.AssessQuota(protocol, config.QuotaUpstreamEvidence{
 		Provider: upstream.Provider, AccountID: upstream.AccountID, PoolID: upstream.PoolID,
 		ObservedAt: upstream.ObservedAt, WeeklyReset: upstream.WeeklyReset,
-		Verified:         upstream.Source != "" && upstream.UsedPercent >= 0 && upstream.UsedPercent <= 100,
-		FiveHourCapacity: upstream.FiveHourCapacity, WeeklyCapacity: upstream.WeeklyCapacity,
+		Verified:            upstream.Source != "" && upstream.UsedPercent >= 0 && upstream.UsedPercent <= 100,
+		CodexNoWeeklyWindow: upstream.CodexNoWeeklyWindow,
+		FiveHourCapacity:    upstream.FiveHourCapacity, WeeklyCapacity: upstream.WeeklyCapacity,
 	}, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("assess provider quota: %w", err)
 	}
-	revision := quotaConfigRevision(cfg)
 	applied := ""
 	if state.Applied && runtime != nil && reflect.DeepEqual(runtime.Clients, cfg.Clients) && reflect.DeepEqual(runtime.Tenants, cfg.Tenants) &&
 		reflect.DeepEqual(visibleQuotaPolicy(runtime, plugin), visibleQuotaPolicy(cfg, plugin)) {
@@ -177,11 +207,19 @@ func (h *Handler) quotaPolicyResponseForSnapshot(ctx context.Context, provider s
 	for _, client := range cfg.Clients {
 		rows = append(rows, providerPolicyClient{ID: client.ID, DisplayName: config.EffectiveClientName(client),
 			TenantID: config.EffectiveTenantID(client), TenantName: cfg.TenantName(config.EffectiveTenantID(client)), Disabled: client.Disabled,
-			AllowedProviders: append([]string{}, client.AllowedProviders...), Policy: quotaClientPolicy(client, field), Usage: state.Clients[client.ID]})
+			AllowedProviders: originalAccess[client.ID], Policy: quotaClientPolicy(client, field), Usage: state.Clients[client.ID]})
 	}
-	return gin.H{"provider": provider, "revision": revision, "saved_revision": revision, "applied_revision": applied, "saved": saved != nil,
+	response := gin.H{"provider": provider, "revision": revision, "saved_revision": revision, "applied_revision": applied, "saved": saved != nil,
 		"policy": visibleQuotaPolicy(cfg, plugin), "clients": rows, "active": state.Active && applied != "",
-		"reason": state.Reason, "reason_code": reasonCode, "summary": state.Summary, "upstream": state.Upstream, "assessment": assessment}, nil
+		"reason": state.Reason, "reason_code": reasonCode, "summary": state.Summary, "upstream": state.Upstream, "assessment": assessment}
+	if includeRates {
+		if protocol == "glm-coding-plan" {
+			response["official_rates"] = glmOfficialRateStatus(glmStore, cfg)
+		} else if rates := officialRatePolicyStatus(store, cfg, manager, protocol); rates != nil {
+			response["official_rates"] = rates
+		}
+	}
+	return response, nil
 }
 
 func quotaFailure(c *gin.Context, status int, code, message string) {
@@ -190,7 +228,7 @@ func quotaFailure(c *gin.Context, status int, code, message string) {
 
 // Return durable-save evidence even when the runtime or its read model is unavailable.
 func (h *Handler) savedQuotaPolicyResponse(ctx context.Context, provider string, snapshot configReloadSnapshot, observed *helps.ManagedUpstreamState) gin.H {
-	response, err := h.quotaPolicyResponseForSnapshot(ctx, provider, snapshot.cfg, observed)
+	response, err := h.quotaPolicyResponseForSnapshot(ctx, provider, snapshot.cfg, observed, false)
 	if err == nil {
 		return response
 	}
@@ -201,11 +239,21 @@ func (h *Handler) savedQuotaPolicyResponse(ctx context.Context, provider string,
 
 // GetProviderQuotaPolicy reports desired configuration and independently verified runtime state.
 func (h *Handler) GetProviderQuotaPolicy(c *gin.Context) {
-	if _, _, ok := quotaProvider(c.Param("provider")); !ok {
+	if namedCodexProvider(c.Param("provider")) {
+		h.mu.Lock()
+		pools, err := h.cfg.CodexPools()
+		_, exists := pools[c.Param("provider")]
+		h.mu.Unlock()
+		if err == nil && !exists {
+			quotaFailure(c, http.StatusNotFound, "quota.unknown_provider", "provider not found")
+			return
+		}
+	}
+	if _, _, ok := h.resolveQuotaProvider(c.Param("provider")); !ok {
 		quotaFailure(c, http.StatusNotFound, "quota.unsupported_provider", "unsupported provider")
 		return
 	}
-	body, err := h.quotaPolicyResponse(c.Request.Context(), c.Param("provider"))
+	body, err := h.quotaPolicyResponseForSnapshot(c.Request.Context(), c.Param("provider"), nil, nil, true)
 	if err != nil {
 		quotaFailure(c, http.StatusServiceUnavailable, "quota.runtime_unavailable", err.Error())
 		return
@@ -217,7 +265,7 @@ func (h *Handler) GetProviderQuotaPolicy(c *gin.Context) {
 // PatchProviderQuotaPolicy atomically changes the shared pool and selected allocations.
 func (h *Handler) PatchProviderQuotaPolicy(c *gin.Context) {
 	provider := c.Param("provider")
-	plugin, field, ok := quotaProvider(provider)
+	plugin, field, ok := h.resolveQuotaProvider(provider)
 	if !ok {
 		quotaFailure(c, http.StatusNotFound, "quota.unsupported_provider", "unsupported provider")
 		return
@@ -262,6 +310,16 @@ func (h *Handler) PatchProviderQuotaPolicy(c *gin.Context) {
 		return
 	}
 	next := previous.CloneForRuntime()
+	scoped := namedCodexProvider(provider) || previous.IsCompatibilityPool(provider)
+	if scoped {
+		var errScope error
+		next, errScope = quotaScopedConfig(previous, provider)
+		if errScope != nil {
+			h.mu.Unlock()
+			quotaFailure(c, http.StatusNotFound, "quota.unknown_provider", errScope.Error())
+			return
+		}
+	}
 	if body.Policy != nil {
 		allowed := map[string]bool{}
 		for _, key := range quotaPolicyKeys(plugin) {
@@ -277,6 +335,11 @@ func (h *Handler) PatchProviderQuotaPolicy(c *gin.Context) {
 			settings = map[string]any{}
 		}
 		for key, raw := range body.Policy {
+			if scoped && (key == "account-id" || key == "pool-id" || key == "ledger-path" || key == "weekly-anchor" || key == "local-weekly-window") {
+				h.mu.Unlock()
+				quotaFailure(c, http.StatusBadRequest, "quota.binding_conflict", "named provider accounting identity and upstream cycle cannot be changed by a policy patch")
+				return
+			}
 			if !allowed[key] {
 				h.mu.Unlock()
 				quotaFailure(c, http.StatusBadRequest, "quota.invalid_policy", "unsupported policy field: "+key)
@@ -332,6 +395,21 @@ func (h *Handler) PatchProviderQuotaPolicy(c *gin.Context) {
 			quotaFailure(c, http.StatusBadRequest, "quota.invalid_allocation", err.Error())
 			return
 		}
+	}
+	if scoped {
+		merged := previous.CloneForRuntime()
+		var errScope error
+		if namedCodexProvider(provider) {
+			errScope = merged.MergeCodexPool(provider, next)
+		} else {
+			errScope = merged.MergeCompatibilityPool(provider, next)
+		}
+		if errScope != nil {
+			h.mu.Unlock()
+			quotaFailure(c, http.StatusBadRequest, "quota.invalid_policy", errScope.Error())
+			return
+		}
+		next = merged
 	}
 	if err := next.ValidateClients(); err != nil {
 		h.mu.Unlock()

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hans"><head><meta charset="UTF-8"><title>official status measure</title></head>
+<body>
+<p>测量官方 <code>app/static/index.html</code> 的数据状态高度。这不是实时数据，不打上游。</p>
+<p id="mode"></p>
+<div id="hosts"></div>
+<pre id="summary"></pre>
+<script>
+  var WIDTHS = [320, 390, 800];
+  var hosts = document.getElementById("hosts");
+  var modeEl = document.getElementById("mode");
+  var fileProto = location.protocol === "file:";
+
+  function finish(out) {
+    document.getElementById("summary").textContent = JSON.stringify(out, null, 2);
+    document.documentElement.setAttribute("data-qa-pass", out.outcome);
+    document.documentElement.setAttribute("data-qa-outcome", out.outcome);
+    document.title = out.outcome.toUpperCase() + " official status measure";
+    window.__OFFICIAL_QA__ = out;
+  }
+
+  if (fileProto) {
+    modeEl.textContent = "当前是 file://。浏览器会拦截跨文件 iframe，本页无法读取官方页 DOM，因此如实报告为 unsupported，不会记作 PASS。请用受控纯静态同源 http（同一目录服务）打开本页，或直接打开官方 HTML / 用量面板-V5-固定状态-Token修正版.html 做 320px 验收。";
+    finish({
+      outcome: "unsupported",
+      pass: false,
+      supported: false,
+      reason: "file:// 下跨文件 iframe 被浏览器限制，无法读取官方页文档（v5/title 会全部为 null）。这不是页面缺失。请改用受控静态同源 http 打开本页。",
+      pages: [],
+      note: "official offline snapshot; not live"
+    });
+  } else {
+    modeEl.textContent = "同源 http 测量：iframe 加载 /app/static/index.html。";
+    var pending = 0;
+    function add(w) {
+      var wrap = document.createElement("div");
+      wrap.style.cssText = "width:" + w + "px;height:700px;overflow:hidden;border:1px solid #ccc;display:inline-block;vertical-align:top;";
+      var iframe = document.createElement("iframe");
+      iframe.src = "../../app/static/index.html";
+      iframe.style.cssText = "width:" + w + "px;height:700px;border:0;";
+      iframe.setAttribute("data-w", String(w));
+      wrap.appendChild(iframe);
+      hosts.appendChild(wrap);
+      pending++;
+      iframe.addEventListener("load", function () {
+        pending--;
+        if (pending === 0) setTimeout(report, 80);
+      });
+    }
+    function report() {
+      var out = { outcome: "fail", pass: false, supported: true, pages: [], note: "official offline snapshot; not live" };
+      var blocked = false;
+      document.querySelectorAll("iframe").forEach(function (iframe) {
+        var doc = null;
+        try { doc = iframe.contentDocument; } catch (e) { doc = null; }
+        if (!doc) {
+          blocked = true;
+          out.pages.push({ width: Number(iframe.getAttribute("data-w")), blocked: true });
+          return;
+        }
+        var grid = doc.querySelector(".status-grid");
+        var sect = doc.querySelector(".sect.status");
+        var help = doc.querySelector(".help-slots");
+        var marker = /usage-dashboard-ui: v5-status-slots-readable-time/.test(doc.documentElement.outerHTML);
+        var times = [];
+        var timeOk = true;
+        doc.querySelectorAll(".status-slot.time").forEach(function (el) {
+          var r = el.getBoundingClientRect();
+          var ok = el.textContent.length === 5 && el.scrollWidth <= r.width + 0.75;
+          timeOk = timeOk && ok;
+          times.push({ text: el.textContent, scroll: el.scrollWidth, width: Math.round(r.width * 100) / 100, ok: ok });
+        });
+        var kind = doc.querySelector("#status-kind");
+        out.pages.push({
+          width: Number(iframe.getAttribute("data-w")),
+          grid: grid ? Math.round(grid.getBoundingClientRect().height * 100) / 100 : null,
+          sect: sect ? Math.round(sect.getBoundingClientRect().height * 100) / 100 : null,
+          help: help ? Math.round(help.getBoundingClientRect().height * 100) / 100 : null,
+          rows: doc.querySelectorAll(".status-row").length,
+          helpRows: doc.querySelectorAll(".help-row").length,
+          v5: !!marker,
+          title: kind ? kind.textContent : null,
+          coverage: doc.querySelector("#coverage") && doc.querySelector("#coverage").textContent,
+          timeOk: timeOk,
+          times: times
+        });
+      });
+      if (blocked) {
+        out.outcome = "unsupported";
+        out.supported = false;
+        out.reason = "iframe 文档不可读，不记 PASS。";
+      } else {
+        var g = out.pages.map(function (p) { return p.grid; });
+        var h = out.pages.map(function (p) { return p.help; });
+        var ok = out.pages.length === 3 &&
+          out.pages.every(function (p) { return p.v5 && p.rows === 3 && p.helpRows === 7 && p.grid && p.help && p.timeOk && p.title && p.title !== "加载中"; }) &&
+          g.every(function (x) { return Math.abs(x - g[0]) < 0.5; }) &&
+          h.every(function (x) { return Math.abs(x - h[0]) < 0.5; });
+        out.pass = ok;
+        out.outcome = ok ? "pass" : "fail";
+      }
+      finish(out);
+    }
+    WIDTHS.forEach(add);
+    setTimeout(function () {
+      if (!window.__OFFICIAL_QA__) {
+        finish({ outcome: "fail", pass: false, supported: true, reason: "iframe 超时未回报", pages: [], note: "official offline snapshot; not live" });
+      }
+    }, 8000);
+  }
+</script>
+</body></html>

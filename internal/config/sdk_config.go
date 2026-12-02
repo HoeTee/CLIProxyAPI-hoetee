@@ -39,9 +39,8 @@ type SDKConfig struct {
 	// Empty or invalid values use the default 3h.
 	VideoResultAuthCacheTTL string `yaml:"video-result-auth-cache-ttl,omitempty" json:"video-result-auth-cache-ttl,omitempty"`
 
-	// ForceModelPrefix requires explicit model prefixes (e.g., "teamA/gemini-3-pro-preview")
-	// to target prefixed credentials. When false, unprefixed model requests may use prefixed
-	// credentials as well.
+	// ForceModelPrefix is retained for configuration compatibility. Configured prefixes
+	// always publish only full names such as "teamA-gemini-3-pro-preview".
 	ForceModelPrefix bool `yaml:"force-model-prefix" json:"force-model-prefix"`
 
 	// RequestLog enables or disables detailed request logging functionality.
@@ -58,6 +57,8 @@ type SDKConfig struct {
 
 	// APIKeys is a list of keys for authenticating clients to this proxy server.
 	APIKeys []string `yaml:"api-keys" json:"api-keys"`
+	// RequireAPIKey keeps the authenticated listener closed when its last client is removed.
+	RequireAPIKey bool `yaml:"require-api-key,omitempty" json:"-"`
 
 	// Clients defines named downstream credentials and their provider quotas.
 	Clients []ClientConfig `yaml:"clients" json:"clients"`
@@ -92,9 +93,10 @@ type ClientConfig struct {
 
 // ClientQuotas contains optional provider-specific spending limits.
 type ClientQuotas struct {
-	Codex    *CodexClientQuota    `yaml:"codex,omitempty" json:"codex,omitempty"`
-	DeepSeek *DeepSeekClientQuota `yaml:"deepseek,omitempty" json:"deepseek,omitempty"`
-	GLM      *GLMClientQuota      `yaml:"glm,omitempty" json:"glm,omitempty"`
+	Codex      *CodexClientQuota            `yaml:"codex,omitempty" json:"codex,omitempty"`
+	CodexPools map[string]*CodexClientQuota `yaml:"codex-pools,omitempty" json:"codex-pools,omitempty"`
+	DeepSeek   *DeepSeekClientQuota         `yaml:"deepseek,omitempty" json:"deepseek,omitempty"`
+	GLM        *GLMClientQuota              `yaml:"glm,omitempty" json:"glm,omitempty"`
 }
 
 // GLMClientQuota meters each window independently. A nil limit is unlimited.

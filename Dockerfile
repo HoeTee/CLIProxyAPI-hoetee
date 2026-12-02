@@ -12,11 +12,12 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=dev
+ARG VERSION
+ARG CLI_PROXY_IMAGE
 ARG COMMIT=none
 ARG BUILD_DATE=unknown
 
-RUN CGO_ENABLED=1 GOOS=linux go build -buildvcs=false -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.Commit=${COMMIT}' -X 'main.BuildDate=${BUILD_DATE}'" -o ./CLIProxyAPI ./cmd/server/
+RUN CGO_ENABLED=1 GOOS=linux go build -buildvcs=false -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.BuildImage=${CLI_PROXY_IMAGE}' -X 'main.Commit=${COMMIT}' -X 'main.BuildDate=${BUILD_DATE}'" -o ./CLIProxyAPI ./cmd/server/
 
 # Keep matching accounting plugins outside the user-mounted plugin directory.
 # Installation is explicit so an image update cannot replace an active library.

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,9 @@ import (
 
 // ProviderQuotaPolicy is the shared, versioned policy decoded from plugin configuration.
 type ProviderQuotaPolicy struct {
+	CreatedOrder       uint64            `yaml:"created-order,omitempty" json:"-"`
+	ProviderName       string            `yaml:"provider-name,omitempty" json:"provider-name,omitempty"`
+	BindingNamespace   string            `yaml:"binding-namespace,omitempty" json:"binding-namespace,omitempty"`
 	Enabled            bool              `yaml:"enabled" json:"enabled"`
 	FiveHourPoints     quotameter.Amount `yaml:"five-hour-points" json:"five-hour-points"`
 	WeeklyPoints       quotameter.Amount `yaml:"weekly-points" json:"weekly-points"`
@@ -20,6 +24,7 @@ type ProviderQuotaPolicy struct {
 	AccountID          string            `yaml:"account-id" json:"account-id"`
 	PoolID             string            `yaml:"pool-id" json:"pool-id"`
 	WeeklyAnchor       time.Time         `yaml:"weekly-anchor" json:"weekly-anchor"`
+	LocalWeeklyWindow  bool              `yaml:"local-weekly-window,omitempty" json:"local-weekly-window,omitempty"`
 	LedgerPath         string            `yaml:"ledger-path" json:"ledger-path"`
 	Reservation        quotameter.Amount `yaml:"reservation" json:"reservation"`
 	CalendarVersion    string            `yaml:"calendar-version" json:"calendar-version"`
@@ -31,6 +36,12 @@ type ProviderQuotaPolicy struct {
 		StopUsedPercent int `yaml:"stop-used-percent" json:"stop-used-percent"`
 		StateTTLSeconds int `yaml:"state-ttl-seconds" json:"state-ttl-seconds"`
 	} `yaml:"account-protection" json:"account-protection"`
+}
+
+// CalendarCovers reports whether there is verified holiday coverage at the given time.
+func (p ProviderQuotaPolicy) CalendarCovers(at time.Time) bool {
+	return p.CalendarVersion != "" && p.CalendarSource != "" && !p.CalendarValidFrom.IsZero() &&
+		!at.Before(p.CalendarValidFrom) && at.Before(p.CalendarValidUntil)
 }
 
 func (c *Config) QuotaPolicy(provider string) (ProviderQuotaPolicy, error) {
@@ -50,8 +61,20 @@ func (c *Config) QuotaPolicy(provider string) (ProviderQuotaPolicy, error) {
 	if err := v.Raw.Decode(&p); err != nil {
 		return p, err
 	}
+	if provider == "codex" && !slices.Contains(c.CodexPoolProjectionIDs, p.BindingNamespace) {
+		p.BindingNamespace = ""
+	}
 	if v.Enabled != nil {
 		p.Enabled = *v.Enabled
+	}
+	if provider == "glm-coding-plan" {
+		scope := provider
+		if c.CompatibilityPoolProjectionID != "" {
+			scope = c.CompatibilityPoolProjectionID
+		}
+		if models, configured := c.ConfiguredQuotaModels(scope); configured {
+			p.AllowedModels = models
+		}
 	}
 	return p, nil
 }
@@ -61,7 +84,28 @@ func (c *Config) ValidateClients() error {
 	if c == nil {
 		return nil
 	}
-	if err := c.SDKConfig.ValidateClients(); err != nil {
+	if errNames := c.ValidateProviderNamespaces(); errNames != nil {
+		return errNames
+	}
+	pools, errPools := c.CodexPools()
+	if errPools != nil {
+		return errPools
+	}
+	if err := c.validateQuotaJournalNamespaces(); err != nil {
+		return err
+	}
+	if err := c.ValidateCompatibilityPools(); err != nil {
+		return err
+	}
+	if err := c.ValidateCodexPools(); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(pools))
+	ids = append(ids, c.CodexPoolProjectionIDs...)
+	for id := range pools {
+		ids = append(ids, id)
+	}
+	if err := c.SDKConfig.validateClients(c.OpenAICompatibility, ids...); err != nil {
 		return err
 	}
 	ledgerPaths := map[string]string{}
@@ -90,6 +134,17 @@ func (c *Config) ValidateClients() error {
 			}
 			continue
 		}
+		if p.AccountID == "" && (provider == "glm-coding-plan" || provider == "deepseek") {
+			if pools, err := c.CompatibilityPools(provider); err == nil && len(pools) > 0 {
+				continue
+			}
+		}
+		if !p.Enabled && p.FiveHourPoints == 0 && p.WeeklyPoints == 0 && p.WeeklyCredits == 0 {
+			continue
+		}
+		if provider == "codex" && ((!p.Enabled && p.WeeklyCredits == 0) || (p.AccountID == "" && len(pools) > 0)) {
+			continue
+		}
 		if p.LedgerPath != "" {
 			path, errPath := filepath.Abs(p.LedgerPath)
 			if errPath != nil {
@@ -113,11 +168,14 @@ func (c *Config) ValidateClients() error {
 		if provider == "codex" && (p.AccountProtection.StopUsedPercent <= 0 || p.AccountProtection.StopUsedPercent > 100) {
 			return errors.New("codex account protection threshold must be in (0, 100]")
 		}
-		if provider == "glm-coding-plan" && (p.FiveHourPoints <= 0 || p.WeeklyPoints <= 0 || len(p.AllowedModels) == 0) {
-			return errors.New("GLM requires positive shared point capacities and allowed-models")
+		if provider == "glm-coding-plan" && (p.FiveHourPoints <= 0 || p.WeeklyPoints <= 0) {
+			return errors.New("GLM requires positive shared point capacities")
 		}
 		if provider == "codex" && p.WeeklyCredits <= 0 {
 			return errors.New("Codex requires a positive shared weekly-credits capacity")
+		}
+		if p.LocalWeeklyWindow && (provider != "codex" || p.WeeklyAnchor.IsZero() || p.WeeklyAnchor.After(time.Now())) {
+			return errors.New("a Codex local weekly window requires a weekly anchor at or before the current time")
 		}
 		if provider == "deepseek" && p.CalendarVersion != "" {
 			if p.CalendarSource == "" || p.CalendarValidFrom.IsZero() || !p.CalendarValidUntil.After(p.CalendarValidFrom) {

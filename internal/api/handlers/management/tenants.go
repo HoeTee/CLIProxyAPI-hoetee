@@ -59,8 +59,10 @@ func (h *Handler) changeTenant(c *gin.Context, create bool) {
 		ExpectedRevision string         `json:"expected_revision"`
 		ID               string         `json:"id"`
 		Name             identityString `json:"name"`
+		Remove           bool           `json:"remove"`
 	}
-	if err := c.ShouldBindJSON(&body); err != nil || !body.Name.Present || config.ValidateIdentityText(body.Name.Value, 80, true) != nil {
+	if err := c.ShouldBindJSON(&body); err != nil || body.Remove == body.Name.Present || (body.Remove && create) ||
+		(!body.Remove && config.ValidateIdentityText(body.Name.Value, 80, true) != nil) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "provide a valid tenant name"})
 		return
 	}
@@ -74,6 +76,10 @@ func (h *Handler) changeTenant(c *gin.Context, create bool) {
 	}
 	if !config.ValidTenantID(id) || (create && strings.EqualFold(id, config.DefaultTenantID)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid or reserved tenant ID"})
+		return
+	}
+	if body.Remove && id == config.DefaultTenantID {
+		c.JSON(http.StatusConflict, gin.H{"error": "the default tenant cannot be removed"})
 		return
 	}
 	h.clientChangeMu.Lock()
@@ -107,7 +113,16 @@ func (h *Handler) changeTenant(c *gin.Context, create bool) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "tenant not found"})
 		return
 	}
-	if index < 0 {
+	if body.Remove {
+		for _, client := range next.Clients {
+			if config.EffectiveTenantID(client) == id {
+				h.mu.Unlock()
+				c.JSON(http.StatusConflict, gin.H{"error": "move or remove the tenant's users before removing the tenant"})
+				return
+			}
+		}
+		next.Tenants = slices.Delete(next.Tenants, index, index+1)
+	} else if index < 0 {
 		next.Tenants = append(next.Tenants, config.TenantConfig{ID: id, Name: strings.TrimSpace(body.Name.Value)})
 	} else {
 		next.Tenants[index].Name = strings.TrimSpace(body.Name.Value)

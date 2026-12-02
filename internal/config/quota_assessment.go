@@ -13,6 +13,7 @@ type QuotaUpstreamEvidence struct {
 	Provider, AccountID, PoolID string
 	ObservedAt, WeeklyReset     time.Time
 	Verified                    bool
+	CodexNoWeeklyWindow         bool
 	FiveHourCapacity            *quotameter.Amount
 	WeeklyCapacity              *quotameter.Amount
 }
@@ -118,7 +119,7 @@ func (c *Config) AssessQuota(provider string, upstream QuotaUpstreamEvidence, no
 		policy.AccountID != "" && policy.PoolID != "" && upstream.AccountID == policy.AccountID && upstream.PoolID == policy.PoolID &&
 		!upstream.ObservedAt.IsZero() && !upstream.ObservedAt.After(now.Add(time.Minute)) &&
 		now.Sub(upstream.ObservedAt) <= time.Duration(ttlSeconds)*time.Second &&
-		(provider == "deepseek" || upstream.WeeklyReset.After(now))
+		(provider == "deepseek" || upstream.WeeklyReset.After(now) || (provider == "codex" && upstream.CodexNoWeeklyWindow))
 
 	add := func(dimension string, allocated, local quotameter.Amount, capacity *quotameter.Amount) {
 		row := QuotaDimensionAssessment{Dimension: dimension, Allocated: allocated}

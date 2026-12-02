@@ -27,6 +27,20 @@ func CanonicalProvider(provider string) string {
 	}
 }
 
+// BillingUnit returns the unit recorded by the managed provider's quota policy.
+func BillingUnit(provider string) string {
+	switch CanonicalProvider(provider) {
+	case "glm-coding-plan":
+		return "points"
+	case "codex":
+		return "credits"
+	case "deepseek":
+		return "CNY"
+	default:
+		return ""
+	}
+}
+
 // Usage is a cumulative attempt snapshot. Nil means unknown, never zero.
 type Usage struct {
 	Covers        []string         `json:"covers,omitempty"`
@@ -115,7 +129,7 @@ func (r Rates) Price(model, speed string) (Price, error) {
 			return Price{}, errors.New("unverified Codex speed")
 		}
 		switch model {
-		case "gpt-6.1-sol":
+		case "gpt-6.1-sol", "gpt-6.2-sol":
 			p.Input, p.Cached, p.Output = "50", "2.5", "250"
 		case "gpt-6-luna":
 			p.Input, p.Cached, p.Output = "2.5", "0.25", "12.5"
@@ -160,7 +174,7 @@ func (r *Rates) Freeze() error {
 		models = []string{"glm-5.3", "glm-5.3-flash"}
 		r.ToolRates = map[string]string{"mcp_search": "1.2", "mcp_read": "1.2", "mcp_repo": "1.2"}
 	case "codex":
-		models = []string{"gpt-6.1-sol", "gpt-6-luna"}
+		models = []string{"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-luna"}
 		r.ToolRates = map[string]string{}
 	case "deepseek":
 		models = []string{"deepseek-flash", "deepseek-v4-pro"}

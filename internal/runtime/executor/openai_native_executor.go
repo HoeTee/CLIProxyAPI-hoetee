@@ -12,20 +12,29 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func (e *OpenAICompatExecutor) nativeChatProvider() bool {
 	p := strings.TrimPrefix(e.provider, "openai-compatible-")
+	if e.cfg != nil {
+		p = e.cfg.ProtocolProvider(e.provider)
+	}
 	return p == glmquota.ProviderName || p == "deepseek"
 }
 
 // Native Chat deliberately has no translator, thinking normalizer or payload patcher.
 func nativeChatPayload(req coreexecutor.Request, opts coreexecutor.Options) ([]byte, error) {
+	return nativeChatPayloadForAuth(nil, req, opts)
+}
+
+func nativeChatPayloadForAuth(auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) ([]byte, error) {
 	if opts.SourceFormat != sdktranslator.FormatOpenAI || coreexecutor.ResponseFormatOrSource(opts) != sdktranslator.FormatOpenAI || opts.Alt != "" || openAICompatImageEndpointPath(opts) != "" {
 		return nil, statusErr{code: http.StatusBadRequest, msg: "this provider supports native Chat Completions only"}
 	}
@@ -59,6 +68,13 @@ func nativeChatPayload(req coreexecutor.Request, opts coreexecutor.Options) ([]b
 		}
 	}
 	model := gjson.GetBytes(payload, "model")
+	if auth != nil && req.Model != "" && model.Type == gjson.String && model.String() != req.Model {
+		publishedOriginal := registry.GetGlobalRegistry().ClientOriginalModel(auth.ID, model.String())
+		prefixedOriginal := strings.TrimSpace(auth.Prefix) != "" && model.String() == strings.TrimSpace(auth.Prefix)+"-"+req.Model
+		if publishedOriginal == req.Model || prefixedOriginal {
+			return sjson.SetBytes(payload, "model", req.Model)
+		}
+	}
 	if model.Type != gjson.String || model.String() == "" || model.String() != req.Model {
 		return nil, statusErr{code: http.StatusBadRequest, msg: "native Chat requires an unambiguous canonical upstream model ID; aliases and suffix rewriting are unsupported"}
 	}
@@ -118,7 +134,7 @@ func (e *OpenAICompatExecutor) nativeChatRequest(ctx context.Context, auth *core
 }
 
 func (e *OpenAICompatExecutor) executeNativeChat(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (resp coreexecutor.Response, err error) {
-	payload, err := nativeChatPayload(req, opts)
+	payload, err := nativeChatPayloadForAuth(auth, req, opts)
 	if err != nil {
 		return resp, err
 	}
@@ -162,7 +178,7 @@ func (e *OpenAICompatExecutor) executeNativeChat(ctx context.Context, auth *core
 }
 
 func (e *OpenAICompatExecutor) executeNativeChatStream(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (_ *coreexecutor.StreamResult, err error) {
-	payload, err := nativeChatPayload(req, opts)
+	payload, err := nativeChatPayloadForAuth(auth, req, opts)
 	if err != nil {
 		return nil, err
 	}

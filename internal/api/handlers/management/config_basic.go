@@ -155,12 +155,18 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		return
 	}
 	h.mu.Lock()
+	cfg.PreserveProviderIdentities(h.cfg)
+	if errNames := h.validateProviderNamespaces(&cfg, nil); errNames != nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "invalid_config", "message": errNames.Error()})
+		return
+	}
 	if errTransition := config.ValidateQuotaPolicyTransition(h.runtimeConfig, &cfg); errTransition != nil {
 		h.mu.Unlock()
 		c.JSON(http.StatusConflict, gin.H{"error": errTransition.Error()})
 		return
 	}
-	if WriteConfig(h.configFilePath, body) != nil {
+	if config.SaveConfigPreserveComments(h.configFilePath, &cfg) != nil {
 		h.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": "failed to write config"})
 		return

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
@@ -80,6 +80,9 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	if cliproxyauth.IsProtectedPlanAuth(auth) {
 		return "", fmt.Errorf("official Plan credentials use a separate protected store")
 	}
+	if baseauth.IsInternalAuthStatePath(s.baseDirSnapshot(), auth.ID) || baseauth.IsInternalAuthStatePath(s.baseDirSnapshot(), auth.FileName) {
+		return "", fmt.Errorf("internal runtime state cannot be persisted as credentials")
+	}
 	cliproxyauth.NormalizeCredentialMetadata(auth.Metadata)
 	if errWeight := cliproxyauth.ValidateAuthWeight(auth); errWeight != nil {
 		return "", fmt.Errorf("auth filestore: %w", errWeight)
@@ -94,6 +97,9 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	}
 	if baseauth.IsProtectedPlanPath(path) {
 		return "", fmt.Errorf("official Plan store is unavailable to legacy token persistence")
+	}
+	if internalAuthStateFile(s.baseDirSnapshot(), path) {
+		return "", fmt.Errorf("internal runtime state cannot be persisted as credentials")
 	}
 
 	// Runtime updates must not recreate a disabled credential whose source file
@@ -181,13 +187,17 @@ func (s *FileTokenStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error)
 	if dir == "" {
 		return nil, fmt.Errorf("auth filestore: directory not configured")
 	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
 	entries := make([]*cliproxyauth.Auth, 0)
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
-			if baseauth.IsProtectedPlanPath(path) {
+			if baseauth.IsProtectedPlanPath(path) || baseauth.IsInternalAuthStatePath(dir, path) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -216,12 +226,18 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("auth filestore: id is empty")
 	}
+	if baseauth.IsInternalAuthStatePath(s.baseDirSnapshot(), id) {
+		return fmt.Errorf("internal runtime state cannot be deleted as credentials")
+	}
 	path, err := s.resolveDeletePath(id)
 	if err != nil {
 		return err
 	}
 	if baseauth.IsProtectedPlanPath(path) {
 		return fmt.Errorf("official Plan store is unavailable to legacy token deletion")
+	}
+	if internalAuthStateFile(s.baseDirSnapshot(), path) {
+		return fmt.Errorf("internal runtime state cannot be deleted as credentials")
 	}
 	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("auth filestore: delete failed: %w", err)
@@ -243,6 +259,9 @@ func (s *FileTokenStore) resolveDeletePath(id string) (string, error) {
 func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Auth, error) {
 	if baseauth.IsProtectedPlanPath(path) {
 		return nil, fmt.Errorf("official Plan credentials cannot be imported through the legacy token store")
+	}
+	if internalAuthStateFile(baseDir, path) {
+		return nil, fmt.Errorf("internal runtime state cannot be imported as credentials")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -288,6 +307,9 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 				if auth == nil {
 					continue
 				}
+				auth = auth.Clone()
+				auths[index] = auth
+				cliproxyauth.RestoreOAuthSourceProfile(auth, metadata)
 				cliproxyauth.NormalizeCredentialMetadata(auth.Metadata)
 				if len(auths) > 1 {
 					cliproxyauth.MarkPluginVirtualAuth(auth, path, index)
@@ -323,7 +345,7 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 		}
 	}
 	if provider == "" {
-		provider = "unknown"
+		return nil, nil
 	}
 	info, errStat = os.Stat(path)
 	if errStat != nil {
@@ -478,6 +500,11 @@ func (s *FileTokenStore) baseDirSnapshot() string {
 	s.dirLock.RLock()
 	defer s.dirLock.RUnlock()
 	return s.baseDir
+}
+
+func internalAuthStateFile(authDir, path string) bool {
+	absolute, err := filepath.Abs(path)
+	return err == nil && baseauth.IsInternalAuthStatePath(authDir, absolute)
 }
 
 func extractAccessToken(metadata map[string]any) string {

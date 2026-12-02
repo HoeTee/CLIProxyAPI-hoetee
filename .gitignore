@@ -32,6 +32,9 @@ auths/*
 # Documentation
 docs/*
 !docs/tenant-usage.md
+!docs/api-reference_CN.md
+!docs/deepseek-extractor_CN.md
+!docs/adr/
 AGENTS.md
 CLAUDE.md
 GEMINI.md

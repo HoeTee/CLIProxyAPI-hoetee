@@ -121,6 +121,17 @@ func (s *Service) commitConfigUpdate(newCfg *config.Config) configCommit {
 	s.cfgMu.RLock()
 	previous := s.cfg
 	s.cfgMu.RUnlock()
+	if previous != nil && ((newCfg.GLMRateSource == nil && previous.GLMRateSource != nil) ||
+		(newCfg.OfficialRateSource == nil && previous.OfficialRateSource != nil) || previous.LocalModelCatalog) {
+		newCfg = newCfg.CloneForRuntime()
+		if newCfg.GLMRateSource == nil {
+			newCfg.GLMRateSource = previous.GLMRateSource
+		}
+		if newCfg.OfficialRateSource == nil {
+			newCfg.OfficialRateSource = previous.OfficialRateSource
+		}
+		newCfg.LocalModelCatalog = newCfg.LocalModelCatalog || previous.LocalModelCatalog
+	}
 	if errTransition := internalconfig.ValidateQuotaPolicyTransition(previous, newCfg); errTransition != nil {
 		log.WithError(errTransition).Warn("rejected config update requiring quota migration")
 		return configCommit{}

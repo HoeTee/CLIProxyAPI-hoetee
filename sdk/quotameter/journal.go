@@ -29,6 +29,7 @@ type Policy struct {
 	ClientLifetime     Amount    `json:"client_lifetime"`
 	Reserve            Amount    `json:"reserve"`
 	CycleStart         time.Time `json:"cycle_start"`
+	CycleMode          string    `json:"cycle_mode,omitempty"`
 	Rates              Rates     `json:"rates"`
 	AllowedModels      []string  `json:"allowed_models"`
 }
@@ -60,6 +61,7 @@ type AttemptSnapshot struct {
 	Policy          Policy           `json:"policy"`
 	Usage           *Usage           `json:"usage,omitempty"`
 	Observation     *Usage           `json:"observation,omitempty"`
+	CodexCycle      *CodexCycle      `json:"codex_cycle,omitempty"`
 }
 
 type Journal struct {
@@ -89,17 +91,20 @@ func Open(path string) (*Journal, error) {
 	j := &Journal{file: f, attempts: map[string]AttemptSnapshot{}}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	nullReplay := codexNullReplay{}
 	for scanner.Scan() {
 		var a AttemptSnapshot
 		if err = json.Unmarshal(scanner.Bytes(), &a); err != nil {
 			return fail(fmt.Errorf("invalid quota journal: %w", err))
 		}
-		if a.ContractVersion != ContractVersion || a.Sequence != j.sequence+1 || a.AttemptID == "" {
+		if !validJournalVersion(a) || a.Sequence != j.sequence+1 || a.AttemptID == "" {
 			return fail(errors.New("quota journal contract or sequence mismatch"))
 		}
+		previous, exists := j.attempts[a.AttemptID]
+		a = nullReplay.normalize(a, previous, exists)
 		// Older Finish calls could overwrite an integrity reason with missing usage.
 		// Preserve the earlier durable evidence when replaying that history.
-		if previous, ok := j.attempts[a.AttemptID]; ok && previous.State == "pending" && !ordinaryPending(previous) && a.State == "pending" && usagePendingReason(a.Reason) {
+		if exists && previous.State == "pending" && !ordinaryPending(previous) && a.State == "pending" && usagePendingReason(a.Reason) {
 			a.PendingKind, a.Reason = "integrity", previous.Reason
 		}
 		j.sequence = a.Sequence
@@ -107,6 +112,9 @@ func Open(path string) (*Journal, error) {
 	}
 	if err = scanner.Err(); err != nil {
 		return fail(err)
+	}
+	if errRecovery := nullReplay.recover(j, time.Now().UTC()); errRecovery != nil {
+		return fail(errRecovery)
 	}
 	// Unknown dispatch completion remains a liability after restart.
 	for id, a := range j.attempts {
@@ -172,6 +180,9 @@ func (j *Journal) append(a AttemptSnapshot) error {
 	}
 	a.Sequence = j.sequence + 1
 	a.ContractVersion = ContractVersion
+	if a.CodexCycle != nil {
+		a.ContractVersion = codexCycleRecordVersion
+	}
 	if j.beforeCommit != nil {
 		if err := j.beforeCommit(a); err != nil {
 			j.broken = fmt.Errorf("quota binding commit failed: %w", err)
@@ -357,6 +368,24 @@ func invalidUsageEvidence(r Rates, u Usage) bool {
 	return invalid
 }
 
+type AdmissionFailure uint8
+
+const (
+	AdmissionCycleUnverified AdmissionFailure = iota + 1
+	AdmissionUsageUnreconciled
+	AdmissionUpstreamExhausted
+	AdmissionPoolExhausted
+	AdmissionClientExhausted
+)
+
+// AdmissionError identifies the reservation requirement that prevented dispatch.
+type AdmissionError struct {
+	Failure AdmissionFailure
+	Message string
+}
+
+func (e *AdmissionError) Error() string { return e.Message }
+
 // Admit commits a reservation after checking both the individual and aggregate liability.
 func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 	j.mu.Lock()
@@ -374,11 +403,23 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 	if _, ok := j.attempts[a.AttemptID]; ok {
 		return errors.New("attempt already exists")
 	}
-	if p.Provider != "deepseek" && (p.CycleStart.IsZero() || now.Before(p.CycleStart.Add(-7*24*time.Hour))) {
-		return errors.New("weekly boundary is unverified")
+	current, automatic := j.codexCycleLocked(p.AccountID, p.PoolID)
+	if p.Provider == "codex" && automatic {
+		if !now.Before(current.End) {
+			return &AdmissionError{AdmissionCycleUnverified, "upstream accounting cycle awaits a fresh confirmed window"}
+		}
+		p.CycleStart, p.CycleMode = current.Start, "upstream"
+		a.Policy = p
+		a.CycleID = current.ID
+	} else if p.CycleMode == "upstream" {
+		return &AdmissionError{AdmissionCycleUnverified, "upstream accounting cycle is unavailable"}
+	} else if p.Provider != "deepseek" && (p.CycleStart.IsZero() || now.Before(p.CycleStart.Add(-7*24*time.Hour))) {
+		return &AdmissionError{AdmissionCycleUnverified, "weekly boundary is unverified"}
 	}
-	start := cycleStart(p.CycleStart, now)
-	a.CycleID = start.UTC().Format(time.RFC3339)
+	if a.CycleID == "" {
+		start := cycleStart(p.CycleStart, now)
+		a.CycleID = start.UTC().Format(time.RFC3339)
+	}
 	a.Provider, a.AccountID, a.PoolID, a.Unit = p.Provider, p.AccountID, p.PoolID, p.Unit
 	var globalWeek, clientWeek, globalFive, clientFive, lifetime, upstreamLiability Amount
 	for _, old := range j.attempts {
@@ -408,7 +449,7 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 			return errors.New("inconsistent pending quota reservation")
 		}
 		if old.ClientID == a.ClientID && old.State == "pending" && !ordinaryPending(old) {
-			return errors.New("client usage awaits reconciliation")
+			return &AdmissionError{AdmissionUsageUnreconciled, "client usage awaits reconciliation"}
 		}
 		liability, err := Add(old.Charged, old.Reserved)
 		if err != nil {
@@ -467,25 +508,25 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 	}
 	fits := func(used, cap Amount) bool { return cap > 0 && used <= cap && p.Reserve <= cap-used }
 	if p.UpstreamRemaining != nil && !fits(upstreamLiability, *p.UpstreamRemaining) {
-		return errors.New("upstream remaining capacity is already reserved or consumed since its last observation")
+		return &AdmissionError{AdmissionUpstreamExhausted, "upstream remaining capacity is already reserved or consumed since its last observation"}
 	}
 	if p.Provider == "deepseek" {
 		if !fits(lifetime, p.ClientLifetime) {
-			return errors.New("individual cumulative quota exhausted")
+			return &AdmissionError{AdmissionClientExhausted, "individual cumulative quota exhausted"}
 		}
 	} else {
 		if !fits(globalWeek, p.Weekly) {
-			return errors.New("shared weekly quota exhausted")
+			return &AdmissionError{AdmissionPoolExhausted, "shared weekly quota exhausted"}
 		}
 		if !fits(clientWeek, p.ClientWeekly) {
-			return errors.New("individual weekly quota exhausted")
+			return &AdmissionError{AdmissionClientExhausted, "individual weekly quota exhausted"}
 		}
 		if p.Provider == "glm-coding-plan" {
 			if !fits(globalFive, p.FiveHour) {
-				return errors.New("shared five-hour quota exhausted")
+				return &AdmissionError{AdmissionPoolExhausted, "shared five-hour quota exhausted"}
 			}
 			if !fits(clientFive, p.ClientFiveHour) {
-				return errors.New("individual five-hour quota exhausted")
+				return &AdmissionError{AdmissionClientExhausted, "individual five-hour quota exhausted"}
 			}
 		}
 	}

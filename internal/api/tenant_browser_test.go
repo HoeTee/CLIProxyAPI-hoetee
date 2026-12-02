@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,10 +82,26 @@ func TestTenantBrowserAcceptanceServer(t *testing.T) {
 		if emptyGLM && plugin == "glm-key-quota" {
 			continue
 		}
-		fmt.Fprintf(&policies, "    %s:\n      enabled: true\n      five-hour-points: '1000000'\n      weekly-points: '5000000'\n      weekly-credits: '1000000'\n      allowed-models: [tenant-browser-model]\n      account-id: browser-fixture\n      pool-id: browser-fixture\n      ledger-path: '%s'\n      reservation: '0.01'\n      account-protection: {stop-used-percent: 95, state-ttl-seconds: 3600}\n", plugin, filepath.ToSlash(filepath.Join(dir, plugin+".ndjson")))
+		fmt.Fprintf(&policies, "    %s:\n      enabled: true\n      five-hour-points: '1000000'\n      weekly-points: '5000000'\n      weekly-credits: '1000000'\n      allowed-models: [tenant-browser-model]\n      account-id: browser-fixture\n      pool-id: %s-browser-fixture\n      ledger-path: '%s'\n      reservation: '0.01'\n      account-protection: {stop-used-percent: 95, state-ttl-seconds: 3600}\n", plugin, plugin, filepath.ToSlash(filepath.Join(dir, plugin+".ndjson")))
 	}
 	if err := yaml.Unmarshal([]byte(policies.String()), cfg); err != nil {
 		t.Fatal(err)
+	}
+	const businessID = "codex-pool-browser-business"
+	var business config.ProviderQuotaPolicy
+	if os.Getenv("TENANT_BROWSER_NAMED_POOL") == "1" {
+		var err error
+		business, err = cfg.QuotaPolicy("codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		business.AccountID, business.PoolID = "browser-business", "browser-business-usage"
+		business.LedgerPath = filepath.Join(dir, "codex-business.ndjson")
+		if err := cfg.SetCodexPools(map[string]config.CodexQuotaPool{
+			businessID: {Name: "Fixture Business", ProviderQuotaPolicy: business},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := cfg.ValidateClients(); err != nil {
 		t.Fatal(err)
@@ -98,6 +115,27 @@ func TestTenantBrowserAcceptanceServer(t *testing.T) {
 	}
 	manager := auth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(&usageHistoryTestExecutor{})
+	if business.PoolID != "" {
+		const fileName = "quota-browser-business.json"
+		path := filepath.Join(cfg.AuthDir, fileName)
+		if err := os.MkdirAll(cfg.AuthDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"type":"codex","email":"business@example.invalid"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		credential := &auth.Auth{ID: fileName, FileName: fileName, Provider: "codex", Label: "Fixture Business", Status: auth.StatusActive, Prefix: "fixture-business",
+			Attributes: map[string]string{"path": path, "quota_account_id": business.AccountID},
+			Metadata:   map[string]any{"email": "business@example.invalid"}}
+		if _, err := manager.Register(context.Background(), credential); err != nil {
+			t.Fatal(err)
+		}
+		registry.GetGlobalRegistry().RegisterClient(credential.ID, "codex", []*registry.ModelInfo{
+			{ID: "fixture-business-luna", MetadataModelID: "luna", DisplayName: "Fixture Luna"},
+			{ID: "fixture-business-sol", MetadataModelID: "sol", DisplayName: "Fixture Sol"},
+		})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(credential.ID) })
+	}
 	for _, provider := range []string{"codex", "deepseek", "glm-coding-plan"} {
 		credential := &auth.Auth{ID: "quota-browser-" + provider, Provider: provider, Label: provider + " · 演示连接", Status: auth.StatusActive,
 			Attributes: map[string]string{auth.AttributeAPIKey: "local-fixture-only", "quota_account_id": "browser-fixture"}}
@@ -155,6 +193,11 @@ func TestTenantBrowserAcceptanceServer(t *testing.T) {
 	})
 	now := time.Now().UTC()
 	for _, provider := range []string{"glm", "codex", "deepseek"} {
+		billingProvider := provider
+		if provider == "glm" {
+			billingProvider = "glm-coding-plan"
+		}
+		policy, errPolicy := cfg.QuotaPolicy(billingProvider)
 		for i, client := range cfg.Clients {
 			for j := 0; j < 3+i%9; j++ {
 				at := now.Add(-time.Duration(j%4)*24*time.Hour - time.Duration(i+j)*time.Minute)
@@ -163,13 +206,51 @@ func TestTenantBrowserAcceptanceServer(t *testing.T) {
 				s.usageHistory.RecordRequestStart(coreusage.HistoryStart{Result: r, Identity: &coreusage.RequestIdentity{TenantID: client.TenantID, TenantName: cfg.TenantName(client.TenantID), UserName: client.DisplayName}})
 				s.usageHistory.RecordRequest(r)
 				s.usageHistory.RecordTokens(id, at, coreusage.Record{Provider: provider, Detail: coreusage.Detail{InputTokens: int64(3000 + i*100), OutputTokens: 400, CacheReadTokens: 700}})
+				if j == 0 && errPolicy == nil {
+					billing := coreusage.BillingSnapshot{
+						ContractVersion: quotameter.ContractVersion, Sequence: 1,
+						AttemptID: id, ExecutionID: id, ClientID: client.ID,
+						Provider: billingProvider, AccountID: policy.AccountID, PoolID: policy.PoolID,
+						Unit: quotameter.BillingUnit(billingProvider), Charged: quotameter.Amount(1250000000),
+						State: "settled", AdmittedAt: at, BillingAt: at, UpdatedAt: at,
+					}
+					if err := s.usageHistory.RecordBilling(billing); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 		}
 		unknown := coreusage.HistoryResult{ID: "browser-unknown-" + provider, ClientID: "alice", Provider: provider, At: now.Add(-time.Hour), Model: "tenant-browser-model", Outcome: "succeeded", StatusCode: 200}
 		s.usageHistory.RecordRequest(unknown)
 	}
-	t.Log("isolated management browser fixture listening on http://127.0.0.1:8937/management.html")
-	if err := http.ListenAndServe("127.0.0.1:8937", s.Handler()); err != nil {
+	if business.PoolID != "" {
+		for index, calls := range []int{7, 3} {
+			client := cfg.Clients[index]
+			for number := range calls {
+				id := fmt.Sprintf("browser-business-%s-%d", client.ID, number)
+				at := now.Add(-time.Minute)
+				row := coreusage.HistoryResult{ID: id, ClientID: client.ID, At: at, Provider: "codex", Model: "tenant-browser-model", Outcome: "succeeded", StatusCode: 200}
+				identity := &coreusage.RequestIdentity{TenantID: client.TenantID, TenantName: cfg.TenantName(client.TenantID), UserName: client.DisplayName}
+				s.usageHistory.RecordRequestStart(coreusage.HistoryStart{Result: row, Identity: identity})
+				s.usageHistory.RecordRequest(row)
+				s.usageHistory.RecordTokens(id, at, coreusage.Record{Provider: "codex", Detail: coreusage.Detail{InputTokens: 200, OutputTokens: 10}})
+				if err := s.usageHistory.RecordBilling(coreusage.BillingSnapshot{
+					ContractVersion: quotameter.ContractVersion, Sequence: 1, AttemptID: id, ExecutionID: id, ClientID: client.ID,
+					Provider: "codex", AccountID: business.AccountID, PoolID: business.PoolID, Unit: "credits",
+					Charged: quotameter.Amount(quotameter.Scale), State: "settled", AdmittedAt: at, BillingAt: at, UpdatedAt: at,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	port := os.Getenv("TENANT_BROWSER_PORT")
+	if port == "" {
+		port = "8937"
+	}
+	addr := net.JoinHostPort("127.0.0.1", port)
+	t.Logf("isolated management browser fixture listening on http://%s/management.html", addr)
+	if err := http.ListenAndServe(addr, s.Handler()); err != nil {
 		t.Fatal(err)
 	}
 }

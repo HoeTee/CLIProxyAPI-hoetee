@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+	log "github.com/sirupsen/logrus"
 )
 
 type quotaSetupConnection struct {
@@ -37,6 +39,11 @@ type quotaSetupRequest struct {
 	AllowedModels    []string          `json:"allowed_models,omitempty"`
 }
 
+type quotaSetupOperationRequest struct {
+	quotaSetupRequest
+	Operation string `json:"operation,omitempty"`
+}
+
 func quotaSetupAccount(auth *coreauth.Auth) string {
 	if account := auth.Attributes["quota_account_id"]; account != "" {
 		return account
@@ -44,8 +51,10 @@ func quotaSetupAccount(auth *coreauth.Auth) string {
 	return auth.ID
 }
 
-func quotaSetupProvider(c *gin.Context) (string, string, bool) {
-	provider := quotameter.CanonicalProvider(c.Param("provider"))
+func (h *Handler) quotaSetupProvider(c *gin.Context) (string, string, bool) {
+	h.mu.Lock()
+	provider := h.cfg.ProtocolProvider(quotaProtocolProvider(c.Param("provider")))
+	h.mu.Unlock()
 	plugin, _, ok := quotaProvider(provider)
 	if !ok {
 		quotaFailure(c, http.StatusNotFound, "quota.unsupported_provider", "unsupported provider")
@@ -60,14 +69,24 @@ func (h *Handler) quotaSetupSnapshot(c *gin.Context) (*config.Config, *coreauth.
 		quotaFailure(c, http.StatusServiceUnavailable, "quota.connection_unavailable", "upstream connections unavailable")
 		return nil, nil, false
 	}
-	return h.cfg.CloneForRuntime(), h.authManager, true
+	cfg := h.cfg.CloneForRuntime()
+	c.Set("quota.original_revision", quotaConfigRevision(cfg))
+	if namedCodexProvider(c.Param("provider")) || cfg.IsCompatibilityPool(c.Param("provider")) {
+		var err error
+		cfg, err = quotaScopedConfig(cfg, c.Param("provider"))
+		if err != nil {
+			quotaFailure(c, http.StatusNotFound, "quota.unknown_provider", err.Error())
+			return nil, nil, false
+		}
+	}
+	return cfg, h.authManager, true
 }
 
 func quotaSetupConnections(cfg *config.Config, manager *coreauth.Manager, provider string) []quotaSetupConnection {
 	policy, _ := cfg.QuotaPolicy(provider)
 	rows := []quotaSetupConnection{}
 	for _, auth := range manager.List() {
-		if auth == nil || quotameter.CanonicalProvider(apiKeyUsageProviderKey(auth)) != provider {
+		if auth == nil || authBackingFileMissing(auth) || cfg.ProtocolProvider(authProviderKey(auth)) != provider {
 			continue
 		}
 		models := quotaSetupModels(manager, auth)
@@ -127,7 +146,7 @@ func quotaSetupModels(manager *coreauth.Manager, auth *coreauth.Auth) []string {
 
 // GetProviderQuotaConnections exposes registered connection choices, never credentials.
 func (h *Handler) GetProviderQuotaConnections(c *gin.Context) {
-	provider, _, ok := quotaSetupProvider(c)
+	provider, _, ok := h.quotaSetupProvider(c)
 	if !ok {
 		return
 	}
@@ -136,6 +155,15 @@ func (h *Handler) GetProviderQuotaConnections(c *gin.Context) {
 		return
 	}
 	rows := quotaSetupConnections(cfg, manager, provider)
+	if namedCodexProvider(c.Param("provider")) || cfg.IsCompatibilityPool(c.Param("provider")) {
+		filtered := rows[:0]
+		for _, row := range rows {
+			if row.Selected {
+				filtered = append(filtered, row)
+			}
+		}
+		rows = filtered
+	}
 	selected := ""
 	for _, row := range rows {
 		if row.Selected && !row.Disabled {
@@ -147,11 +175,24 @@ func (h *Handler) GetProviderQuotaConnections(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"connections": rows, "selected_connection_id": selected})
 }
 
-func decodeQuotaSetup(c *gin.Context) (quotaSetupRequest, bool) {
-	var body quotaSetupRequest
+func decodeQuotaSetup(c *gin.Context, allowOperation bool) (quotaSetupOperationRequest, bool) {
+	var body quotaSetupOperationRequest
+	var payload any = &body.quotaSetupRequest
+	if allowOperation {
+		payload = &body
+	}
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || strings.TrimSpace(body.ConnectionID) == "" {
+	if decoder.Decode(payload) != nil {
+		quotaFailure(c, http.StatusBadRequest, "quota.invalid_request", "select an upstream connection")
+		return body, false
+	}
+	if body.Operation != "" {
+		if body.Operation != syncOfficialRatesOperation || body.ConnectionID != "" || body.ExpectedRevision != "" || body.Limits != nil || body.AllowedModels != nil {
+			quotaFailure(c, http.StatusBadRequest, "quota.invalid_request", "provide one supported quota operation")
+			return body, false
+		}
+	} else if strings.TrimSpace(body.ConnectionID) == "" {
 		quotaFailure(c, http.StatusBadRequest, "quota.invalid_request", "select an upstream connection")
 		return body, false
 	}
@@ -169,6 +210,30 @@ func quotaSetupCredential(manager *coreauth.Manager, provider, id string) (*core
 	}
 	if auth.Disabled || auth.Status == coreauth.StatusDisabled {
 		return nil, errors.New("the selected upstream connection is disabled")
+	}
+	return auth, nil
+}
+
+func authProviderKey(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	if key := auth.Attributes["provider_key"]; key != "" {
+		return key
+	}
+	return auth.Provider
+}
+
+func quotaSetupCredentialForConfig(cfg *config.Config, manager *coreauth.Manager, provider, id string) (*coreauth.Auth, error) {
+	auth, exists := manager.GetByID(id)
+	if !exists || auth == nil || cfg.ProtocolProvider(authProviderKey(auth)) != provider {
+		return nil, errors.New("the selected connection no longer exists; refresh upstream connections")
+	}
+	if auth.Disabled || auth.Status == coreauth.StatusDisabled {
+		return nil, errors.New("the selected upstream connection is disabled")
+	}
+	if cfg.CompatibilityPoolProjectionID != "" && authProviderKey(auth) != cfg.CompatibilityPoolProjectionID {
+		return nil, errors.New("the selected connection belongs to a different provider")
 	}
 	return auth, nil
 }
@@ -212,6 +277,15 @@ func quotaSetupPolicy(cfg *config.Config, provider, plugin string, auth *coreaut
 }
 
 func quotaSetupSetPolicy(cfg *config.Config, plugin string, p config.ProviderQuotaPolicy) error {
+	if plugin == "glm-key-quota" {
+		scope := "glm-coding-plan"
+		if cfg.CompatibilityPoolProjectionID != "" {
+			scope = cfg.CompatibilityPoolProjectionID
+		}
+		if models, configured := cfg.ConfiguredQuotaModels(scope); configured {
+			p.AllowedModels = models
+		}
+	}
 	settings, err := pluginConfigJSONObject(cfg.Plugins.Configs[plugin])
 	if err != nil {
 		return err
@@ -229,6 +303,9 @@ func quotaSetupSetPolicy(cfg *config.Config, plugin string, p config.ProviderQuo
 	}
 	for key, value := range fields {
 		settings[key] = value
+	}
+	if p.CreatedOrder > 0 {
+		settings["created-order"] = json.Number(strconv.FormatUint(p.CreatedOrder, 10))
 	}
 	if p.WeeklyAnchor.IsZero() {
 		delete(settings, "weekly-anchor")
@@ -258,7 +335,7 @@ func inspectQuotaSetup(c *gin.Context, cfg *config.Config, provider, plugin stri
 	if state.Source == "" || state.ObservedAt.IsZero() || state.ObservedAt.After(now.Add(time.Minute)) || now.Sub(state.ObservedAt) > time.Duration(p.AccountProtection.StateTTLSeconds)*time.Second || state.UsedPercent < 0 || state.UsedPercent > 100 {
 		return state, errors.New("upstream package state could not be verified; refresh the selected connection")
 	}
-	if provider != "deepseek" && !state.WeeklyReset.After(now) {
+	if provider != "deepseek" && !(provider == "codex" && state.CodexNoWeeklyWindow) && !state.WeeklyReset.After(now) {
 		return state, errors.New("upstream weekly reset could not be verified")
 	}
 	if (provider == "glm-coding-plan" && (state.FiveHourCapacity == nil || *state.FiveHourCapacity <= 0 || state.WeeklyCapacity == nil || *state.WeeklyCapacity <= 0)) ||
@@ -287,11 +364,11 @@ func quotaSetupCapacity(provider string, state helps.ManagedUpstreamState) map[s
 
 // PreviewProviderQuotaConnection reads the selected package without saving policy or bindings.
 func (h *Handler) PreviewProviderQuotaConnection(c *gin.Context) {
-	provider, plugin, ok := quotaSetupProvider(c)
+	provider, plugin, ok := h.quotaSetupProvider(c)
 	if !ok {
 		return
 	}
-	body, ok := decodeQuotaSetup(c)
+	body, ok := decodeQuotaSetup(c, false)
 	if !ok {
 		return
 	}
@@ -299,17 +376,32 @@ func (h *Handler) PreviewProviderQuotaConnection(c *gin.Context) {
 	if !ok {
 		return
 	}
-	auth, err := quotaSetupCredential(manager, provider, body.ConnectionID)
+	auth, err := quotaSetupCredentialForConfig(cfg, manager, provider, body.ConnectionID)
 	if err != nil {
 		quotaFailure(c, http.StatusConflict, "quota.connection_unavailable", err.Error())
 		return
 	}
-	p, err := quotaSetupPolicy(cfg, provider, plugin, auth)
-	if err != nil {
-		quotaFailure(c, http.StatusConflict, "quota.binding_conflict", err.Error())
+	preview := cfg.CloneForRuntime()
+	if provider == "codex" {
+		if err := preview.SetCodexPools(nil); err != nil {
+			quotaFailure(c, 400, "quota.invalid_policy", err.Error())
+			return
+		}
+	}
+	policy, _ := preview.QuotaPolicy(provider)
+	if policy.AccountID != quotaSetupAccount(auth) {
+		policy.AccountID, policy.PoolID, policy.LedgerPath = "", "", ""
+	}
+	if err := quotaSetupSetPolicy(preview, plugin, policy); err != nil {
+		quotaFailure(c, http.StatusBadRequest, "quota.invalid_policy", err.Error())
 		return
 	}
-	state, err := inspectQuotaSetup(c, cfg, provider, plugin, auth, p)
+	p, err := quotaSetupPolicy(preview, provider, plugin, auth)
+	if err != nil {
+		quotaFailure(c, http.StatusBadRequest, "quota.invalid_policy", err.Error())
+		return
+	}
+	state, err := inspectQuotaSetup(c, preview, provider, plugin, auth, p)
 	response := gin.H{"connection_id": auth.ID, "verified": err == nil, "allowed": false, "capacity": map[string]string{}, "weekly_reset": nil, "observed_at": nil}
 	if provider == "codex" {
 		response["manual_budget_required"] = true
@@ -317,11 +409,25 @@ func (h *Handler) PreviewProviderQuotaConnection(c *gin.Context) {
 	if err != nil {
 		response["reason_code"] = "quota.upstream_unverified"
 		response["reason"] = "套餐状态暂不可用：" + err.Error()
+		if provider == "codex" {
+			display, errDisplay := helps.ReadCodexOAuthWeeklyQuota(c.Request.Context(), cfg, auth)
+			if errDisplay == nil {
+				response["weekly_used_percent"] = display.WeeklyUsedPercent
+				response["weekly_reset"] = display.WeeklyReset
+				response["observed_at"] = display.ObservedAt
+			}
+		}
 	} else {
 		response["allowed"] = state.Allowed
 		response["reason"] = state.Reason
 		response["capacity"] = quotaSetupCapacity(provider, state)
 		response["observed_at"] = state.ObservedAt
+		if state.CodexNoWeeklyWindow {
+			response["codex_no_weekly_window"] = true
+		}
+		if provider == "codex" && state.WeeklyUsedPercent != "" {
+			response["weekly_used_percent"] = state.WeeklyUsedPercent
+		}
 		if !state.WeeklyReset.IsZero() {
 			response["weekly_reset"] = state.WeeklyReset
 		}
@@ -332,11 +438,11 @@ func (h *Handler) PreviewProviderQuotaConnection(c *gin.Context) {
 
 // SetupProviderQuota selects a registered connection and derives internal settings.
 func (h *Handler) SetupProviderQuota(c *gin.Context) {
-	provider, plugin, ok := quotaSetupProvider(c)
+	provider, plugin, ok := h.quotaSetupProvider(c)
 	if !ok {
 		return
 	}
-	body, ok := decodeQuotaSetup(c)
+	body, ok := decodeQuotaSetup(c, true)
 	if !ok {
 		return
 	}
@@ -348,11 +454,15 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 		quotaFailure(c, http.StatusConflict, "quota.home_managed", "configuration is managed by Home")
 		return
 	}
-	if body.ExpectedRevision == "" || quotaConfigRevision(cfg) != body.ExpectedRevision {
+	if body.Operation == syncOfficialRatesOperation {
+		h.syncOfficialProviderRates(c, cfg, manager, provider)
+		return
+	}
+	if body.ExpectedRevision == "" || c.GetString("quota.original_revision") != body.ExpectedRevision {
 		quotaFailure(c, http.StatusConflict, "quota.revision_conflict", "configuration revision changed; refresh before saving")
 		return
 	}
-	auth, err := quotaSetupCredential(manager, provider, body.ConnectionID)
+	auth, err := quotaSetupCredentialForConfig(cfg, manager, provider, body.ConnectionID)
 	if err != nil {
 		quotaFailure(c, http.StatusConflict, "quota.connection_unavailable", err.Error())
 		return
@@ -386,7 +496,7 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 		if models == nil {
 			models = p.AllowedModels
 		}
-		if len(models) == 0 {
+		if models == nil {
 			models = quotaSetupModels(manager, auth)
 		}
 		models, err = normalizeQuotaSetupModels(manager, auth, models)
@@ -394,9 +504,9 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 			quotaFailure(c, http.StatusBadRequest, "quota.invalid_models", err.Error())
 			return
 		}
-		p.AllowedModels = append([]string(nil), models...)
+		p.AllowedModels = append([]string{}, models...)
 	}
-	if upstreamVerified && !state.WeeklyReset.IsZero() {
+	if provider != "codex" && upstreamVerified && !state.WeeklyReset.IsZero() {
 		if p.WeeklyAnchor.IsZero() {
 			p.WeeklyAnchor = state.WeeklyReset.Add(-7 * 24 * time.Hour)
 		} else {
@@ -428,10 +538,25 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 		quotaFailure(c, http.StatusServiceUnavailable, "quota.runtime_unavailable", "configuration reload is not ready")
 		return
 	}
-	if _, err = quotaSetupCredential(manager, provider, body.ConnectionID); err != nil {
+	if _, err = quotaSetupCredentialForConfig(cfg, manager, provider, body.ConnectionID); err != nil {
 		h.mu.Unlock()
 		quotaFailure(c, http.StatusConflict, "quota.connection_unavailable", err.Error())
 		return
+	}
+	if namedCodexProvider(c.Param("provider")) || previous.IsCompatibilityPool(c.Param("provider")) {
+		merged := previous.CloneForRuntime()
+		var errScope error
+		if namedCodexProvider(c.Param("provider")) {
+			errScope = merged.MergeCodexPool(c.Param("provider"), cfg)
+		} else {
+			errScope = merged.MergeCompatibilityPool(c.Param("provider"), cfg)
+		}
+		if errScope != nil {
+			h.mu.Unlock()
+			quotaFailure(c, http.StatusBadRequest, "quota.invalid_policy", errScope.Error())
+			return
+		}
+		cfg = merged
 	}
 	h.cfg = cfg
 	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
@@ -443,14 +568,24 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 		return
 	}
 	var observed *helps.ManagedUpstreamState
+	var errCommit error
 	if upstreamVerified {
-		_ = helps.ObserveManagedUpstreamState(state)
+		errCommit = helps.CommitManagedUpstreamState(snapshot.cfg, provider, auth, state)
+		if errCommit != nil {
+			helps.InvalidateManagedUpstreamState(provider, p.AccountID, p.PoolID)
+		}
 		observed = &state
 	} else {
 		helps.InvalidateManagedUpstreamState(provider, p.AccountID, p.PoolID)
 	}
 	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
-	response := h.savedQuotaPolicyResponse(c.Request.Context(), provider, snapshot, observed)
+	response := h.savedQuotaPolicyResponse(c.Request.Context(), c.Param("provider"), snapshot, observed)
+	if errCommit != nil {
+		response["active"] = false
+		response["reason_code"] = "quota.not_ready"
+		response["reason"] = "上游状态已核验；本地统计周期尚未就绪，请刷新上游状态后重试。"
+		log.WithError(errCommit).Warn("quota accounting cycle commit failed")
+	}
 	if provider == "codex" {
 		response["manual_budget_required"] = true
 		response["upstream_verified"] = upstreamVerified
@@ -520,7 +655,7 @@ func normalizeQuotaSetupModels(manager *coreauth.Manager, auth *coreauth.Auth, m
 		routes[model.ID] = manager.ResolveExecutionModelNames(auth, model.ID)
 	}
 	if len(models) == 0 {
-		return nil, errors.New("select at least one model from the upstream connection")
+		return []string{}, nil
 	}
 	seen, canonical := map[string]bool{}, map[string]bool{}
 	for _, model := range models {
