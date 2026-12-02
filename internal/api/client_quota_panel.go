@@ -6,11 +6,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 )
 
@@ -74,7 +77,7 @@ var apiReferenceDataJS []byte
 //go:embed api_reference_panel.css
 var apiReferenceCSS []byte
 
-func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) bool {
+func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, branding config.ConsoleBranding) bool {
 	panel, err := os.ReadFile(path)
 	if err != nil {
 		return false
@@ -113,7 +116,13 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 		{"eyebrow:e.mode===`detail`?l(`providersPage.detail.title`):e.mode===`create`?l(`providersPage.form.createEyebrow`):l(`providersPage.form.editEyebrow`),title:w,description:l(`providersPage.table.description`,{route:e.brand===`openaiCompatibility`?`/ai-providers/openai`:e.brand===`apikeyFun`?`/quick-start`:e.brand===`fennoAI`?`/ai-providers/fennoai`:e.brand===`qiniuCloud`?`/ai-providers/qiniu`:e.brand===`kimi`?`/ai-providers/kimi`:`/ai-providers/${e.brand}`}),", "title:e.preset===arkProtocol||e.resource?.raw?.protocol===arkProtocol?`Ark Agent Plan · Personal Large`:e.preset?l(`providersPage.form.createEyebrow`)+` GLM Coding Plan`:w,"},
 		{"l={name:String(n),baseUrl:String(r),apiKeyEntries:i}", "l={name:String(n),baseUrl:String(r),apiKeyEntries:i,protocol:e.protocol,providerID:e[`provider-id`],arkPlan:e[`ark-plan`]}"},
 		{"await r.createProvider(e.brand,t),i()", "t.protocol===arkProtocol?await op.post(`/openai-compatibility`,t):await r.createProvider(e.brand,t),i()"},
-		{"await r.updateProvider(e.resource,t),a()", "t.protocol===arkProtocol?await op.patch(`/openai-compatibility`,{name:e.resource.raw.name,value:t}):await r.updateProvider(e.resource,t),a()"},
+		{"await r.updateProvider(e.resource,t),a()", "t.protocol===arkProtocol?await op.patch(`/openai-compatibility`,{provider_id:e.resource.raw.providerID,name:e.resource.raw.name,value:t}):await r.updateProvider(e.resource,t),a()"},
+		{"a!==void 0&&(s.image=a)", "a!==void 0&&(s.image=a),Array.isArray(e.operations)&&(s.operations=e.operations)"},
+		{"image:e.image===!0,thinkingJson:lE(e.thinking)", "image:e.image===!0,operations:e.operations,thinkingJson:lE(e.thinking)"},
+		{"return t&&(n.image=e.image===!0),n", "return t&&(n.image=e.image===!0,n.operations=e.operations),n"},
+		{"t&&e.image&&(n.image=!0)", "t&&e.image&&(n.image=!0),t&&e.operations?.length&&(n.operations=e.operations)"},
+		{"t&&!d&&e.image===!0?(0,H.jsx)(`span`,{className:q.entryBadge,children:c(`providersPage.form.modelBadgeImage`)}):null", "t&&!d?(typeof CompatibilityOperationLabel===`function`?(0,H.jsx)(CompatibilityOperationLabel,{model:e}):e.image===!0?(0,H.jsx)(`span`,{className:q.entryBadge,children:c(`providersPage.form.modelBadgeImage`)}):null):null"},
+		{"className:q.modelEntryDetails,children:[t?(0,H.jsxs)(`label`", "className:q.modelEntryDetails,children:[t&&typeof CompatibilityOperationSelect===`function`?(0,H.jsx)(CompatibilityOperationSelect,{model:e,disabled:r,onChange:operations=>a(o,{operations})}):t?(0,H.jsxs)(`label`"},
 		{"if(e.mode===`detail`)return e.resource?(0,H.jsx)(mE,{resource:e.resource,usageByProvider:s}):null", "if(e.mode===`detail`)return e.resource?.raw?.protocol===arkProtocol?(0,H.jsx)(ArkUpstreamStatus,{resource:e.resource},e.resource.id):e.resource?(0,H.jsx)(mE,{resource:e.resource,usageByProvider:s}):null"},
 		{"async fetchModelsViaApiCall(e,t,n={},r){let i=Gp(e);if(!i)throw Error(`Invalid base url`);let a=r?.trim()||void 0,o={...n};t&&!Xp(o,`authorization`)?o.Authorization=`Bearer ${t}`:a&&!Xp(o,`authorization`)&&(o.Authorization=`Bearer $TOKEN$`);let s=await Rp.request({authIndex:a,method:`GET`,url:i,header:Object.keys(o).length?o:void 0});if(s.statusCode<200||s.statusCode>=300)throw Error(Lp(s));return Pp(s.body??s.bodyText,{dedupe:!0})", "async fetchModelsViaApiCall(e,t,n={},r){let i=Gp(e);if(!i)throw Error(`Invalid base url`);let a=r?.trim()||void 0,o={...n};t&&!Xp(o,`authorization`)?o.Authorization=`Bearer ${t}`:a&&!Xp(o,`authorization`)&&(o.Authorization=`Bearer $TOKEN$`);let s=await Rp.request({authIndex:a,method:`GET`,url:i,header:Object.keys(o).length?o:void 0});if(panelGLMCodingPlan(e)&&[404,405].includes(s.statusCode))return panelGLMModelSuggestions();if(s.statusCode<200||s.statusCode>=300)throw Error(Lp(s));return Pp(s.body??s.bodyText,{dedupe:!0})"},
 		{"let m=JT(i,a);if(!m)return D(e,{state:`error`,message:t.modelRequired}),!1;let h={\"Content-Type\":`application/json`,...sp(o)};cp(h,`authorization`)||(f?h.Authorization=`Bearer ${f}`:p&&(h.Authorization=`Bearer $TOKEN$`)),D(e,{state:`loading`,message:``}),S(e=>e+1);try{let t=await Rp.request({authIndex:p,method:`POST`,url:l,header:h,data:JSON.stringify({model:m,messages:[{role:`user`,content:`Hi`}],stream:!1,max_tokens:5})},{timeout:WT});", "let m=JT(i,a);let h={\"Content-Type\":`application/json`,...sp(o)};cp(h,`authorization`)||(f?h.Authorization=`Bearer ${f}`:p&&(h.Authorization=`Bearer $TOKEN$`)),D(e,{state:`loading`,message:``}),S(e=>e+1);try{if(!m)m=(await Qp.fetchModelsViaApiCall(c,f,h,p))[0]?.name;if(!m)throw Error(t.modelRequired);let t=await Rp.request({authIndex:p,method:`POST`,url:l,header:h,data:JSON.stringify({model:m,messages:[{role:`user`,content:`Hi`}],stream:!1,max_tokens:5})},{timeout:WT});"},
@@ -131,7 +140,7 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 		{"S=p(v?`providersPage.sponsor.emptyRegisterHint`:`providersPage.table.empty`),C=[jw.logo", "S=e.id===`codex`&&!_?consoleText(`providers.codexEmpty`):p(v?`providersPage.sponsor.emptyRegisterHint`:`providersPage.table.empty`),C=[jw.logo"},
 		{"i(t(`providersPage.toast.created`),`success`),oe()},[oe,i,t])", "i(t(`providersPage.toast.created`),`success`),oe(),void g()},[oe,i,t,g])"},
 		{"i(t(`providersPage.toast.updated`),`success`),oe()},[oe,i,t])", "i(t(`providersPage.toast.updated`),`success`),oe(),void g()},[oe,i,t,g])"},
-		{"onNew:z}),re,(0,H.jsxs)(`div`,{className:`${pD.layout}", "onNew:e?z:()=>setChooseNewProvider(value=>!value)}),re,chooseNewProvider&&!e&&(0,H.jsx)(ProviderCreatePicker,{groups:S,onChoose:brand=>{setChooseNewProvider(false);z(brand)},text:t}),(0,H.jsxs)(`div`,{className:`${pD.layout}"},
+		{"onNew:z}),re,(0,H.jsxs)(`div`,{className:`${pD.layout}", "onNew:e?z:()=>setChooseNewProvider(value=>!value)}),re,chooseNewProvider&&!e&&(0,H.jsx)(ProviderCreatePicker,{groups:S,onChoose:brand=>{setChooseNewProvider(false);z(brand)},text:t}),!e&&typeof UpstreamImageEntry===`function`&&(0,H.jsx)(UpstreamImageEntry,{groups:S,onCreate:()=>z(arkProtocol),onEdit:ae,disabled:_}),(0,H.jsxs)(`div`,{className:`${pD.layout}"},
 		{"title:e(`nav.ai_providers`),description:e(`dashboard.cta_providers_desc`)", "title:consoleText(`nav.apiUpstreams`),description:e(`dashboard.cta_providers_desc`)"},
 		{"c&&await Promise.allSettled([r(!0),m(),h(),d()])},[c,r,m,h,d])", "c&&await Promise.allSettled([r(!0),m(),h(),d(),historyState.refresh()])},[c,r,m,h,d,historyState.refresh])"},
 		{"traffic:v,providers:b,credentials:x,refresh:g", "traffic:historyState.data?dashboardHistoryTraffic(historyState.data):v,providers:historyState.data?dashboardHistoryProviders(historyState.data,providerOverview.data?.providers,b):b,credentials:x,refresh:g"},
@@ -152,12 +161,14 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 		{"{path:`/system`,element:(0,H.jsx)(Yte,{})}", "{path:`/system`,element:(0,H.jsx)(PanelVersionPage,{})}"},
 		{"{path:`/ai-providers`,labelKey:`nav.ai_providers`", "{path:`/ai-providers`,labelKey:`console:nav.apiUpstreams`"},
 		{"{path:`/system`,labelKey:`nav.system_info`", "{path:`/system`,labelKey:`console:nav.version`"},
-		{"function jm(){let{t:e}=V()", "function jm(){let branding=usePublicConsoleBranding();let{t:e}=V()"},
-		{"(0,H.jsx)(`span`,{className:km.brandWord,children:`CLI`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`PROXY`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`API`})", "...[`CLI`,`PROXY`,`API`].map((word,index)=>consoleLoginArtworkLine(branding.login_artwork?.[index],word,index))"},
-		{"src:x,alt:`CPAMC`,className:km.splashLogo", "src:branding.login_logo||x,alt:``,className:km.splashLogo"},
-		{"src:x,alt:`Logo`,className:km.logo", "src:branding.login_logo||x,alt:``,className:km.logo"},
-		{"className:km.splashTitle,children:e(`splash.title`)", "className:km.splashTitle,children:branding.login_title||e(`splash.title`)"},
-		{"className:km.title,children:e(`title.login`)", "className:km.title,children:branding.login_title||e(`title.login`)"},
+		{"function jm(){let{t:e}=V()", "function jm(){let branding=useConsoleBranding(),loginTitle=branding.login_title||branding.title;let{t:e}=V()"},
+		{"(0,H.jsx)(`span`,{className:km.brandWord,children:`CLI`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`PROXY`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`API`})", "...consoleLoginArtwork(branding.login_artwork,loginTitle)"},
+		{"src:x,alt:`CPAMC`,className:km.splashLogo", "src:branding.login_logo||branding.logo||x,alt:``,className:km.splashLogo"},
+		{"src:x,alt:`Logo`,className:km.logo", "src:branding.login_logo||branding.logo||x,alt:``,className:km.logo"},
+		{"className:km.splashTitle,children:e(`splash.title`)", "className:km.splashTitle,children:loginTitle||e(`splash.title`)"},
+		{"className:km.title,children:e(`title.login`)", "className:km.title,children:loginTitle||e(`title.login`)"},
+		{"document.title=`CLI Proxy API Management Center`,document.documentElement", "document.documentElement"},
+		{"var $9=document.querySelector(`link[rel=\"icon\"]`);if($9)$9.href=x,$9.type=`image/jpeg`;else{let e=document.createElement(`link`);e.rel=`icon`,e.type=`image/jpeg`,e.href=x,document.head.appendChild(e)}", ""},
 		{"ariaLabel:l,confirmClose:u,children:d}){let{t:f}=V(),p=", "ariaLabel:l,confirmClose:u,children:d,fallbackFocus}){let{t:f}=V(),p="},
 		{"b.current=null,e&&t()},_T))", "b.current=null,e&&t()},window.matchMedia(`(prefers-reduced-motion: reduce)`).matches?0:_T))"},
 		{"e||h||(T.current?.focus(),T.current=null)},[h,e])", "e||h||((T.current?.isConnected?T.current:fallbackFocus?.())?.focus({preventScroll:!0}),T.current=null)},[h,e,fallbackFocus])"},
@@ -182,9 +193,58 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 	style = append(style, apiReferenceCSS...)
 	style = append(style, []byte("</style></head>")...)
 	panel = bytes.Replace(panel, []byte("</head>"), style, 1)
+	panel, ok := renderConsoleBrandingHead(panel, branding)
+	if !ok {
+		return false
+	}
 	c.Header("Cache-Control", "private, no-cache")
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	c.Header("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256(panel)))
 	http.ServeContent(c.Writer, c.Request, "management.html", time.Time{}, bytes.NewReader(panel))
 	return true
+}
+
+const defaultConsoleTitle = "CLI Proxy API Management Center"
+const defaultConsoleIconType = "image/svg+xml"
+
+func renderConsoleBrandingHead(panel []byte, branding config.ConsoleBranding) ([]byte, bool) {
+	const iconPrefix = `<link rel="icon" type="` + defaultConsoleIconType + `" href="`
+	beforeIcon, afterIconPrefix, found := bytes.Cut(panel, []byte(iconPrefix))
+	if !found {
+		return nil, false
+	}
+	defaultIcon, afterIcon, found := bytes.Cut(afterIconPrefix, []byte(`" />`))
+	if !found {
+		return nil, false
+	}
+	beforeTitle, afterTitle, found := bytes.Cut(afterIcon, []byte("<title>"+defaultConsoleTitle+"</title>"))
+	if !found {
+		return nil, false
+	}
+	data, err := json.Marshal(branding)
+	if err != nil {
+		return nil, false
+	}
+	title := branding.Title
+	if title == "" {
+		title = branding.LoginTitle
+	}
+	if title == "" {
+		title = defaultConsoleTitle
+	}
+	icon := branding.Logo
+	if icon == "" {
+		icon = branding.LoginLogo
+	}
+	iconType := defaultConsoleIconType
+	if icon == "" {
+		icon = string(defaultIcon)
+	} else {
+		iconType, _, _ = strings.Cut(strings.TrimPrefix(icon, "data:"), ";")
+	}
+	iconElement := fmt.Sprintf(`<link id="console-favicon" rel="icon" type="%s" href="%s" data-default-href="%s" />`,
+		html.EscapeString(iconType), html.EscapeString(icon), html.EscapeString(string(defaultIcon)))
+	titleElement := "<title>" + html.EscapeString(title) + "</title>"
+	return bytes.Join([][]byte{beforeIcon, []byte(iconElement), beforeTitle, []byte(titleElement),
+		[]byte(`<script id="console-branding" type="application/json">`), data, []byte("</script>"), afterTitle}, nil), true
 }

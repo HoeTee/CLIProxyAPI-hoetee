@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/static"
 )
 
@@ -21,7 +22,7 @@ func TestPinnedManagementQuotaAdapter(t *testing.T) {
 	router := gin.New()
 	routes := gin.RoutesInfo{{Method: http.MethodGet, Path: "/v1/usage"}}
 	router.GET("/management.html", func(c *gin.Context) {
-		if !serveClientQuotaPanel(c, path, routes) {
+		if !serveClientQuotaPanel(c, path, routes, config.ConsoleBranding{}) {
 			c.AbortWithStatus(http.StatusInternalServerError)
 		}
 	})
