@@ -84,7 +84,7 @@ func (c *Config) ValidateClients() error {
 	if c == nil {
 		return nil
 	}
-	if errNames := c.ValidateProviderNamespaces(); errNames != nil {
+	if errNames := c.ValidateOpenAICompatibilityNames(); errNames != nil {
 		return errNames
 	}
 	pools, errPools := c.CodexPools()

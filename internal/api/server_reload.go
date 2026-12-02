@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/access"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
@@ -54,13 +55,17 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 	}
 	restoreGLMRates := cfg.GLMRateSource == nil && s.glmRateStore != nil
 	restoreOfficialRates := cfg.OfficialRateSource == nil && s.officialRateStore != nil
-	if restoreGLMRates || restoreOfficialRates {
+	restoreArk := cfg.ArkRuntime == nil && s.arkRuntime != nil
+	if restoreGLMRates || restoreOfficialRates || restoreArk {
 		cfg = cfg.CloneForRuntime()
 		if restoreGLMRates {
 			cfg.GLMRateSource = s.glmRateStore.RatesAt
 		}
 		if restoreOfficialRates {
 			cfg.OfficialRateSource = s.officialRateStore.RatesAt
+		}
+		if restoreArk {
+			cfg.ArkRuntime = func() *arkplan.Runtime { return s.arkRuntime }
 		}
 	}
 	// Reconstruct old config from YAML snapshot to avoid reference sharing issues

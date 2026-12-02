@@ -831,11 +831,25 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 		return nil
 	}
 	now := time.Now().Unix()
+	imageAliases := map[string]bool{}
+	for _, model := range compat.Models {
+		if model.SupportsImages() {
+			alias := strings.TrimSpace(model.Alias)
+			if alias == "" {
+				alias = strings.TrimSpace(model.Name)
+			}
+			imageAliases[alias] = true
+		}
+	}
 	models := make([]*ModelInfo, 0, len(compat.Models))
 	for i := range compat.Models {
 		model := compat.Models[i]
 		modelType := "openai-compatibility"
-		if model.Image {
+		alias := strings.TrimSpace(model.Alias)
+		if alias == "" {
+			alias = strings.TrimSpace(model.Name)
+		}
+		if imageAliases[alias] {
 			modelType = registry.OpenAIImageModelType
 		}
 		info := buildConfiguredModelInfo(model, compat.Name, modelType, now, strings.TrimSpace(model.Alias), false)
@@ -843,7 +857,7 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 			continue
 		}
 		thinkingSupport := model.Thinking
-		if thinkingSupport == nil && !model.Image {
+		if thinkingSupport == nil && model.SupportsOperation(config.OperationChat) {
 			thinkingSupport = &registry.ThinkingSupport{Levels: []string{"low", "medium", "high"}}
 		}
 		if model.Thinking != nil {

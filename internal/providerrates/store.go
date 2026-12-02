@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 	"golang.org/x/sync/singleflight"
@@ -28,9 +29,10 @@ const (
 )
 
 var officialURLs = map[string]string{
-	CodexPersonal: "https://learn.chatgpt.com/docs/pricing.md",
-	CodexBusiness: "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing",
-	DeepSeek:      "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+	CodexPersonal:    "https://learn.chatgpt.com/docs/pricing.md",
+	CodexBusiness:    "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing",
+	DeepSeek:         "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+	arkplan.Protocol: "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md",
 }
 
 type Snapshot struct {
@@ -48,6 +50,7 @@ type catalog struct {
 	DocumentSHA256 string                      `json:"document_sha256"`
 	Standard       map[string]quotameter.Price `json:"standard"`
 	Peak           map[string]quotameter.Price `json:"peak,omitempty"`
+	Ark            *arkplan.Rate               `json:"ark,omitempty"`
 }
 
 type Store struct {
@@ -198,8 +201,15 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
 	s.mu.RLock()
 	previous := s.rates[profile]
 	s.mu.RUnlock()
-	if previous.DocumentSHA256 == digest {
+	if previous.DocumentSHA256 == digest && profile != arkplan.Protocol {
 		return ctx.Err()
+	}
+	if profile == arkplan.Protocol {
+		record, err := buildArkCatalog(ctx, client, source, digest, body, previous, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return s.publish(ctx, profile, record)
 	}
 
 	doc, err := readDocument(profile, body)
@@ -229,12 +239,16 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
 		Standard:       standard,
 		Peak:           peak,
 	}
-	if err = validateCatalog(profile, record); err != nil {
+	return s.publish(ctx, profile, record)
+}
+
+func (s *Store) publish(ctx context.Context, profile string, record catalog) error {
+	if err := validateCatalog(profile, record); err != nil {
 		return err
 	}
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.mu.RLock()
@@ -249,7 +263,7 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
 		}
 	}
 	next[profile] = record
-	if err = persist(s.path, next); err != nil {
+	if err := persist(s.path, next); err != nil {
 		return err
 	}
 	s.mu.Lock()

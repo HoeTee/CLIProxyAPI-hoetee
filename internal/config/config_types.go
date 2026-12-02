@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"math"
 	"strconv"
 	"strings"
@@ -807,6 +808,9 @@ type OpenAICompatibility struct {
 	// BaseURL is the base URL for the external OpenAI-compatible API endpoint.
 	BaseURL string `yaml:"base-url" json:"base-url"`
 
+	Protocol string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+	ArkPlan  *arkplan.Settings `yaml:"ark-plan,omitempty" json:"ark-plan,omitempty"`
+
 	// APIKeyEntries defines API keys with optional per-key proxy configuration.
 	APIKeyEntries []OpenAICompatibilityAPIKey `yaml:"api-key-entries,omitempty" json:"api-key-entries,omitempty"`
 
@@ -864,6 +868,8 @@ type OpenAICompatibilityModel struct {
 
 	// Image marks this model as callable through /v1/images/generations and /v1/images/edits.
 	Image bool `yaml:"image,omitempty" json:"image,omitempty"`
+
+	Operations []ModelOperation `yaml:"operations,omitempty" json:"operations,omitempty"`
 
 	// InputModalities declares chat/responses input capabilities (e.g. text, image) for Codex and other clients.
 	// This is separate from Image, which only enables /v1/images/* endpoints.

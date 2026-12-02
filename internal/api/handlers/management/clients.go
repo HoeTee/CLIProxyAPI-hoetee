@@ -253,6 +253,11 @@ func (h *Handler) saveClientChange(c *gin.Context, id string, body clientChange,
 		}
 		client = &config.ClientConfig{ID: id}
 		next.Clients = slices.Delete(next.Clients, index, index+1)
+		for _, entry := range next.OpenAICompatibility {
+			if entry.ArkPlan != nil {
+				delete(entry.ArkPlan.Allocations, id)
+			}
+		}
 		next.RequireAPIKey = true
 	}
 	if body.Disabled != nil {

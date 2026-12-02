@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/middleware"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v7/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
@@ -89,6 +90,7 @@ type Server struct {
 	usageHistory      *usagehistory.Store
 	glmRateStore      *glmrates.Store
 	officialRateStore *providerrates.Store
+	arkRuntime        *arkplan.Runtime
 
 	// pluginHost owns dynamic plugin Management API route dispatch.
 	pluginHost *pluginhost.Host
@@ -226,6 +228,14 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 			cfg.OfficialRateSource = s.officialRateStore.RatesAt
 		}
 	}
+	s.arkRuntime = &arkplan.Runtime{}
+	if s.usageHistory != nil {
+		s.arkRuntime.Ledger = s.usageHistory
+	}
+	if s.officialRateStore != nil {
+		s.arkRuntime.RateAt = s.officialRateStore.ArkRateAt
+	}
+	cfg.ArkRuntime = func() *arkplan.Runtime { return s.arkRuntime }
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
 	s.exampleAPIKeySafeModeActive.Store(s.exampleAPIKeySafeModeRequired(cfg))
 	s.handlers.SetPluginHost(optionState.pluginHost)

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
@@ -847,6 +848,23 @@ func (h *Handler) DeleteClaudeKey(c *gin.Context) {
 func (h *Handler) GetOpenAICompat(c *gin.Context) {
 	c.JSON(200, gin.H{"openai-compatibility": h.openAICompatibilityWithAuthIndex()})
 }
+
+func (h *Handler) PostOpenAICompat(c *gin.Context) {
+	var entry config.OpenAICompatibility
+	if c.ShouldBindJSON(&entry) != nil || strings.TrimSpace(entry.BaseURL) == "" {
+		c.JSON(400, gin.H{"error": "a provider base URL is required"})
+		return
+	}
+	for i, credential := range entry.APIKeyEntries {
+		if rejectInvalidCredentialWeight(c, fmt.Sprintf("api-key-entries[%d].weight", i), credential.Weight) {
+			return
+		}
+	}
+	normalizeOpenAICompatibilityEntry(&entry)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.persistOpenAICompatibilityLocked(c, append(slices.Clone(h.cfg.OpenAICompatibility), entry))
+}
 func (h *Handler) PutOpenAICompat(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
@@ -884,6 +902,8 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 }
 func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	type openAICompatPatch struct {
+		Protocol              *string                             `json:"protocol"`
+		ArkPlan               json.RawMessage                     `json:"ark-plan"`
 		Name                  *string                             `json:"name"`
 		Prefix                *string                             `json:"prefix"`
 		Disabled              *bool                               `json:"disabled"`
@@ -927,6 +947,17 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	}
 
 	entry := h.cfg.OpenAICompatibility[targetIndex]
+	if body.Value.Protocol != nil {
+		entry.Protocol = *body.Value.Protocol
+	}
+	if body.Value.ArkPlan != nil {
+		var plan *arkplan.Settings
+		if err := json.Unmarshal(body.Value.ArkPlan, &plan); err != nil {
+			c.JSON(400, gin.H{"error": "invalid ark-plan settings"})
+			return
+		}
+		entry.ArkPlan = plan
+	}
 	entry.ProviderID = entry.ProviderKey()
 	entry.APIKeyEntries = slices.Clone(entry.APIKeyEntries)
 	if body.Value.Name != nil {

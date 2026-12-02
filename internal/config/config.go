@@ -5,6 +5,7 @@
 package config
 
 import (
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
@@ -17,6 +18,7 @@ type Config struct {
 	GLMRateSource func(time.Time) (quotameter.Rates, error) `yaml:"-" json:"-"`
 	// OfficialRateSource selects a verified rate snapshot for the dispatch time.
 	OfficialRateSource func(string, quotameter.Rates) (quotameter.Rates, bool) `yaml:"-" json:"-"`
+	ArkRuntime         func() *arkplan.Runtime                                 `yaml:"-" json:"-"`
 	// LocalModelCatalog disables remote catalog discovery for the current process.
 	LocalModelCatalog bool `yaml:"-" json:"-"`
 	// Host is the network host/interface on which the API server will bind.

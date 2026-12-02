@@ -1641,12 +1641,14 @@
   }
   function billingUnit() {
     if (data.billing_unit === "credits") return "Credits";
+    if (data.billing_unit === "AFP") return "AFP";
     if (data.billing_unit === "CNY") return "CNY";
     return tr("积分", "points");
   }
   function metricLabel(key) {
     if (key === "points") {
       if (data.billing_unit === "credits") return tr("已扣 Credits", "Billed Credits");
+      if (data.billing_unit === "AFP") return tr("已扣 AFP", "Billed AFP");
       if (data.billing_unit === "CNY") return tr("已扣金额（CNY）", "Billed amount (CNY)");
       return tr("已扣积分", "Billed points");
     }

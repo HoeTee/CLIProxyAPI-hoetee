@@ -28,6 +28,8 @@ Quotas and Allocations shows official rate status and manual refresh consistentl
 
 The DeepSeek peak and off-peak calculation uses a separately configured holiday calendar. Check coverage once at startup and validate it again at dispatch so a long-running service can handle expiry. Maintain calendar dates from verified sources through configuration.
 
+Ark joins the same persisted store and daily check when an Agent Plan upstream is configured. A successful check verifies the current official Seedream row for 48 hours. Ark publishes its rate status and refresh control on the upstream's details page. [Ark AFP accounting](0015-meter-ark-seedream-afp.md)
+
 ## Consequences
 
 Known models can continue using their verified rates during a failed refresh. Newly discovered models without a verified rate remain unavailable for managed calls. A source that removes a previously verified rate can cause synchronization to reject the whole candidate, so operators must be able to see the failure and its reason.

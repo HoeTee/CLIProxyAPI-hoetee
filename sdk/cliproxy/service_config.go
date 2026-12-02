@@ -122,13 +122,17 @@ func (s *Service) commitConfigUpdate(newCfg *config.Config) configCommit {
 	previous := s.cfg
 	s.cfgMu.RUnlock()
 	if previous != nil && ((newCfg.GLMRateSource == nil && previous.GLMRateSource != nil) ||
-		(newCfg.OfficialRateSource == nil && previous.OfficialRateSource != nil) || previous.LocalModelCatalog) {
+		(newCfg.OfficialRateSource == nil && previous.OfficialRateSource != nil) ||
+		(newCfg.ArkRuntime == nil && previous.ArkRuntime != nil) || previous.LocalModelCatalog) {
 		newCfg = newCfg.CloneForRuntime()
 		if newCfg.GLMRateSource == nil {
 			newCfg.GLMRateSource = previous.GLMRateSource
 		}
 		if newCfg.OfficialRateSource == nil {
 			newCfg.OfficialRateSource = previous.OfficialRateSource
+		}
+		if newCfg.ArkRuntime == nil {
+			newCfg.ArkRuntime = previous.ArkRuntime
 		}
 		newCfg.LocalModelCatalog = newCfg.LocalModelCatalog || previous.LocalModelCatalog
 	}

@@ -36,6 +36,8 @@ func BillingUnit(provider string) string {
 		return "credits"
 	case "deepseek":
 		return "CNY"
+	case "ark-agent-plan":
+		return "AFP"
 	default:
 		return ""
 	}

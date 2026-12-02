@@ -5,6 +5,9 @@ import (
 )
 
 func (cfg *Config) ValidateOpenAICompatibilityNames() error {
+	if err := cfg.ValidateCompatibilityOperations(); err != nil {
+		return err
+	}
 	return cfg.ValidateProviderNamespaces()
 }
 

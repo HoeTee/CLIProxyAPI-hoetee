@@ -140,6 +140,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	ctx = m.withCodexPoolEligibility(ctx, opts)
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	req, opts = cliproxysession.Enrich(req, opts)
+	ctx = m.withModelOperation(ctx, req, opts)
 	normalized, errPolicy := filterClientExecutionProviders(m.normalizeProviders(providers), opts)
 	if errPolicy != nil {
 		return cliproxyexecutor.Response{}, errPolicy
@@ -204,6 +205,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	ctx = m.withCodexPoolEligibility(ctx, opts)
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	req, opts = cliproxysession.Enrich(req, opts)
+	ctx = m.withModelOperation(ctx, req, opts)
 	normalized, errPolicy := filterClientExecutionProviders(m.normalizeProviders(providers), opts)
 	if errPolicy != nil {
 		return cliproxyexecutor.Response{}, errPolicy
@@ -261,6 +263,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	ctx = m.withCodexPoolEligibility(ctx, opts)
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	req, opts = cliproxysession.Enrich(req, opts)
+	ctx = m.withModelOperation(ctx, req, opts)
 	if m.HomeEnabled() {
 		if unlockSession := m.lockHomeWebsocketSession(ctx, opts); unlockSession != nil {
 			defer unlockSession()
@@ -546,7 +549,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		execCtx = contextWithRequestedModelAlias(execCtx, opts, routeModel)
 		execCtx = newUpstreamAttemptContext(execCtx)
 
-		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAlias(auth, routeModel)
+		models, pooled, aliasResult, routing := m.preparedExecutionModelsForOperation(ctx, auth, routeModel)
 		if len(models) == 0 {
 			continue
 		}
@@ -766,7 +769,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 		execCtx = contextWithRequestedModelAlias(execCtx, opts, routeModel)
 		execCtx = newUpstreamAttemptContext(execCtx)
 
-		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAlias(auth, routeModel)
+		models, pooled, aliasResult, routing := m.preparedExecutionModelsForOperation(ctx, auth, routeModel)
 		if len(models) == 0 {
 			continue
 		}
@@ -1084,7 +1087,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		// Enrich before auth preparation so prepare-stage usage records observe the client request.
 		execCtx = contextWithRequestedModelAlias(execCtx, opts, routeModel)
 		execCtx = newUpstreamAttemptContext(execCtx)
-		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAlias(auth, routeModel)
+		models, pooled, aliasResult, routing := m.preparedExecutionModelsForOperation(ctx, auth, routeModel)
 		if selection != nil && aliasResult.ForceMapping && responseAlias != "" {
 			aliasResult.OriginalAlias = responseAlias
 		}

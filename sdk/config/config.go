@@ -39,11 +39,16 @@ type VertexCompatModel = internalconfig.VertexCompatModel
 type OpenAICompatibility = internalconfig.OpenAICompatibility
 type OpenAICompatibilityAPIKey = internalconfig.OpenAICompatibilityAPIKey
 type OpenAICompatibilityModel = internalconfig.OpenAICompatibilityModel
+type ModelOperation = internalconfig.ModelOperation
+type ArkPlanSettings = internalconfig.ArkPlanSettings
 
 type TLS = internalconfig.TLSConfig
 
 const (
 	DefaultPanelGitHubRepository = internalconfig.DefaultPanelGitHubRepository
+	OperationChat                = internalconfig.OperationChat
+	OperationImageGeneration     = internalconfig.OperationImageGeneration
+	OperationImageEdit           = internalconfig.OperationImageEdit
 )
 
 func LoadConfig(configFile string) (*Config, error) { return internalconfig.LoadConfig(configFile) }

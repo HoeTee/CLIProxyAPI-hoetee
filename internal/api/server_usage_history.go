@@ -252,7 +252,7 @@ func usageHistoryFilter(c *gin.Context, now time.Time) (usagehistory.Filter, err
 		return f, fmt.Errorf("invalid billing_status")
 	}
 	switch f.Unit {
-	case "", "points", "credits", "CNY":
+	case "", "points", "credits", "CNY", "AFP":
 	default:
 		return f, fmt.Errorf("invalid billing unit")
 	}

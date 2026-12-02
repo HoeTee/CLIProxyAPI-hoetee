@@ -17,5 +17,6 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0011](0011-persist-usage-board-snapshots.md) | Persist usage board snapshots | Accepted | 2026-12-01 |
 | [0012](0012-strip-codex-location-at-egress.md) | Strip structured location and client origin information from Codex egress | Accepted | 2026-12-02 |
 | [0013](0013-serve-login-branding-before-authentication.md) | Serve login branding before authentication | Accepted | 2026-12-02 |
+| [0015](0015-meter-ark-seedream-afp.md) | Meter Ark Seedream image generation in AFP | Accepted | 2026-12-02 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

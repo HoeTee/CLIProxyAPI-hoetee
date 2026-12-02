@@ -84,6 +84,7 @@ type authSelectionEligibility struct {
 	disallowFreeAuth bool
 	codexScope       *codexPoolEligibility
 	allowedProviders string
+	operation        modelOperationCheck
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -104,6 +105,7 @@ func credentialPolicyFromContext(ctx context.Context) string {
 
 func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
 	eligibility := authSelectionEligibility{disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata)}
+	eligibility.operation = modelOperationFromContext(ctx)
 	eligibility.allowedProviders, _ = opts.Metadata[sdkaccess.ClientProvidersMetadataKey].(string)
 	if ctx != nil {
 		eligibility.codexScope, _ = ctx.Value(codexPoolEligibilityKey{}).(*codexPoolEligibility)
@@ -118,6 +120,9 @@ func (e authSelectionEligibility) allows(auth *Auth) bool {
 }
 
 func (e authSelectionEligibility) allowsCredentialKind(auth *Auth) bool {
+	if e.operation != nil && !e.operation(auth, "") {
+		return false
+	}
 	if e.requiredKind != "" && auth.AuthKind() != e.requiredKind {
 		return false
 	}
@@ -146,7 +151,7 @@ func (m *Manager) explainAuthPolicyFailure(ctx context.Context, providers []stri
 		return err
 	}
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
-	if eligibility.codexScope == nil && eligibility.allowedProviders == "" {
+	if eligibility.codexScope == nil && eligibility.allowedProviders == "" && eligibility.operation == nil {
 		return err
 	}
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
@@ -157,10 +162,10 @@ func (m *Manager) explainAuthPolicyFailure(ctx context.Context, providers []stri
 	registryRef := registry.GetGlobalRegistry()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var denied, missingAllocation, policyUnavailable, oauthSetupRequired bool
+	var denied, missingAllocation, policyUnavailable, oauthSetupRequired, operationMismatch bool
 	for _, candidate := range m.auths {
 		if candidate == nil || candidate.Disabled || candidate.Status == StatusDisabled ||
-			(pinnedAuthID != "" && candidate.ID != pinnedAuthID) || !eligibility.allowsCredentialKind(candidate) {
+			(pinnedAuthID != "" && candidate.ID != pinnedAuthID) {
 			continue
 		}
 		provider := executorKeyFromAuth(candidate)
@@ -168,6 +173,13 @@ func (m *Manager) explainAuthPolicyFailure(ctx context.Context, providers []stri
 			continue
 		}
 		if _, ok := m.executorLocked(provider); !ok || !m.authSupportsRouteModel(registryRef, candidate, model) {
+			continue
+		}
+		if eligibility.operation != nil && !eligibility.operation(candidate, "") {
+			operationMismatch = true
+			continue
+		}
+		if !eligibility.allowsCredentialKind(candidate) {
 			continue
 		}
 		switch eligibility.accessDenial(candidate) {
@@ -192,6 +204,8 @@ func (m *Manager) explainAuthPolicyFailure(ctx context.Context, providers []stri
 		return &clienterror.GatewayError{Code: "upstream_oauth_setup_required", Message: "The requested OAuth provider requires setup in Authentication Files", Status: http.StatusServiceUnavailable}
 	case denied:
 		return &Error{Code: config.CodexAccessPermissionDenied, Message: "This client is not allowed to use the requested provider", HTTPStatus: http.StatusForbidden}
+	case operationMismatch:
+		return &clienterror.GatewayError{Code: "model_operation_not_supported", Message: "The requested model does not support this operation", Status: http.StatusBadRequest}
 	default:
 		return err
 	}

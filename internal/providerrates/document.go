@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 	"golang.org/x/net/html"
 )
@@ -436,6 +437,9 @@ func deepSeekPrices(models []string, rows map[string][]string) (map[string]quota
 }
 
 func validateCatalog(profile string, record catalog) error {
+	if profile == arkplan.Protocol {
+		return validateArkCatalog(record)
+	}
 	source := officialURLs[profile]
 	if source == "" || source != record.Source || profile != record.Profile || record.UpdatedAt.IsZero() ||
 		!officialVersion.MatchString(record.Version) || !sha256Hex.MatchString(record.DocumentSHA256) ||

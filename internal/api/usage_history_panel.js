@@ -568,7 +568,9 @@ function HistoryTable({rows, providers}) {
         (row.usage_only ? consoleText("history.usageOnly") + " · " : "") + (historyOutcomes[row.outcome] ? consoleText(historyOutcomes[row.outcome]) : row.outcome) + (row.status_code ? " · " + row.status_code : ""),
         historyValue(row.input_tokens), historyValue(row.output_tokens), historyValue(row.cached_tokens), row.request_id || "—", row.trace_id || consoleText("history.noTrace"),
         row.billing?.length ? create("div", null, row.billing.map(attempt => create("details", {key: attempt.attempt_id},
-          create("summary", null, quotaPretty(attempt.charged) + " " + (attempt.unit === "points" ? consoleText("history.points") : attempt.unit) + " · " + (historyBillingStates[attempt.state] ? consoleText(historyBillingStates[attempt.state]) : attempt.state)),
+          create("summary", null, (attempt.state === "settled" || Number(attempt.charged) !== 0 ?
+            quotaPretty(attempt.charged) + " " + (attempt.unit === "points" ? consoleText("history.points") : attempt.unit) : "—") +
+            " · " + (historyBillingStates[attempt.state] ? consoleText(historyBillingStates[attempt.state]) : attempt.state)),
           create("p", null, consoleText("history.attempt", {id: attempt.attempt_id, reserved: quotaPretty(attempt.reserved)})),
           create("p", null, consoleText("history.billingPool", {account: attempt.account_id, pool: attempt.pool_id, cycle: attempt.cycle_id})),
           create("p", null, consoleText("history.dispatchedAt", {date: historyStamp(attempt.dispatch_at)})),

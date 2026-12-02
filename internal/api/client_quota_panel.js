@@ -130,6 +130,7 @@ function ProviderCreatePicker({groups, onChoose, text}) {
     }},
     create("option", {value: ""}, consoleText("providers.chooseNewType")),
     create("option", {value: "glm-coding-plan"}, "GLM Coding Plan"),
+    create("option", {value: arkProtocol}, "Ark Agent Plan · Personal Large"),
     groups.map(group => create("option", {key: group.id, value: group.id}, text("providersPage.providerNames." + group.id)))));
 }
 

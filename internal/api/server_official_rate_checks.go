@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/providerrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
@@ -51,6 +52,54 @@ func (s *Server) StartOfficialRateChecks(ctx context.Context, currentConfig func
 			return err
 		})
 	}
+	if s.arkRuntime != nil {
+		go s.refreshArkPlan(ctx, currentConfig)
+	}
+	if s.officialRateStore != nil {
+		go s.checkArkRates(ctx, currentConfig)
+	}
+}
+
+func (s *Server) refreshArkPlan(ctx context.Context, currentConfig func() *config.Config) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	runOfficialRateCheck(ctx, ticker.C, func(ctx context.Context) {
+		cfg := currentConfig()
+		if cfg == nil || cfg.Home.Enabled {
+			return
+		}
+		client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
+		now := time.Now()
+		for _, entry := range cfg.OpenAICompatibility {
+			if entry.Disabled || entry.ArkPlan == nil {
+				continue
+			}
+			if _, state := s.arkRuntime.Status(*entry.ArkPlan, now); state != "fresh" {
+				_ = s.arkRuntime.Refresh(ctx, *entry.ArkPlan, client)
+			}
+		}
+	})
+}
+
+func (s *Server) checkArkRates(ctx context.Context, currentConfig func() *config.Config) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	runOfficialRateCheck(ctx, ticker.C, func(ctx context.Context) {
+		cfg := currentConfig()
+		if cfg == nil || cfg.Home.Enabled || time.Since(s.officialRateStore.Snapshot(arkplan.Protocol).LastCheckedAt) < officialRateCheckInterval {
+			return
+		}
+		for _, entry := range cfg.OpenAICompatibility {
+			if entry.Disabled || entry.ArkPlan == nil {
+				continue
+			}
+			client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
+			if _, err := s.officialRateStore.Sync(ctx, arkplan.Protocol, client); err != nil && ctx.Err() == nil {
+				log.WithError(err).WithField("profile", arkplan.Protocol).Warn("official rate check failed; retaining verified rates")
+			}
+			return
+		}
+	})
 }
 
 func runOfficialRateCheck(ctx context.Context, ticks <-chan time.Time, check func(context.Context)) {

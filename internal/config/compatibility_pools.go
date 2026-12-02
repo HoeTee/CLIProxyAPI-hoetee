@@ -30,7 +30,8 @@ func (cfg *Config) IsCompatibilityPool(id string) bool {
 	}
 	for _, entry := range cfg.OpenAICompatibility {
 		if entry.ProviderKey() == id {
-			return entry.BillingProvider() != "" && quotameter.CanonicalProvider(id) != entry.BillingProvider()
+			protocol := entry.BillingProvider()
+			return (protocol == "glm-coding-plan" || protocol == "deepseek") && quotameter.CanonicalProvider(id) != protocol
 		}
 	}
 	return false

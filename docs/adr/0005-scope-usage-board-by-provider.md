@@ -12,6 +12,8 @@ The external usage board discovered providers through the provider directory and
 
 ## Decision
 
+Ark upstreams use their stable registered provider IDs and publish `AFP` as their unit. Their SQLite billing records use the same provider and historical tenant scope for requests, totals, and report series. [Ark AFP accounting](0015-meter-ark-seedream-afp.md)
+
 Put a monitoring switch for each provider in the management console's Usage History page. Persist it by stable provider ID. The first migration preserves monitoring for existing providers and new providers default to disabled after migration.
 
 The board service uses its existing Management Key to read `GET /v0/management/usage-board/providers`. The response decides which providers are available and supplies their stable IDs, names, statuses, and billing units. Apply the provider and tenant restrictions before serving a report or looking up its cache. Associate each cached aggregate with its permitted providers. [Usage board report queries](0010-aggregate-usage-board-reports-in-the-gateway.md) describes how the board fetches report data.

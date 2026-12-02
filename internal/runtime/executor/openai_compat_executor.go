@@ -110,6 +110,12 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
 }
 
 func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+		if opts.Stream || openAICompatImageEndpointPath(opts) != openAICompatImagesGenerationsPath {
+			return resp, arkOperationError()
+		}
+		return e.executeArkImage(ctx, auth, req, entry)
+	}
 	if e.nativeChatProvider() {
 		return e.executeNativeChat(ctx, auth, req, opts)
 	}
@@ -353,6 +359,9 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
 }
 
 func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+		return nil, arkOperationError()
+	}
 	if e.nativeChatProvider() {
 		return e.executeNativeChatStream(ctx, auth, req, opts)
 	}

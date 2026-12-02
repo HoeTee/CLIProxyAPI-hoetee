@@ -125,7 +125,7 @@ docker compose up --build
 
 `/api/usage` 和 `/api/today` 在现有报表字段之外返回 `snapshot_generated_at` 和 `snapshot_stale`。前者是快照生成时间，后者表示显示的快照已经过期或更新失败。`to` 仍为报表的统计截止时间。
 
-指定范围的用量返回包含实际 `provider`、`tenant`、`tenant_name` 和 `billing_unit`。计费金额字段 `billed_amount` 是精确的小数字符串或 `null`，按 `billing_unit` 区分 `points`、`credits`、`CNY`。未知的提供商返回 400，未授权的租户返回 403。
+指定范围的用量返回包含实际 `provider`、`tenant`、`tenant_name` 和 `billing_unit`。计费金额字段 `billed_amount` 是精确的小数字符串或 `null`，按 `billing_unit` 区分 `points`、`credits`、`CNY` 和火山方舟的 `AFP`。选中方舟提供商时，扣费指标显示「已扣 AFP」。未知的提供商返回 400，未授权的租户返回 403。
 
 ## 运行测试
 

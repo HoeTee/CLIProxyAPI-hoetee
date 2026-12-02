@@ -205,9 +205,12 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.DELETE("/meta-api-key", s.mgmt.DeleteMetaKey)
 
 		mgmt.GET("/openai-compatibility", s.mgmt.GetOpenAICompat)
+		mgmt.POST("/openai-compatibility", s.mgmt.PostOpenAICompat)
 		mgmt.PUT("/openai-compatibility", s.mgmt.PutOpenAICompat)
 		mgmt.PATCH("/openai-compatibility", s.mgmt.PatchOpenAICompat)
 		mgmt.DELETE("/openai-compatibility", s.mgmt.DeleteOpenAICompat)
+		mgmt.GET("/ark-upstreams/:provider", s.mgmt.GetArkUpstreamStatus)
+		mgmt.POST("/ark-upstreams/:provider/:operation", s.mgmt.PostArkUpstreamOperation)
 
 		mgmt.GET("/vertex-api-key", s.mgmt.GetVertexCompatKeys)
 		mgmt.PUT("/vertex-api-key", s.mgmt.PutVertexCompatKeys)

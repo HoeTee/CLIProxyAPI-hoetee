@@ -29,25 +29,40 @@ Return one JSON object with zero-based table and column positions. Example (not 
 The table must include per-million-token Credits prices. Use the uncached input, cached input, and output columns in that order. Ignore USD, per-message estimates, image prices and speed multipliers. Use the context in the header and ensure the selected table includes GPT-6.1 Sol, GPT-6.2 Sol and GPT-6 Luna. If evidence is incomplete or conflicting, return {}.`
 
 func extractCodex(ctx context.Context, client *http.Client, profile string, doc sourceDocument, apiKey, model string) (map[string]quotameter.Price, error) {
-	source, err := json.Marshal(doc.tables)
+	content, err := extractCandidate(ctx, client, doc.tables, apiKey, model, extractionPrompt)
+	if err != nil {
+		return nil, err
+	}
+	var proposal tableProposal
+	decoder := json.NewDecoder(strings.NewReader(content))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&proposal) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+		proposal.Table == nil || proposal.Model == nil || proposal.Input == nil || proposal.Cached == nil || proposal.Output == nil {
+		return nil, errors.New("DeepSeek official rate table proposal is invalid")
+	}
+	return verifyProposal(profile, doc, *proposal.Table, [4]int{*proposal.Model, *proposal.Input, *proposal.Cached, *proposal.Output})
+}
+
+func extractCandidate(ctx context.Context, client *http.Client, tables [][][]string, apiKey, model, prompt string) (string, error) {
+	source, err := json.Marshal(tables)
 	if err != nil || len(source) > maxExtractionBytes {
-		return nil, errors.New("official rate source is too large for DeepSeek extraction")
+		return "", errors.New("official rate source is too large for DeepSeek extraction")
 	}
 	requestBody, err := json.Marshal(map[string]any{
 		"model": model, "stream": false, "max_tokens": 512, "temperature": 0,
 		"thinking":        map[string]string{"type": "disabled"},
 		"response_format": map[string]string{"type": "json_object"},
 		"messages": []map[string]string{
-			{"role": "system", "content": extractionPrompt},
+			{"role": "system", "content": prompt},
 			{"role": "user", "content": "SOURCE_TABLES:\n" + string(source)},
 		},
 	})
 	if err != nil {
-		return nil, errors.New("official rate extraction request could not be encoded")
+		return "", errors.New("official rate extraction request could not be encoded")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, extractionURL, bytes.NewReader(requestBody))
 	if err != nil {
-		return nil, errors.New("official rate extraction request could not be created")
+		return "", errors.New("official rate extraction request could not be created")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
@@ -58,15 +73,15 @@ func extractCodex(ctx context.Context, client *http.Client, profile string, doc 
 	trusted.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := trusted.Do(req)
 	if err != nil {
-		return nil, errors.New("DeepSeek official rate extraction request failed")
+		return "", errors.New("DeepSeek official rate extraction request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DeepSeek official rate extraction returned HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("DeepSeek official rate extraction returned HTTP %d", resp.StatusCode)
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxExtractionBytes+1))
 	if err != nil || len(responseBody) > maxExtractionBytes {
-		return nil, errors.New("DeepSeek official rate extraction result could not be read")
+		return "", errors.New("DeepSeek official rate extraction result could not be read")
 	}
 	var response struct {
 		Choices []struct {
@@ -77,16 +92,9 @@ func extractCodex(ctx context.Context, client *http.Client, profile string, doc 
 		} `json:"choices"`
 	}
 	if json.Unmarshal(responseBody, &response) != nil || len(response.Choices) != 1 || response.Choices[0].FinishReason != "stop" {
-		return nil, errors.New("DeepSeek official rate extraction result is incomplete")
+		return "", errors.New("DeepSeek official rate extraction result is incomplete")
 	}
-	var proposal tableProposal
-	decoder := json.NewDecoder(strings.NewReader(response.Choices[0].Message.Content))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&proposal) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
-		proposal.Table == nil || proposal.Model == nil || proposal.Input == nil || proposal.Cached == nil || proposal.Output == nil {
-		return nil, errors.New("DeepSeek official rate table proposal is invalid")
-	}
-	return verifyProposal(profile, doc, *proposal.Table, [4]int{*proposal.Model, *proposal.Input, *proposal.Cached, *proposal.Output})
+	return response.Choices[0].Message.Content, nil
 }
 
 func verifyProposal(profile string, doc sourceDocument, index int, columns [4]int) (map[string]quotameter.Price, error) {

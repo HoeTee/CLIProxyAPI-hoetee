@@ -202,7 +202,7 @@ func (s *Store) readDB() *sql.DB {
 }
 
 func openStore(db *sql.DB) (*Store, error) {
-	if _, err := db.Exec(schema + billingSchema + identitySchema); err != nil {
+	if _, err := db.Exec(schema + billingSchema + identitySchema + arkSchema); err != nil {
 		return nil, fmt.Errorf("initialize usage history: %w", err)
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO history_meta VALUES ('coverage_start', ?)`, time.Now().UnixMilli()); err != nil {

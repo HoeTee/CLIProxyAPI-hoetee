@@ -12,7 +12,7 @@ const apiHistoryQuery = [
   ["request_id", "string", "按请求 ID 筛选。", "query"],
   ["bucket", "string", "hour、day、month。hour 最长 31 天。", "query"],
   ["billing_status", "string", "reserved、dispatched、pending、settled、released。", "query"],
-  ["unit", "string", "points、credits、CNY。", "query"],
+  ["unit", "string", "points、credits、CNY、AFP。", "query"],
   ["limit", "integer", "每页条数。1–100，默认 50。", "query"],
   ["offset", "integer", "从第几条开始。非负，默认 0。", "query"]
 ];
@@ -184,7 +184,7 @@ const apiUsageBoardProviders = [
   ["revision", "string", "当前配置版本。更新开关时作为 expected_revision。"],
   ["providers", "object[]", "每项含稳定的提供商 id、name、enabled、status，以及已配置的 unit。"],
   ["providers[].enabled", "boolean", "用量看板按此值筛选提供商。值为 true 时允许展示和查询。"],
-  ["providers[].unit", "string", "中转站配置的计费单位。points 表示积分，credits 表示 Credits，CNY 表示人民币。"]
+  ["providers[].unit", "string", "中转站配置的计费单位。points 表示积分，credits 表示 Credits，CNY 表示人民币，AFP 表示方舟套餐额度。"]
 ];
 
 const apiUsageBoardTenant = ["tenant", "string", "已授权的租户 ID。", "query", true];
@@ -281,7 +281,7 @@ const apiReferenceManagement = [
   apiReferenceEntry("GET", apiManagementPrefix + "/provider-overview", "查看已配置的提供商和模型", [],
     [["providers", "object[]", "当前注册的提供商。管理台使用此清单生成提供商选择项。"],
       ["providers[].id, providers[].name, providers[].protocol, providers[].status", "string", "提供商 ID、名称、上游协议和注册状态。状态为 active、configured 或 disabled。"],
-      ["providers[].unit", "string", "中转站的受管计费单位。points 表示积分，credits 表示 Credits，CNY 表示人民币，空字符串表示无受管计费单位。"],
+      ["providers[].unit", "string", "中转站的受管计费单位。points 表示积分，credits 表示 Credits，CNY 表示人民币，AFP 表示方舟套餐额度，空字符串表示无受管计费单位。"],
       ["providers[].monitored", "boolean", "受管计费标记。用量看板的可见范围由 /v0/management/usage-board/providers 返回的 enabled 决定。"],
       ["providers[].credentials", "object[]", "凭据摘要，含 kind、name、disabled、models。"],
       ["clients", "object[]", "用户和额度，含 id、quotas。"],

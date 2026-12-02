@@ -11,6 +11,7 @@
 | GET `/v1/models` | 列出可用模型。示例中的模型 ID 要换成当前客户端可调用的 ID。 |
 | POST `/v1/chat/completions` | 提交 `model` 和 `messages`。非流式响应从 `choices` 读取回复；上游返回用量时可读取 `usage`。 |
 | POST `/v1/responses` | 提交 `model` 和 `input`，按 Responses 格式读取输出。使用前确认所选模型支持该路径。 |
+| POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 首批支持文本生成一张 URL 图片。 |
 
 请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
 
@@ -44,6 +45,30 @@ curl -NsS -X POST "$BASE_URL/v1/responses" \
 | `managed quota policy is unavailable` | 查看「额度与分配」的策略、启用状态和绑定凭据。 |
 | `unverified Codex model rate` | 查看同一提供商的官方费率和同步结果，确认实际模型的费率已通过核验。 |
 
+### 火山方舟 Agent Plan
+
+在「API 上游配置」创建 `ark-agent-plan` 提供商，选择个人版 Large。填写专属 Base URL `https://ark.cn-beijing.volces.com/api/plan/v3` 和该套餐的 API Key。手填上游模型 `doubao-seedream-5.0-flash`，操作设为 `image-generation`。可设置 `alias` 和 `prefix`。例如前缀 `design` 和别名 `seedream` 发布 `design-seedream`。其他兼容供应商可在模型的 `operations` 配置 `chat`、`image-generation` 或 `image-edit`。省略时启用原有聊天行为，`image: true` 启用生成与编辑。
+
+用户需要该提供商的调用权限及 `ark-plan.monthly-allocations` 下以用户 ID 为键的 AFP 分配。网关按北京时间自然月执行本地分配。为 `ark-plan.account-id` 填稳定的账号标识，通过 `access-key-env` 和 `secret-key-env` 引用同一账号的只读管理凭据。个人版生图使用日、月上游窗口。管理页显示上游窗口，采集时间、已验证费率和本地分配。上游日或月窗口未知时，`unknown-quota` 默认值 `deny` 会阻止请求。`allow` 继续执行本地额度限制，身份未验证的生成进入待结算。
+
+```bash
+curl -sS "$BASE_URL/v1/images/generations" \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"design-seedream","prompt":"白色陶瓷杯的产品照片","n":1,"response_format":"url"}'
+```
+
+读 `data[0].url` 获取图片地址。网关在缺少可用费率时返回 `503 ark_rate_unavailable`。操作不匹配返回 `400 model_operation_not_supported`，用户权限或分配缺失返回 403，额度耗尽返回 429，格式不明的上游响应返回 `502 ark_response_invalid` 并保留待结算记录。使用当前官方费率成功输出一张图时，结算 60 AFP。已明确报告的零输出在历史中保留零费用。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| POST、GET、PATCH `/v0/management/openai-compatibility` | 新增、读取和编辑 API 上游。PATCH 支持按原提供商名称提交 `{"name":"ark","value":{...}}`。 |
+| GET `/v0/management/ark-upstreams/:provider` | 读取观测、状态、分配和当前有效费率。`:provider` 使用提供商概览返回的 ID。 |
+| POST `/v0/management/ark-upstreams/:provider/catalog` | 提交 `{"key_index":0}` 测试上游目录，分别返回上游 HTTP 状态和测试状态。 |
+| POST `/v0/management/ark-upstreams/:provider/image-generation` | 提交 `model`（上游名）、`prompt` 和 `key_index` 测试上游实际生图。管理测试直接消耗套餐 AFP，客户历史记录来自公开生图接口。 |
+| POST `/v0/management/ark-upstreams/:provider/refresh-quota` | 用绑定的管理凭据更新个人套餐和 AFP 窗口。 |
+| POST `/v0/management/ark-upstreams/:provider/sync-official-rates` | 手动核验并发布当前官方费率，和启动及每 24 小时检查共用同一流程。 |
+
 ## 用量历史
 
 | 方法与路径 | 主要返回字段 |
@@ -59,7 +84,7 @@ curl -NsS -X POST "$BASE_URL/v1/responses" \
 | `from`、`to` | RFC 3339 时间，必须带时区，例如 `2026-11-18T00:00:00+08:00`。起点包含、终点不包含；默认截至当前时间的过去 24 小时，最长 400 天。 |
 | `provider`、`tenant`、`client`、`model` | 按提供商、租户 ID、用户 ID、模型过滤。当前提供商的 ID 取自 `GET /v0/management/provider-overview` 的 `providers[].id`。 |
 | `outcome` | 请求结果：`succeeded`、`failed`、`rejected`、`canceled`、`imported`、`pending`。 |
-| `billing_status`、`unit` | 按结算状态、计费单位过滤。例如 `billing_status=pending`，单位可用 `points`、`credits`、`CNY`。 |
+| `billing_status`、`unit` | 按结算状态、计费单位过滤。例如 `billing_status=pending`，单位可用 `points`、`credits`、`CNY`、`AFP`。 |
 | `bucket` | 汇总趋势粒度：`hour`、`day`、`month`。查询跨度超过 31 天时不能用 `hour`。 |
 | `limit`、`offset` | 明细分页。每页默认 50 行，可设 1–100；偏移量默认 0。 |
 
@@ -82,7 +107,7 @@ curl -sS -G "$BASE_URL/v0/management/usage-history/summary" \
 Invoke-RestMethod -Uri 'http://127.0.0.1:8317/v0/management/usage-history/summary' -Headers @{'X-Management-Key' = $env:CLIPROXY_MANAGEMENT_KEY}
 ```
 
-报表取数时，`timeline` 用于画趋势，`tenant_totals` 用于租户对比，`tenant_clients` 用于同一供应商下的用户对比。用户换租户后，历史按请求发生时的归属统计。缺失的 Token 可能返回 `null`，不要当作 0；积分、Credits 和人民币分开汇总。查询范围也不受仪表盘「3 小时 20 分」滚动窗口限制。
+报表取数时，`timeline` 用于画趋势，`tenant_totals` 用于租户对比，`tenant_clients` 用于同一供应商下的用户对比。用户换租户后，历史按请求发生时的归属统计。缺失的 Token 返回 `null`。积分、Credits、人民币和 AFP 分开汇总。查询范围由接口的时间参数决定。
 
 通过 `provider` 查询命名的额度池时，汇总按该额度池筛选。响应中 `tenant_clients[].provider` 保留历史记录里的提供商值，例如 `codex`。用户对比使用本次查询返回的记录，按用户和历史租户归属汇总。
 
