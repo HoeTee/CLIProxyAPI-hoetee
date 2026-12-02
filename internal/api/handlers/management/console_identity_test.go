@@ -112,7 +112,7 @@ func TestLoginBrandingSurvivesRestartAndLegacySave(t *testing.T) {
 		t.Fatal(err)
 	}
 	logo := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData.Bytes())
-	request(restart(), http.MethodPut, "/branding", `{"title":"Private Sidebar","logo":"`+logo+`","login_title":"Welcome","login_artwork":["HELLO","","WORLD"]}`, http.StatusOK)
+	request(restart(), http.MethodPut, "/branding", `{"title":"Private Sidebar","logo":"`+logo+`","login_title":"Welcome","login_logo":"`+logo+`","login_artwork":["HELLO","","WORLD"]}`, http.StatusOK)
 	legacy := request(restart(), http.MethodPut, "/legacy", `{"title":"Changed Sidebar","logo":"`+logo+`"}`, http.StatusOK)
 	if strings.Contains(legacy.Body.String(), "login_") {
 		t.Fatalf("legacy response exposed new fields: %s", legacy.Body)
@@ -131,5 +131,14 @@ func TestLoginBrandingSurvivesRestartAndLegacySave(t *testing.T) {
 	}
 	if public.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("public branding must bypass caches, got %q", public.Header().Get("Cache-Control"))
+	}
+	request(router, http.MethodPut, "/branding", `{"title":"Inherited Sidebar","logo":"","login_title":"","login_logo":"","login_artwork":["","",""]}`, http.StatusOK)
+	public = request(restart(), http.MethodGet, "/public", "", http.StatusOK)
+	if err := json.Unmarshal(public.Body.Bytes(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["login_title"]) != `""` || string(fields["login_logo"]) != `""` ||
+		string(fields["login_artwork"]) != `["","",""]` {
+		t.Fatalf("cleared login branding returned after restart: %s", public.Body)
 	}
 }

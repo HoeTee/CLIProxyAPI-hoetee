@@ -339,8 +339,8 @@ type RemoteManagement struct {
 type ConsoleBranding struct {
 	Title        string    `yaml:"title" json:"title"`
 	Logo         string    `yaml:"logo" json:"logo"`
-	LoginTitle   string    `yaml:"login-title,omitempty" json:"login_title"`
-	LoginLogo    string    `yaml:"login-logo,omitempty" json:"login_logo"`
+	LoginTitle   string    `yaml:"login-title" json:"login_title"`
+	LoginLogo    string    `yaml:"login-logo" json:"login_logo"`
 	LoginArtwork [3]string `yaml:"login-artwork,omitempty" json:"login_artwork"`
 }
 
