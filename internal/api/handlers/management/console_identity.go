@@ -2,8 +2,8 @@ package management
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
+	"github.com/MoeForge/moego/base64"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"

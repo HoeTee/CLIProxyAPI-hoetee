@@ -158,6 +158,28 @@ async function run(browser) {
   await screenshot(phone, "phone-filtered-users-restored");
   console.log("Phone user edits preserved filters, focus, and scroll");
 
+  const movedUser = user("14").getByRole("button", {name: "Edit", exact: true});
+  await movedUser.evaluate(node => node.scrollIntoView({block: "center", behavior: "instant"}));
+  const beforeMove = await usersTable.evaluate(readScroll);
+  await movedUser.click();
+  const moveSheet = phone.getByRole("dialog");
+  await moveSheet.locator('[name="tenant_id"]').selectOption("other");
+  const moveWrite = phone.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/clients/fixture-14"));
+  await moveSheet.getByRole("button", {name: "Save", exact: true}).click();
+  assert.equal((await moveWrite).status(), 200);
+  await moveSheet.waitFor({state: "hidden"});
+  await user("14").waitFor({state: "detached"});
+  await phone.waitForFunction(() => {
+    const focus = document.activeElement;
+    const {top, bottom} = focus.getBoundingClientRect();
+    return focus.hasAttribute("data-console-user-edit") && top >= 0 && bottom <= innerHeight;
+  });
+  assert.deepEqual(await usersTable.evaluate(readScroll), beforeMove);
+  assert.equal(await tenant.inputValue(), "team");
+  assert.equal(await search.inputValue(), "Fixture User 1");
+  await screenshot(phone, "phone-focus-after-tenant-move");
+  console.log("Moving a user out of the filter restored focus to a visible row");
+
   await user("15").getByRole("button", {name: "Edit", exact: true}).click();
   const userEditor = phone.getByRole("dialog");
   await userEditor.locator(".console-quota-navigation select").selectOption("deepseek");

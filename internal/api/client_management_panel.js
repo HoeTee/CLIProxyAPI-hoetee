@@ -21,6 +21,14 @@ function PanelClientsPage() {
   const [bulkBusy, setBulkBusy] = y.useState(false);
   const removalLock = y.useRef(false);
   const searchField = y.useRef(null);
+  const usersList = y.useRef(null);
+  const editorFallback = y.useCallback(() => {
+    const visibleEdit = Array.from(usersList.current?.querySelectorAll("[data-console-user-edit]:enabled") || []).find(button => {
+      const {top, bottom} = button.getBoundingClientRect();
+      return top >= 0 && bottom <= window.innerHeight;
+    });
+    return visibleEdit || usersList.current || searchField.current;
+  }, []);
   function openEditor(client, event) {
     event.currentTarget.focus({preventScroll: true});
     setSaveError("");
@@ -55,8 +63,8 @@ function PanelClientsPage() {
       setBusy(false);
     }
   }
-  const controls = (label, onClick, disabled = false) => create("button", {
-    type: "button", className: "console-button", disabled: busy || bulkBusy || !connected || disabled, onClick
+  const controls = (label, onClick, disabled = false, attributes) => create("button", {
+    type: "button", className: "console-button", disabled: busy || bulkBusy || !connected || disabled, onClick, ...attributes
   }, label);
   const visibleClients = (clients.data?.clients || []).filter(client => (!tenant || (client.tenant_id || "default") === tenant) &&
     [client.id, client.display_name].join(" ").toLowerCase().includes(search.toLowerCase()));
@@ -124,7 +132,7 @@ function PanelClientsPage() {
     editor && create(PanelClientEditor, {key: editor.client.id ?? "new", client: editor.client, open: editor.open,
       tenants: tenants.data?.tenants || [], providers: assignableProviders, quotaProviders: managedProviders, busy,
       disabled: busy || bulkBusy || !connected || !tenants.data || !catalog.runtime.data || catalog.error, error: saveError,
-      fallbackFocus: searchField, close: closeEditor, save: body => mutate(() => editor.client.id
+      fallbackFocus: editorFallback, close: closeEditor, save: body => mutate(() => editor.client.id
         ? op.patch("/clients/" + encodeURIComponent(editor.client.id), {...body, expected_revision: clients.data?.revision})
         : op.post("/clients", {...body, expected_revision: clients.data?.revision}), true)}),
     clients.data?.clients?.length === 0 && create(PanelNote, null, consoleText("users.empty")),
@@ -147,7 +155,7 @@ function PanelClientsPage() {
     showBulk && selectedRows.length > 0 && create(PanelBulkProviderEditor, {rows: selectedRows, providers: catalog.providers,
       revision: clients.data?.revision, disabled: busy || !connected || catalog.pending || catalog.error,
       refresh: clients.refresh, onBusy: setBulkBusy, close: resetBulk}),
-    create("div", {className: "console-table-wrap"}, create("table", {className: "console-table", "aria-label": consoleText("users.list")},
+    create("div", {className: "console-table-wrap"}, create("table", {ref: usersList, tabIndex: -1, className: "console-table", "aria-label": consoleText("users.list")},
       create("thead", null, create("tr", null, create("th", {scope: "col"},
         create("input", {type: "checkbox", checked: !!pageRows.length && pageRows.every(row => checked.has(row.id)), disabled: busy || bulkBusy || !pageRows.length,
           "aria-label": consoleText("users.bulkSelectPage"), onChange: event => toggleRows(pageRows, event.target.checked)})),
@@ -165,7 +173,7 @@ function PanelClientsPage() {
           create("td", {"data-label": consoleText("users.providerAccess")}, allowed),
           create("td", {"data-label": consoleText("users.status")}, create("span", {className: "console-chip"}, client.disabled ? consoleText("users.disabled") : consoleText("users.enabled"))),
           create("td", {"data-label": consoleText("users.actions")}, create("div", {className: "console-toolbar"},
-            controls(consoleText("users.edit"), event => openEditor(client, event), importOpen),
+            controls(consoleText("users.edit"), event => openEditor(client, event), importOpen, {"data-console-user-edit": true}),
             controls(client.disabled ? consoleText("users.enable") : consoleText("users.disable"), () => mutate(() => op.patch(path, {disabled: !client.disabled, expected_revision: clients.data?.revision}))),
             controls(consoleText("users.rotateKey"), () => {if (window.confirm(consoleText("users.rotateConfirm", {user: client.display_name || client.id}))) void mutate(() => op.post(path + "/rotate", {expected_revision: clients.data?.revision}));}, importOpen),
             controls(consoleText("users.remove"), () => removeUsers([client]), !clients.data?.revision))));

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tidwall/gjson"
+	gjson "github.com/MoeForge/moego/ojson"
 )
 
 func TestPlanChatAdaptationPreservesToolHistory(t *testing.T) {
@@ -31,6 +31,22 @@ func TestPlanResponsesPreviewRequirements(t *testing.T) {
 	}
 	if _, err := PreparePlanRequest([]byte(`{"model":"m","input":[],"stream":true,"store":false}`), "m", "openai-response"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanResponsesSearchSendsApproximateTypeOnly(t *testing.T) {
+	raw := []byte(`{"model":"m","store":false,"stream":true,"request_country":"CN","tools":[{"type":"web_search"},{"type":"web_search","user_location":{"type":"approximate","city":"Shanghai","region":"Shanghai","country":"CN","timezone":"Asia/Shanghai","extension":"sensitive"}}],"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"web_search","user_location":null}]}]}`)
+	out, err := PreparePlanRequest(raw, "m", "openai-response")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"tools.0.user_location", "tools.1.user_location", "input.0.tools.0.user_location"} {
+		if got := gjson.GetBytes(out, path).Raw; got != `{"type":"approximate"}` {
+			t.Errorf("%s = %s", path, got)
+		}
+	}
+	if gjson.GetBytes(out, "request_country").Exists() {
+		t.Error("request_country reached public Responses")
 	}
 }
 

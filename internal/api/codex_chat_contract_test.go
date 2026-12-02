@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	gjson "github.com/MoeForge/moego/ojson"
 	configaccess "github.com/router-for-me/CLIProxyAPI/v7/internal/access/config_access"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -23,7 +24,6 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
-	"github.com/tidwall/gjson"
 	"gopkg.in/yaml.v3"
 )
 
@@ -80,6 +80,14 @@ func testManagedCodexChatHTTPContract(t *testing.T, free bool) {
 		if err != nil {
 			t.Error(err)
 			return
+		}
+		if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-Ip") != "" ||
+			r.Header.Get("X-Forwarded-Country") != "" || gjson.GetBytes(raw, "request_country").Exists() {
+			t.Error("managed Chat forwarded structured location or client origin headers")
+		}
+		if !gjson.GetBytes(raw, "input").IsArray() || gjson.GetBytes(raw, "messages").Exists() ||
+			gjson.GetBytes(raw, "reasoning.effort").Str != "low" {
+			t.Error("managed Chat payload rules did not run on the translated Responses input")
 		}
 		prompt := gjson.GetBytes(raw, "input.#(role==\"user\").content").String()
 		observed.Store(prompt, string(raw))
@@ -157,6 +165,10 @@ plugins:
 		t.Fatal(err)
 	}
 	cfg.AuthDir = filepath.Join(dir, "auths")
+	cfg.Payload.Override = []config.PayloadRule{{
+		Models: []config.PayloadModelRule{{Name: model, Protocol: "codex", FromProtocol: "openai", Exist: []string{"input"}}},
+		Params: map[string]any{"reasoning.effort": "low"},
+	}}
 	if err := cfg.ValidateClients(); err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +179,9 @@ plugins:
 	manager.SetRoundTripperProvider(fixture)
 	auth := &coreauth.Auth{ID: account, Provider: "codex", Status: coreauth.StatusActive, Metadata: map[string]any{
 		"access_token": "fixture-upstream", "account_id": "fixture-scope",
-	}}
+	}, Attributes: map[string]string{"header:X-Real-IP": "192.0.2.15"}}
 	if free {
-		auth.Attributes = map[string]string{"plan_type": "free"}
+		auth.Attributes["plan_type"] = "free"
 	}
 	if _, err := manager.Register(context.Background(), auth); err != nil {
 		t.Fatal(err)
@@ -200,6 +212,8 @@ plugins:
 		}
 		r.Header.Set("Authorization", "Bearer "+key)
 		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Forwarded-For", "192.0.2.14")
+		r.Header.Set("X-Forwarded-Country", "FR")
 		res, err := proxy.Client().Do(r)
 		if err != nil {
 			t.Fatal(err)
@@ -237,7 +251,7 @@ plugins:
 		}
 	})
 	t.Run("nonstream", func(t *testing.T) {
-		status, out := send(t, `{"model":"gpt-6.1-sol","messages":[{"role":"developer","content":"Use the requested format"},{"role":"user","content":"hello"}],"max_tokens":24,"max_completion_tokens":41,"response_format":{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":{"type":"object","properties":{},"additionalProperties":false}}}}`)
+		status, out := send(t, `{"model":"gpt-6.1-sol","request_country":"FR","messages":[{"role":"developer","content":"Use the requested format"},{"role":"user","content":"hello"}],"max_tokens":24,"max_completion_tokens":41,"response_format":{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":{"type":"object","properties":{},"additionalProperties":false}}}}`)
 		if status != http.StatusOK {
 			t.Fatalf("HTTP %d: %s", status, out)
 		}

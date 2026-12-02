@@ -153,7 +153,7 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 		{"className:km.title,children:e(`title.login`)", "className:km.title,children:branding.login_title||e(`title.login`)"},
 		{"ariaLabel:l,confirmClose:u,children:d}){let{t:f}=V(),p=", "ariaLabel:l,confirmClose:u,children:d,fallbackFocus}){let{t:f}=V(),p="},
 		{"b.current=null,e&&t()},_T))", "b.current=null,e&&t()},window.matchMedia(`(prefers-reduced-motion: reduce)`).matches?0:_T))"},
-		{"e||h||(T.current?.focus(),T.current=null)},[h,e])", "e||h||((T.current?.isConnected?T.current:fallbackFocus?.current)?.focus({preventScroll:!0}),T.current=null)},[h,e,fallbackFocus])"},
+		{"e||h||(T.current?.focus(),T.current=null)},[h,e])", "e||h||((T.current?.isConnected?T.current:fallbackFocus?.())?.focus({preventScroll:!0}),T.current=null)},[h,e,fallbackFocus])"},
 		{"(0,H.jsxs)(`div`,{className:`sidebar-brand`,title:`CLI Proxy API Management Center`,children:[(0,H.jsx)(`img`,{src:x,alt:`CPAMC logo`,className:`sidebar-brand-logo`}),re&&(0,H.jsxs)(`span`,{className:`sidebar-brand-text`,children:[(0,H.jsx)(`span`,{className:`sidebar-brand-title`,children:L}),(0,H.jsx)(`span`,{className:`sidebar-brand-subtitle`,children:e(`sidebar.subtitle`)})]})]})", "(0,H.jsx)(ConsoleSidebarBrand,{logo:x,title:L,subtitle:e(`sidebar.subtitle`),expanded:re})"},
 		{"return e===`source`?`source`:`visual`}function dB", "return e===`visual`?`visual`:`source`}function dB"},
 		{"(0,H.jsxs)(`div`,{className:E9.toolbar,\"data-reveal\":!0,children:[x===`visual`", "(0,H.jsxs)(PanelAdvancedSettings,{field:r,children:[(0,H.jsxs)(`div`,{className:E9.toolbar,\"data-reveal\":!0,children:[x===`visual`"},
