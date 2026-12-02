@@ -14,7 +14,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -128,8 +127,8 @@ type Runtime struct {
 	RateAt func(time.Time) (Rate, bool)
 
 	mu           sync.RWMutex
-	observations map[[32]byte]Observation
-	refreshes    singleflight.Group
+	observations map[[32]byte]*quotaObservation
+	refreshWake  chan struct{}
 }
 
 func credentials(s Settings) (ak, sk string, key [32]byte) {
@@ -141,7 +140,10 @@ func (r *Runtime) Observation(s Settings) Observation {
 	_, _, key := credentials(s)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.observations[key]
+	if state := r.observations[key]; state != nil {
+		return state.observation
+	}
+	return Observation{}
 }
 
 func (r *Runtime) Status(s Settings, at time.Time) (Observation, string) {
@@ -153,30 +155,6 @@ func (r *Runtime) Status(s Settings, at time.Time) (Observation, string) {
 		return o, "fresh"
 	default:
 		return o, "stale"
-	}
-}
-
-func (r *Runtime) Refresh(ctx context.Context, s Settings, client *http.Client) error {
-	ak, sk, key := credentials(s)
-	result := r.refreshes.DoChan(string(key[:]), func() (any, error) {
-		o, err := readObservation(ctx, client, ak, sk)
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.observations == nil {
-			r.observations = make(map[[32]byte]Observation)
-		}
-		if err != nil {
-			o = r.observations[key]
-			o.LastError = err.Error()
-		}
-		r.observations[key] = o
-		return nil, err
-	})
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case reply := <-result:
-		return reply.Err
 	}
 }
 

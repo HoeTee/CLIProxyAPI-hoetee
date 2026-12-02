@@ -18,6 +18,8 @@ Use the existing official rate store and DeepSeek extractor configuration. Verif
 
 In SQLite, reserve one image against the user's calendar-month allocation in Asia/Shanghai. Apply fresh upstream daily and monthly limits, including in-flight local usage and charges completed after collection. Display weekly and five-hour observations for reference. A fresh confirmed inactive or mismatched plan blocks generation. The default `deny` policy blocks on unavailable or stale observations. Explicit `allow` keeps the local allocation in force and records pending settlement when plan identity is unverified.
 
+Renew each quota snapshot before its configured TTL ends. Start the read one third of the TTL early, with a maximum lead of 30 seconds. Recheck at an earlier applicable plan or quota reset boundary. Automatic checks and a simultaneous manual refresh share one in-flight read per account and credential. A failed read leaves the previous snapshot's expiry intact. The next automatic attempt waits one minute. A configuration reload recomputes the schedule, and a changed account or management credential needs its own verified snapshot.
+
 Store the reservation and its billing projection in one database transaction. A definite upstream rejection releases the reservation before another credential can try the request. Ambiguous delivery or an invalid result stays pending and stops retries. The terminal update accepts one observation per gateway execution. An explicitly reported zero and a successful output have distinct completed charges. Provider, client, and captured tenant attribution drive Usage History and Usage Dashboard queries.
 
 ## Consequences
@@ -27,5 +29,6 @@ The gateway can admit only a known per-output price. A successful managed reques
 ## Evidence
 
 - [Controlled gateway fixture](../../internal/api/ark_seedream_e2e_test.go)
+- [Controlled-clock quota renewal](../../internal/api/server_ark_quota_refresh_test.go)
 - [Ark visual model integration](https://console.volcengine.com/ark/region:cn-beijing/docs/agent-plan-personal-visual-models)
 - [Personal AFP rate rules](https://console.volcengine.com/ark/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules)

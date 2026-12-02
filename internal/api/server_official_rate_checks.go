@@ -61,24 +61,30 @@ func (s *Server) StartOfficialRateChecks(ctx context.Context, currentConfig func
 }
 
 func (s *Server) refreshArkPlan(ctx context.Context, currentConfig func() *config.Config) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	runOfficialRateCheck(ctx, ticker.C, func(ctx context.Context) {
+	wake := s.arkRuntime.RefreshWake()
+	for ctx.Err() == nil {
 		cfg := currentConfig()
-		if cfg == nil || cfg.Home.Enabled {
-			return
-		}
-		client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
-		now := time.Now()
-		for _, entry := range cfg.OpenAICompatibility {
-			if entry.Disabled || entry.ArkPlan == nil {
-				continue
+		next := time.Now().Add(time.Minute)
+		if cfg != nil && !cfg.Home.Enabled {
+			client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
+			for _, entry := range cfg.OpenAICompatibility {
+				if entry.Disabled || entry.ArkPlan == nil {
+					continue
+				}
+				due := s.arkRuntime.RefreshIfDue(ctx, *entry.ArkPlan, client)
+				if !due.IsZero() && due.Before(next) {
+					next = due
+				}
 			}
-			if _, state := s.arkRuntime.Status(*entry.ArkPlan, now); state != "fresh" {
-				_ = s.arkRuntime.Refresh(ctx, *entry.ArkPlan, client)
-			}
 		}
-	})
+		timer := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 }
 
 func (s *Server) checkArkRates(ctx context.Context, currentConfig func() *config.Config) {
