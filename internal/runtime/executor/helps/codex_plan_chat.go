@@ -1,11 +1,11 @@
 package helps
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
-	"github.com/tidwall/gjson"
+	"github.com/MoeForge/moego/json"
+	gjson "github.com/MoeForge/moego/ojson"
 )
 
 func preparePlanChatRequest(root gjson.Result, model string) ([]byte, error) {

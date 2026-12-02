@@ -63,7 +63,13 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	util.ApplyCustomHeadersFromAttrs(req, attrs)
+	if req.URL != nil && strings.HasSuffix(req.URL.Path, "/alpha/search") {
+		source := codexRequestHeaders(req.Context(), nil)
+		util.ApplyCustomHeadersFromAttrs(req, attrs, privateCodexHeaderSource(source))
+		helps.StripCodexOriginHeaders(req.Header)
+	} else {
+		util.ApplyCustomHeadersFromAttrs(req, attrs)
+	}
 	return nil
 }
 
@@ -282,13 +288,29 @@ func codexIdentityConfuseUUID(authID string, kind string, value string) string {
 }
 
 func applyCodexHeaders(r *http.Request, auth *cliproxyauth.Auth, token string, stream bool, cfg *config.Config, clientHeaders ...http.Header) {
-	var ginHeaders http.Header
-	if len(clientHeaders) > 0 && clientHeaders[0] != nil {
-		ginHeaders = clientHeaders[0]
-	} else if ginCtx, ok := r.Context().Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
-		ginHeaders = ginCtx.Request.Header
+	var headers http.Header
+	if len(clientHeaders) > 0 {
+		headers = clientHeaders[0]
 	}
-	applyCodexHeadersFromSources(r, auth, token, stream, cfg, ginHeaders)
+	applyCodexHeadersFromSources(r, auth, token, stream, cfg, codexRequestHeaders(r.Context(), headers))
+}
+
+func codexRequestHeaders(ctx context.Context, headers http.Header) http.Header {
+	if headers == nil {
+		if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
+			return ginCtx.Request.Header
+		}
+	}
+	return headers
+}
+
+func privateCodexHeaderSource(headers http.Header) http.Header {
+	if headers == nil {
+		return make(http.Header)
+	}
+	clean := headers.Clone()
+	helps.StripCodexOriginHeaders(clean)
+	return clean
 }
 
 // applyModelHeaderOverrides forces models.json config.override_header onto upstream headers.

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	gin "github.com/gin-gonic/gin"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v7/internal/client/claude/models"
@@ -29,6 +30,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
 	runtimehelps "github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executionregistry"
@@ -89,6 +91,7 @@ func (e *codexSearchCaptureExecutor) PrepareRequest(req *http.Request, a *auth.A
 	if strings.TrimSpace(token) != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	util.ApplyCustomHeadersFromAttrs(req, a.Attributes)
 	return nil
 }
 
@@ -1190,13 +1193,15 @@ func TestCodexAlphaSearchOptInAPIKeyUsesConfiguredEndpoint(t *testing.T) {
 			auth.AttributeAPIKey:           "codex-alpha-key",
 			auth.AttributeCodexAlphaSearch: "true",
 			"base_url":                     "https://codex.example.com/v1/",
+			"header:X-Real-IP":             "192.0.2.33",
+			"header:CF-IPCountry":          "XX",
 		},
 	}
 	if _, errRegister := server.handlers.AuthManager.Register(context.Background(), credential); errRegister != nil {
 		t.Fatalf("register Codex API key: %v", errRegister)
 	}
 
-	payload := `{"query":"golang","prompt_cache_key":"cache","prompt_cache_retention":"24h"}`
+	payload := `{"query":"golang in Paris","prompt_cache_key":"cache","prompt_cache_retention":"24h","request_country":"FR","user_location":{"city":"Paris"},"commands":{"search_query":[{"q":"Paris","request_country":"FR","user_location":{"country":"FR"}}]}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/alpha/search", strings.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer test-key")
 	rr := httptest.NewRecorder()
@@ -1214,13 +1219,31 @@ func TestCodexAlphaSearchOptInAPIKeyUsesConfiguredEndpoint(t *testing.T) {
 	if got := executor.request.Header.Get("Authorization"); got != "Bearer codex-alpha-key" {
 		t.Fatalf("Authorization = %q, want API key bearer", got)
 	}
+	for _, name := range []string{"X-Real-IP", "CF-IPCountry"} {
+		if executor.request.Header.Get(name) != "" {
+			t.Errorf("alpha search forwarded %s", name)
+		}
+	}
 	var upstreamBody map[string]json.RawMessage
 	if errUnmarshal := json.Unmarshal(executor.body, &upstreamBody); errUnmarshal != nil {
 		t.Fatalf("unmarshal upstream body: %v", errUnmarshal)
 	}
-	for _, field := range []string{"prompt_cache_key", "prompt_cache_retention"} {
+	for _, field := range []string{"prompt_cache_key", "prompt_cache_retention", "request_country", "user_location"} {
 		if _, exists := upstreamBody[field]; exists {
 			t.Fatalf("upstream body contains %s: %s", field, executor.body)
+		}
+	}
+	command := ojson.GetBytes(executor.body, "commands.search_query.0")
+	if command.Get("q").String() != "Paris" || command.Get("user_location").Exists() || command.Get("request_country").Exists() {
+		t.Errorf("alpha search command changed or leaked location: %s", command.Raw)
+	}
+	for _, bad := range []string{`null`, `{"commands":[]}`, `{"user_location":"Paris"}`, `{"commands":{"search_query":[{"q":"Paris","user_location":[]}]}}`} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/alpha/search", strings.NewReader(bad))
+		req.Header.Set("Authorization", "Bearer test-key")
+		rr := httptest.NewRecorder()
+		server.engine.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest || executor.httpCalls != 1 {
+			t.Errorf("malformed alpha search %s: HTTP %d, sends=%d", bad, rr.Code, executor.httpCalls)
 		}
 	}
 }

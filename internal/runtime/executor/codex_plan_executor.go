@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	gjson "github.com/MoeForge/moego/ojson"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
@@ -17,7 +18,6 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
-	"github.com/tidwall/gjson"
 )
 
 func officialPlanAuth(auth *coreauth.Auth) bool {
@@ -28,16 +28,31 @@ func officialPlanAuth(auth *coreauth.Auth) bool {
 	return ok || auth.Attributes["connection_type"] == codexauth.PlanConnectionType
 }
 
+func (e *CodexExecutor) prepareManagedCodexBody(req coreexecutor.Request, opts coreexecutor.Options) ([]byte, error) {
+	raw := opts.OriginalRequest
+	if len(raw) == 0 {
+		raw = req.Payload
+	}
+	body, err := helps.PreparePlanRequest(raw, req.Model, opts.SourceFormat.String())
+	if err != nil {
+		return nil, err
+	}
+	final := helps.ApplyPayloadConfigWithRequest(e.cfg, req.Model, sdktranslator.FormatCodex.String(), opts.SourceFormat.String(), "", body, body,
+		helps.PayloadRequestedModel(opts, req.Model), helps.PayloadRequestPath(opts), opts.Headers)
+	if !bytes.Equal(final, body) {
+		if err := helps.ValidatePlanPayloadRules(final, req.Model, opts.SourceFormat == sdktranslator.FormatOpenAI); err != nil {
+			return nil, fmt.Errorf("invalid managed Codex payload after configured rules: %w", err)
+		}
+	}
+	return final, nil
+}
+
 func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*http.Request, *http.Client, []byte, error) {
 	if !officialPlanAuth(auth) && helps.MonitoredCodexOAuth(e.cfg, auth) {
 		if opts.Alt != "" || isCodexOpenAIImageRequest(opts) {
 			return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: "monitored Codex OAuth supports the Responses and Chat text endpoints"}
 		}
-		raw := opts.OriginalRequest
-		if len(raw) == 0 {
-			raw = req.Payload
-		}
-		body, err := helps.PreparePlanRequest(raw, req.Model, opts.SourceFormat.String())
+		body, err := e.prepareManagedCodexBody(req, opts)
 		if err != nil {
 			return nil, nil, nil, coreauth.NewRequestScopedError(err.Error(), http.StatusBadRequest)
 		}
@@ -46,12 +61,13 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 			return nil, nil, nil, err
 		}
 		token, _ := auth.Metadata["access_token"].(string)
-		applyCodexHeaders(r, auth, token, true, e.cfg, opts.Headers)
+		applyCodexHeadersFromSources(r, auth, token, true, e.cfg, privateCodexHeaderSource(codexRequestHeaders(ctx, opts.Headers)))
 		scope, _ := auth.Metadata["account_id"].(string)
 		r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 		r.Header.Set("ChatGPT-Account-ID", strings.TrimSpace(scope))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Accept", "text/event-stream")
+		helps.StripCodexOriginHeaders(r.Header)
 		client := helps.WithoutRedirects(helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0))
 		return r, client, body, nil
 	}
@@ -65,11 +81,7 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 	if opts.SourceFormat != sdktranslator.FormatOpenAI && opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
 		return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: "official Plan supports Responses and the documented Chat adapter"}
 	}
-	raw := opts.OriginalRequest
-	if len(raw) == 0 {
-		raw = req.Payload
-	}
-	body, err := helps.PreparePlanRequest(raw, req.Model, opts.SourceFormat.String())
+	body, err := e.prepareManagedCodexBody(req, opts)
 	if err != nil {
 		return nil, nil, nil, coreauth.NewRequestScopedError(err.Error(), http.StatusBadRequest)
 	}
@@ -99,6 +111,7 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "text/event-stream")
 	r.Header.Set("Authorization", "Bearer "+token)
+	helps.StripCodexOriginHeaders(r.Header)
 	return r, client, body, nil
 }
 

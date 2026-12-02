@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
 	claudemodels "github.com/router-for-me/CLIProxyAPI/v7/internal/client/claude/models"
@@ -267,30 +268,6 @@ func (s *Server) codexAlphaSearchSelectionModel(ctx context.Context, c *gin.Cont
 	return model, nil
 }
 
-func sanitizeCodexAlphaSearchBody(body []byte) []byte {
-	var payload map[string]json.RawMessage
-	if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil || payload == nil {
-		return body
-	}
-
-	removed := false
-	for _, field := range []string{"prompt_cache_key", "prompt_cache_retention"} {
-		if _, exists := payload[field]; exists {
-			delete(payload, field)
-			removed = true
-		}
-	}
-	if !removed {
-		return body
-	}
-
-	sanitizedBody, errMarshal := json.Marshal(payload)
-	if errMarshal != nil {
-		return body
-	}
-	return sanitizedBody
-}
-
 // rewriteCodexAlphaSearchModel replaces the top-level model field with the
 // credential-resolved upstream model before the request is forwarded.
 func rewriteCodexAlphaSearchModel(body []byte, upstreamModel string) []byte {
@@ -299,28 +276,14 @@ func rewriteCodexAlphaSearchModel(body []byte, upstreamModel string) []byte {
 		return body
 	}
 
-	var payload map[string]json.RawMessage
-	if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil || payload == nil {
+	doc := ojson.NewDoc(body)
+	if model := doc.Get("model"); !model.Exists() || model.Str == upstreamModel {
 		return body
 	}
-	if _, exists := payload["model"]; !exists {
+	if err := doc.Set("model", upstreamModel); err != nil {
 		return body
 	}
-
-	modelJSON, errMarshalModel := json.Marshal(upstreamModel)
-	if errMarshalModel != nil {
-		return body
-	}
-	if string(payload["model"]) == string(modelJSON) {
-		return body
-	}
-
-	payload["model"] = modelJSON
-	rewrittenBody, errMarshal := json.Marshal(payload)
-	if errMarshal != nil {
-		return body
-	}
-	return rewrittenBody
+	return doc.Bytes()
 }
 
 func homeSelectionAttemptContext(ctx context.Context, selection *auth.HomeDispatchSelection) (context.Context, func(), error) {
@@ -339,26 +302,27 @@ func (s *Server) codexAlphaSearch(c *gin.Context) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 16<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<20))
 	if err != nil {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(err, http.StatusBadRequest), gin.H{"error": "Failed to read search request"})
 		return
 	}
 
-	var routing struct {
-		ID    string `json:"id"`
-		Model string `json:"model"`
+	upstreamRequestBody, err := helps.PrepareCodexAlphaSearchBody(body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
-	_ = json.Unmarshal(body, &routing)
-	upstreamRequestBody := sanitizeCodexAlphaSearchBody(body)
+	routing := ojson.ParseBytes(upstreamRequestBody)
+	requestedModel := strings.TrimSpace(routing.Get("model").Str)
 
 	selectionHeaders := c.Request.Header.Clone()
-	if sessionID := strings.TrimSpace(routing.ID); sessionID != "" {
+	if sessionID := strings.TrimSpace(routing.Get("id").Str); sessionID != "" {
 		selectionHeaders.Set("X-Session-ID", sessionID)
 	}
 	ctx := context.WithValue(c.Request.Context(), "gin", c)
 	ctx = handlers.EnrichContextWithSessionHierarchy(ctx, selectionHeaders, body, nil)
-	selectionModel, errRoute := s.codexAlphaSearchSelectionModel(ctx, c, body, strings.TrimSpace(routing.Model))
+	selectionModel, errRoute := s.codexAlphaSearchSelectionModel(ctx, c, body, requestedModel)
 	if errRoute != nil {
 		log.WithError(errRoute).Warn("codex alpha search: model router returned an unsupported target")
 		c.JSON(clienterror.HTTPStatusFromErrorOr(errRoute, http.StatusServiceUnavailable), gin.H{"error": errRoute.Error()})
@@ -430,7 +394,7 @@ func (s *Server) codexAlphaSearch(c *gin.Context) {
 	errMissingBaseURL := errors.New("Codex Alpha Search API key base URL unavailable")
 	routeModel := strings.TrimSpace(selectionModel)
 	if routeModel == "" {
-		routeModel = strings.TrimSpace(routing.Model)
+		routeModel = requestedModel
 	}
 	performRequest := func(current *auth.Auth) (*http.Response, error) {
 		headers := baseHeaders.Clone()
@@ -458,6 +422,7 @@ func (s *Server) codexAlphaSearch(c *gin.Context) {
 		if errRequest != nil {
 			return nil, errRequest
 		}
+		helps.StripCodexOriginHeaders(req.Header)
 		authType, authValue := current.AccountInfo()
 		helps.RecordAPIRequest(ctx, s.cfg, helps.UpstreamRequestLog{
 			URL:       upstreamURL,
