@@ -31,11 +31,11 @@ var codexOAuthPanelPatches = []struct{ marker, replacement string }{
 	},
 	{
 		"onOpenPrefixProxyEditor:He,onDelete:fe",
-		"onOpenPrefixProxyEditor:e=>oauthProviderFiles([e]).length?o(`/auth-files?credential=${encodeURIComponent(e.source_auth_id||e.id||e.name)}`):He(e),onDelete:fe",
+		"onOpenPrefixProxyEditor:(file,event)=>{if(!oauthEditor.show(file,event))He(file)},onDelete:fe",
 	},
 	{
 		"function Bj(){let{t:e}=V()",
-		"function Bj({oauthDirectory}){let protectedRows=oauthDirectory.files.filter(file=>file.protected);let{t:e}=V()",
+		"function Bj({oauthDirectory}){let oauthEditor=useOAuthCredentialEditor(oauthDirectory),protectedRows=oauthDirectory.files.filter(file=>file.protected);let{t:e}=V()",
 	},
 	{
 		"onFilesMutated:(0,y.useCallback)(e=>rj(P,e),[P])}),we=Cee(F)",
@@ -47,7 +47,7 @@ var codexOAuthPanelPatches = []struct{ marker, replacement string }{
 	},
 	{
 		"onUpload:ue,onRefresh:()=>void ot()}),(0,H.jsx)(`input`,{ref:le,type:`file`",
-		"onUpload:ue,onRefresh:()=>void Promise.all([ot(),oauthDirectory.refresh()])}),(0,H.jsx)(OAuthSavedProviders,{directory:oauthDirectory}),(0,H.jsx)(`input`,{ref:le,type:`file`",
+		"onUpload:ue,onRefresh:()=>void Promise.all([ot(),oauthDirectory.refresh()])}),(0,H.jsx)(OAuthConnectLink,{}),(0,H.jsx)(OAuthProtectedConnections,{directory:oauthDirectory,onSettings:oauthEditor.show}),oauthEditor.editor&&(0,H.jsx)(OAuthProviderProfileForm,{...oauthEditor.editor,directory:oauthDirectory,close:oauthEditor.close},oauthEditor.editor.file.id),(0,H.jsx)(`input`,{ref:le,type:`file`",
 	},
 	{
 		"totalCount:F.length,activeCount:Tt,problemCount:Et,loading:R",
@@ -60,6 +60,10 @@ var codexOAuthPanelPatches = []struct{ marker, replacement string }{
 	{
 		"L.secondary&&(0,H.jsx)(`p`,{className:pA.fileName,title:L.fullName,children:L.secondary}),!r&&I",
 		"L.secondary&&(0,H.jsx)(`p`,{className:pA.fileName,title:L.fullName,children:L.secondary}),(0,H.jsx)(AuthFileProviderLabel,{file:n}),!r&&I",
+	},
+	{
+		"onClick:()=>g(n),className:pA.iconButton,title:t(`auth_files.prefix_proxy_button`)",
+		"onClick:event=>g(n,event),className:pA.iconButton+` console-auth-gear`,...oauthGearAttributes(n,t(`auth_files.prefix_proxy_button`))",
 	},
 	{
 		"function RM(){let{t:e}=V(),",

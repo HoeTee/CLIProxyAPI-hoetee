@@ -1,6 +1,6 @@
 consoleRegisterRows({
-  "oauth.globalRules": ["Advanced: shared OAuth model rules", "高级：OAuth 共享模型规则", "進階：OAuth 共用模型規則", "Дополнительно: общие правила моделей OAuth"],
-  "oauth.globalRulesHelp": ["These legacy rules apply to an OAuth protocol. Configure each provider above for its own name, prefix and model exclusions.", "这些现有规则作用于 OAuth 协议。各提供商的名称、前缀与排除模型请在上方单独配置。", "這些現有規則作用於 OAuth 協議。各供應商名稱、前綴與排除模型請在上方個別設定。", "Эти правила действуют на протокол OAuth. Имя, префикс и исключения отдельного поставщика задаются выше."],
+  "oauth.globalRules": ["OAuth shared model rules", "OAuth 共享模型规则", "OAuth 共用模型規則", "Общие правила моделей OAuth"],
+  "oauth.globalRulesHelp": ["Aliases and exclusions here apply to all OAuth credentials in the selected channel.", "此处的别名和排除规则应用于所选渠道中的全部 OAuth 凭证。", "此處的別名和排除規則套用至所選管道中的所有 OAuth 憑證。", "Псевдонимы и исключения действуют для всех учётных данных OAuth выбранного канала."],
   "oauth.quotaNotAvailable": ["Local quota allocation is unavailable for this protocol.", "此协议暂不支持本地额度分配。", "此協議暫不支援本機額度分配。", "Для этого протокола локальные квоты недоступны."],
   "oauth.legacyPlanConnections": ["Legacy Plan connections", "旧 Plan 连接", "舊 Plan 連線", "Прежние подключения Plan"],
   "oauth.legacyPlanReadOnly": ["Existing Plan connections are retained here. Use the OAuth sign-in above for new named providers.", "现有 Plan 连接在此保留展示。新增命名提供商请使用上方 OAuth 接入。", "現有 Plan 連線在此保留顯示。新增命名供應商請使用上方 OAuth 接入。", "Существующие подключения Plan сохранены. Для новых именованных поставщиков используйте OAuth выше."],

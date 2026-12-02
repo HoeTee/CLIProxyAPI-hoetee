@@ -69,7 +69,13 @@ consoleRegisterRows({
 
 consoleRegisterRows({
   "settings.source": ["Configuration source", "配置源文件", "設定原始檔", "Файл конфигурации"],
-  "oauth.connect": ["Connect with OAuth", "接入 OAuth", "接入 OAuth", "Подключить через OAuth"],
+  "oauth.connect": ["Connect OAuth", "接入 OAuth", "接入 OAuth", "Подключить через OAuth"],
+  "oauth.credentialSettings": ["OAuth settings", "OAuth 设置", "OAuth 設定", "Настройки OAuth"],
+  "oauth.credentialScope": ["These exclusions apply to this credential.", "这些排除规则仅用于此凭证。", "這些排除規則僅用於此憑證。", "Исключения действуют для этой учётной записи."],
+  "oauth.protectedConnections": ["Codex Plan connections", "Codex Plan 连接", "Codex Plan 連線", "Подключения Codex Plan"],
+  "oauth.advanced": ["Advanced options", "高级选项", "進階選項", "Дополнительные параметры"],
+  "oauth.vertexImport": ["Import Vertex service account", "导入 Vertex 服务账号", "匯入 Vertex 服務帳戶", "Импорт аккаунта Vertex"],
+  "oauth.vertexScope": ["Add a Google Cloud service account credential from a JSON file.", "通过 JSON 文件添加 Google Cloud 服务账号凭证。", "透過 JSON 檔案新增 Google Cloud 服務帳戶憑證。", "Добавьте учётные данные сервисного аккаунта Google Cloud из файла JSON."],
   "oauth.details": ["Connection details", "连接详情", "連線詳情", "Сведения о подключении"],
   "oauth.connectionUnavailable": ["Unavailable", "暂不可用", "暫不可用", "Недоступно"],
   "oauth.remove": ["Remove", "移除", "移除", "Удалить"],
@@ -88,9 +94,15 @@ consoleRegisterRows({
   "version.buildImage": ["Build-time image", "构建时镜像", "建置時映像", "Образ при сборке"],
   "version.commit": ["Build revision", "构建提交", "建置提交", "Ревизия сборки"],
   "version.buildDate": ["Build time", "构建时间", "建置時間", "Время сборки"],
-  "version.branding": ["Console appearance", "控制台标识", "主控台識別", "Оформление консоли"],
-  "version.title": ["Console title", "控制台标题", "主控台標題", "Название консоли"],
-  "version.logo": ["Logo", "图标", "圖示", "Логотип"],
+  "version.branding": ["Branding", "品牌标识", "品牌識別", "Оформление консоли"],
+  "version.title": ["Sidebar name", "侧栏名称", "側欄名稱", "Название в боковой панели"],
+  "version.logo": ["Console logo", "控制台图标", "主控台圖示", "Логотип консоли"],
+  "version.loginTitle": ["Login title", "登录标题", "登入標題", "Заголовок входа"],
+  "version.loginLogo": ["Login logo", "登录图标", "登入圖示", "Логотип входа"],
+  "version.loginLogoHint": ["Inherits the console logo. Upload a PNG or JPEG up to 256 KiB to use a separate image.", "默认沿用控制台图标。可上传最大 256 KiB 的 PNG 或 JPEG 作为独立图标。", "預設沿用主控台圖示。可上傳最大 256 KiB 的 PNG 或 JPEG 作為獨立圖示。", "По умолчанию используется логотип консоли. Для замены загрузите PNG или JPEG до 256 КиБ."],
+  "version.inheritLogo": ["Use console logo", "使用控制台图标", "使用主控台圖示", "Использовать логотип консоли"],
+  "version.loginArtwork": ["Login artwork", "登录页大字", "登入頁大字", "Надпись на экране входа"],
+  "version.artworkLine": ["Line {{number}}", "第 {{number}} 行", "第 {{number}} 行", "Строка {{number}}"],
   "version.logoHint": ["PNG or JPEG, up to 256 KiB", "PNG 或 JPEG，最大 256 KiB", "PNG 或 JPEG，最多 256 KiB", "PNG или JPEG, до 256 КиБ"],
   "version.logoInvalid": ["Choose a PNG or JPEG no larger than 256 KiB.", "请选择不超过 256 KiB 的 PNG 或 JPEG。", "請選擇不超過 256 KiB 的 PNG 或 JPEG。", "Выберите PNG или JPEG размером не более 256 КиБ."],
   "version.resetLogo": ["Use default logo", "恢复默认图标", "還原預設圖示", "Использовать стандартный логотип"],
@@ -98,6 +110,7 @@ consoleRegisterRows({
 });
 
 consoleRegisterRows({
+  "users.adjustQuota": ["Adjust quota", "调整额度", "調整額度", "Настроить квоту"],
   "users.applied": ["User configuration applied.", "用户配置已生效。", "使用者設定已生效。", "Настройки пользователя применены."],
   "users.saved": ["User configuration saved. Waiting for it to take effect.", "用户配置已保存，运行状态待确认。", "使用者設定已儲存，等待確認生效。", "Настройки пользователя сохранены. Применение ещё не подтверждено."],
   "users.saveFailed": ["Could not confirm the change. Check the current user state before retrying.", "未能确认操作生效。请核对当前用户状态后再试。", "無法確認操作已生效。請檢查目前的使用者狀態後再試。", "Не удалось подтвердить изменение. Проверьте текущее состояние пользователя перед повтором."],

@@ -31,7 +31,7 @@ const state = []; let index = 0, saved, result = false, deferred = null;
 const blank = new Proxy({}, {get: () => ''});
 const context = {Intl, URLSearchParams, AbortController, BigInt, console, Date, Map, Set, Object,
  window:{location:{hash:'#/usage-history'},history:{replaceState(a,b,url){context.window.location.hash=url;}}, addEventListener(){}, removeEventListener(){}},
- document:{}, Om:fn=>fn({connectionStatus:'connected'}),ng(){},Yi:'link',E9:blank,eN:blank,PN:blank,tN:blank,
+ document:{}, yT:'sheet', Om:fn=>fn({connectionStatus:'connected'}),ng(){},Yi:'link',E9:blank,eN:blank,PN:blank,tN:blank,
  FormData:class{constructor(form){this.form=form;}get(key){return this.form[key] ?? null;}getAll(key){return this.form[key] ?? []; }},
  y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
  useState(initial){const key=index++;if(!(key in state))state[key]=typeof initial==='function'?initial():initial;return[state[key],v=>{state[key]=typeof v==='function'?v(state[key]):v;}];},
@@ -98,11 +98,11 @@ async function main(){
  assert.equal(vm.runInContext('panelQuotaFieldReadOnly({id:"custom"},{name:"weekly-credits"})',context),false);
  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(panelPluginConfigPatch("codex-key-quota",{"weekly-credits":"9",enabled:true,custom:1}))',context)),{enabled:true,custom:1});
  reset();context.save=body=>{saved=body;};
- let editor=vm.runInContext('PanelClientEditor({client:{id:"alice",quotas:{codex:{"weekly-credits":"100"}}},tenants:[{id:"engineering",name:"研发"}],save})',context);
+ let editor=vm.runInContext('PanelClientEditor({open:true,quotaProviders:[],providers:[],client:{id:"alice",quotas:{codex:{"weekly-credits":"100"}}},tenants:[{id:"engineering",name:"研发"}],save})',context);
  walk(editor).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{display_name:' New Alice ',tenant_id:'engineering',note:' note '}});
  assert.equal(saved.display_name,'New Alice');assert.equal(saved.tenant_id,'engineering');assert.equal(saved.note,'note');assert.ok(!Object.hasOwn(saved,'quotas'),'identity editing changed quotas');
  assert.ok(!walk(editor).some(n=>n.type==='input'&&String(n.props.name).includes(':')),'identity editor still exposes quota input');
- reset();editor=vm.runInContext('PanelClientEditor({client:{id:"alice",allowed_providers:["codex-pool-deleted","codex"]},providers:[{id:"codex",name:"Codex"}],save})',context);
+ reset();editor=vm.runInContext('PanelClientEditor({open:true,quotaProviders:[],tenants:[],client:{id:"alice",allowed_providers:["codex-pool-deleted","codex"]},providers:[{id:"codex",name:"Codex"}],save})',context);
  walk(editor).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{display_name:'Alice',tenant_id:'engineering',provider:['codex']}});
  assert.deepEqual(Array.from(saved.allowed_providers),['codex-pool-deleted','codex'],'identity editing discarded a temporarily unregistered grant');
  reset();context.historySearch='';context.historyReads.length=0;context.overviewReads=0;

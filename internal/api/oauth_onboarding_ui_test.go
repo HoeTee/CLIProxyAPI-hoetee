@@ -19,12 +19,12 @@ func runOAuthOnboardingUIFixture(t *testing.T, fixture string) {
 const oauthOnboardingUIFixture = `
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 let hooks=[],index=0,effects=[],calls=[],saved=0,refreshed=0,read;
-const context={console,URLSearchParams,Intl,Date,BigInt,Set,Yi:'link',RM:'oauth-login',Bj:'auth-files',ti:'redirect',Vj:'card',U:'host-button',hA:'excluded-model-picker',Event,
+const context={console,URLSearchParams,Intl,Date,BigInt,Set,Yi:'link',RM:'oauth-login',Bj:'auth-files',ti:'redirect',Vj:'card',U:'host-button',hA:'excluded-model-picker',yT:'sheet',ys:'settings-icon',x:'default-logo',Event,Zf:value=>value,
  window:{addEventListener(){},removeEventListener(){},dispatchEvent(){},confirm:()=>true},
  consoleRegisterRows(){},consoleText:(key,params={})=>key+(params.provider?' '+params.provider:''),consoleNotify(){},useConsoleLocale(){},
- Om:fn=>fn({connectionStatus:'connected'}),dr:()=>({search:''}),Uy:value=>value,Hy:new Set(['codex','anthropic']),codexOAuthSessionMessage:(provider,message)=>message,
+ Om:fn=>fn({connectionStatus:'connected',apiBase:'http://gateway.test'}),dr:()=>({search:''}),Uy:value=>value,Hy:new Set(['codex','anthropic']),codexOAuthSessionMessage:(provider,message)=>message,
  y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
- useCallback:fn=>fn,
+ useCallback:fn=>fn,useId:()=> 'form-id',
  useState(initial){const key=index++;if(!(key in hooks))hooks[key]=typeof initial==='function'?initial():initial;return[hooks[key],value=>{hooks[key]=typeof value==='function'?value(hooks[key]):value}];},
  useRef(value){const key=index++;return hooks[key]??(hooks[key]={current:value})},
  useEffect(run,deps){const key=index++,old=hooks[key];if(!old||deps.some((value,i)=>!Object.is(value,old.deps[i])))effects.push(()=>{old?.cleanup?.();hooks[key]={deps,cleanup:run()}})}},
@@ -33,7 +33,7 @@ const context={console,URLSearchParams,Intl,Date,BigInt,Set,Yi:'link',RM:'oauth-
 vm.createContext(context);
 for(const file of ['client_quota_panel.js','provider_catalog.js','client_management_panel.js','oauth_onboarding_panel.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 function render(code){index=0;const tree=vm.runInContext(code,context),next=effects;effects=[];next.forEach(run=>run());return tree;}
-function walk(node){return !node||typeof node!=='object'?[]:[node,...[...(node.props?.children??[]),node.props?.action].flat(Infinity).flatMap(walk)];}
+function walk(node){return !node||typeof node!=='object'?[]:[node,...[...(node.props?.children??[]),node.props?.action,node.props?.footer].flat(Infinity).flatMap(walk)];}
 function input(tree,name){return walk(tree).find(node=>node.type==='input'&&node.props.name===name);}
 context.directory={connected:true,files:[{id:'personal.json',provider_id:'codex',provider_name:'Personal'},
  {id:'claude.json',provider_id:'oauth-claude-fixture',provider_name:'Company Claude'}],compatibility:[{name:'Lab API'}],refresh:async()=>{refreshed++}};
@@ -82,7 +82,7 @@ func TestOAuthProfileEditorUsesExactCredentialAndPreservesDraft(t *testing.T) {
 	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
 context.file={id:'claude.json',name:'claude.json',provider_name:'Company Claude',provider_id:'oauth-claude-fixture'};
 context.onSaved=()=>saved++;context.onCancel=()=>{};const pending=[];read=()=>new Promise(resolve=>pending.push(resolve));
-function form(){return render('OAuthProviderProfileForm({file,directory,onSaved,onCancel})')}
+function form(){return render('OAuthProviderProfileForm({file,directory,open:true,close:onSaved})')}
 const settle=()=>new Promise(setImmediate);
 (async()=>{
  let tree=form();input(tree,'provider-name').props.onChange({target:{value:'Renamed Claude'}});input(tree,'prefix').props.onChange({target:{value:'edited'}});tree=form();
@@ -119,8 +119,11 @@ assert.equal(walk(tree).find(node=>node.type==='auth-files').props.oauthDirector
 assert.ok(walk(tree).some(node=>node.type?.name==='OAuthGlobalRules'));
 tree=render('PanelOAuthPage()');assert.ok(walk(tree).some(node=>node.type==='oauth-login'));assert.ok(!walk(tree).some(node=>node.type?.name==='OAuthSavedProviders'));
 context.dr=()=>({search:'?credential=business.json'});tree=render('PanelOAuthPage()');assert.equal(tree.type,'redirect');assert.equal(tree.props.to,'/auth-files?credential=business.json');
-hooks=[];tree=render('OAuthSavedProviders({directory:{...directory,files:rawFiles}})');assert.equal(walk(tree).filter(node=>node.type?.name==='OAuthSavedProviderCard').length,5,'OAuth profiles or the protected Plan were omitted from Auth Files');
-assert.ok(walk(tree).some(node=>node.type==='link'&&node.props.to==='/oauth'),'missing OAuth login navigation from Auth Files');
+hooks=[];tree=render('OAuthProtectedConnections({directory:{...directory,files:rawFiles}})');
+const protectedCards=walk(tree).filter(node=>node.type?.name==='OAuthSavedProviderCard');
+assert.equal(protectedCards.length,1,'ordinary auth files were duplicated in the protected connections section');
+assert.equal(protectedCards[0].props.file.id,'plan:fixture');
+tree=render('OAuthConnectLink()');assert.equal(tree.props.to,'/oauth');
 `)
 }
 
@@ -130,7 +133,7 @@ context.file={id:'plan:fixture',name:'plan:fixture',registration_id:'fixture',pr
 context.op.delete=async path=>calls.push({method:'DELETE',path});
 context.onCancel=()=>{};
 const card=()=>render('OAuthSavedProviderCard({file,directory})');
-const form=()=>render('OAuthProviderProfileForm({file,directory,onCancel})');
+const form=()=>render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
 const button=(tree,key)=>walk(tree).find(node=>node.type==='button'&&node.props.children[0]===key);
 (async()=>{
  let tree=card();
@@ -151,16 +154,18 @@ const button=(tree,key)=>walk(tree).find(node=>node.type==='button'&&node.props.
 func TestOAuthPendingProfilesStayRecoverableAndDistinct(t *testing.T) {
 	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
  const entries=[{id:'personal.json',name:'personal.json',label:'same@example.test',protocol:'codex',id_token:{plan_type:'prolite'},provider_id:'personal',provider_name:'Personal',provider_setup_required:true},
- {id:'business.json',name:'business.json',label:'same@example.test',protocol:'codex',id_token:{plan_type:'team'}}];
- for(const file of entries){hooks=[];effects=[];context.file=file;const tree=render('OAuthSavedProviderCard({file,directory})');
-  const text=walk(tree).flatMap(node=>node.props?.children??[]).filter(value=>typeof value==='string');
-  assert.ok(text.includes(file.name));assert.ok(text.includes(file.id_token.plan_type));assert.ok(text.includes('oauth.needsProviderSetup'));
-  assert.ok(walk(tree).some(node=>node.type==='button'&&node.props.children[0]==='oauth.completeSetup'));
+ {id:'business.json',name:'business.json',label:'same@example.test',protocol:'codex',account_type:'oauth',id_token:{plan_type:'team'}}];
+ for(const file of entries){hooks=[];effects=[];context.file=file;
+  const gear=vm.runInContext('oauthGearAttributes(file,"Other settings")',context);
+  assert.equal(gear['data-oauth-credential'],file.id);
+  assert.equal(gear['aria-label'],'oauth.credentialSettings');
+  const tree=render('OAuthProviderProfileForm({file,directory,open:true,close(){}})');
   assert.ok(!walk(tree).some(node=>node.type==='link'&&node.props.to.startsWith('/quota')),'unsupported profile gets a broken quota link');
  }
- hooks=[];effects=[];context.file={...entries[0],provider_setup_required:false,supports_provider_quota:true};const tree=render('OAuthSavedProviderCard({file,directory})');
+ hooks=[];effects=[];context.file={...entries[0],provider_setup_required:false,supports_provider_quota:true};
+ const tree=render('OAuthProviderProfileForm({file,directory,open:true,close(){}})');
  assert.ok(walk(tree).some(node=>node.type==='link'&&node.props.to==='/quota?provider=personal'));
- `)
+`)
 }
 
 func TestOAuthSharedRulesStayCollapsedAndUseHostComponents(t *testing.T) {
@@ -180,7 +185,7 @@ func TestOAuthPluginProjectsShareOneAuthoritativeSourceProfile(t *testing.T) {
  {id:'source.json:project:b',name:'project-b',provider:'gemini',account_type:'oauth',is_plugin_source:true,source_name:'source.json',source_auth_id:'source.json',provider_name:'Workspace',provider_id:'oauth-workspace'},
  {id:'independent.json',name:'independent.json',provider:'gemini',account_type:'oauth'}];
  const files=vm.runInContext('oauthProviderFiles(files)',context);assert.equal(files.length,2);assert.equal(files[0].id,'source.json');assert.equal(files[0].name,'source.json');
- context.file=files[0];context.onCancel=()=>{};const form=()=>render('OAuthProviderProfileForm({file,directory,onCancel})');
+ context.file=files[0];context.onCancel=()=>{};const form=()=>render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
  (async()=>{let tree=form();await new Promise(setImmediate);tree=form();await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
   assert.equal(calls[0].path,'/auth-files/download?name=source.json');assert.equal(calls.find(call=>call.method==='PATCH').body.name,'source.json','virtual project id was sent to source profile save');
  })().catch(error=>{console.error(error);process.exitCode=1});

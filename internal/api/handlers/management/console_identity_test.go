@@ -79,3 +79,57 @@ func TestConsoleBrandingPersistsAndResets(t *testing.T) {
 		t.Fatalf("configuration comments were lost: %v", err)
 	}
 }
+
+func TestLoginBrandingSurvivesRestartAndLegacySave(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configFile, []byte("port: 8317\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restart := func() *gin.Engine {
+		t.Helper()
+		cfg, err := config.LoadConfig(configFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := NewHandler(cfg, configFile, nil)
+		router := gin.New()
+		router.PUT("/legacy", h.PutConsoleBranding)
+		router.PUT("/branding", h.PutConsoleBrandingSettings)
+		router.GET("/public", h.GetPublicConsoleBranding)
+		return router
+	}
+	request := func(router *gin.Engine, method, path, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if res.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, res.Code, want, res.Body)
+		}
+		return res
+	}
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	logo := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData.Bytes())
+	request(restart(), http.MethodPut, "/branding", `{"title":"Private Sidebar","logo":"`+logo+`","login_title":"Welcome","login_artwork":["HELLO","","WORLD"]}`, http.StatusOK)
+	legacy := request(restart(), http.MethodPut, "/legacy", `{"title":"Changed Sidebar","logo":"`+logo+`"}`, http.StatusOK)
+	if strings.Contains(legacy.Body.String(), "login_") {
+		t.Fatalf("legacy response exposed new fields: %s", legacy.Body)
+	}
+	router := restart()
+	request(router, http.MethodPut, "/branding", `{"login_logo":"data:image/svg+xml;base64,PHN2Zy8+","login_artwork":["A","B","C"]}`, http.StatusBadRequest)
+	request(router, http.MethodPut, "/branding", `{"login_artwork":["A","B","C","D"]}`, http.StatusBadRequest)
+	public := request(router, http.MethodGet, "/public", "", http.StatusOK)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(public.Body.Bytes(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 3 || string(fields["login_title"]) != `"Welcome"` ||
+		string(fields["login_logo"]) != `"`+logo+`"` || string(fields["login_artwork"]) != `["HELLO","","WORLD"]` {
+		t.Fatalf("unexpected public projection: %s", public.Body)
+	}
+	if public.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("public branding must bypass caches, got %q", public.Header().Get("Cache-Control"))
+	}
+}

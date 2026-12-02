@@ -34,6 +34,7 @@ consoleRegisterRows({
   "providers.modelRange": ["Excluded upstream models (optional)", "排除的上游模型（可选）", "排除的上游模型（選填）", "Исключённые модели (необязательно)"],
   "providers.modelRangeHelp": ["Comma-separated upstream names. Leave unchanged to preserve the connection model range.", "填写逗号分隔的上游模型名。未编辑时保留连接的现有模型范围。", "填寫逗號分隔的上游模型名稱。未編輯時保留連線的現有模型範圍。", "Имена моделей через запятую. Без изменений сохраняется текущий список."],
   "providers.rawModel": ["Upstream model", "原始模型", "原始模型", "Исходная модель"],
+  "providers.model": ["Model", "模型", "模型", "Модель"],
   "providers.publicModel": ["Public model", "对外模型", "對外模型", "Публичная модель"],
   "providers.noPrefix": ["None", "无", "無", "Нет"],
   "providers.unavailableShort": ["Unavailable", "读取失败", "讀取失敗", "Недоступно"],
@@ -234,51 +235,25 @@ function ProviderInventory({overview, catalog}) {
     providers.length > 0 && create("div", {className: "console-inventory"}, providers.map(provider => {
       const runtimeProvider = runtime.find(item => item.id === provider.id);
       const credentials = (runtimeProvider?.credentials ?? []).filter(item => !item.disabled);
-      const published = new Set(credentials.flatMap(item => item.models));
-      const models = [...published].sort();
+      const models = [...new Set(credentials.flatMap(item => item.models))].sort();
       if (!models.length) return create("div", {key: provider.id, className: "console-inventory-row"},
         create("div", {className: "console-inventory-inactive"}, create("strong", null, provider.name),
           create("span", null, consoleText(provider.entries?.length && provider.entries.every(entry => entry.disabled)
             ? "quota.disabled" : "providers.noRegisteredModels"))));
-      const routes = new Map();
-      for (const route of credentials.flatMap(item => item.model_routes ?? [])) {
-        if (route.upstream && published.has(route.public)) {
-          if (!routes.has(route.public)) routes.set(route.public, new Set());
-          routes.get(route.public).add(route.upstream);
-        }
-      }
-      const configured = new Map();
-      for (const entry of provider.entries || []) {
-        if (entry.disabled) continue;
-        for (const model of entry.configuredModels || []) {
-          const alias = model.alias || model.name;
-          const name = entry.prefix ? entry.prefix + "-" + alias : alias;
-          if (model.name && published.has(name)) {
-            if (!configured.has(name)) configured.set(name, new Set());
-            configured.get(name).add(model.name);
-          }
-        }
-      }
-      const table = models.map(publicName => ({
-        publicName,
-        upstream: [...(routes.get(publicName) ?? configured.get(publicName) ?? [])].sort().join(", ")
-      }));
       return create("details", {key: provider.id, className: "console-inventory-row"},
         create("summary", null, create("strong", null, provider.name || provider.id),
           create("span", null, consoleText("providers.runtimeModels", {count: models.length}))),
-        create(ProviderModelTable, {models: table}),
+        create(ProviderModelTable, {models}),
         !provider.fields?.length && !runtimeProvider?.monitored && create(PanelNote, null, consoleText("providers.capabilityUnknown")));
     })));
 }
 
 function ProviderModelTable({models}) {
   const create = y.createElement;
-  return create("div", {className: "console-table-wrap"}, create("table", {className: "console-table", "aria-label": consoleText("providers.modelMapping")},
-    create("thead", null, create("tr", null, create("th", {scope: "col"}, consoleText("providers.rawModel")), create("th", {scope: "col"}, consoleText("providers.publicModel")))),
-    create("tbody", null, models.map(({publicName, upstream}) =>
-      create("tr", {key: publicName},
-        create("td", {"data-label": consoleText("providers.rawModel"), title: upstream ? undefined : consoleText("providers.rawUnknown")}, upstream || "—"),
-        create("td", {"data-label": consoleText("providers.publicModel")}, publicName))))));
+  const label = consoleText("providers.model");
+  return create("div", {className: "console-table-wrap"}, create("table", {className: "console-table", "aria-label": consoleText("providers.modelDetails")},
+    create("thead", null, create("tr", null, create("th", {scope: "col"}, label))),
+    create("tbody", null, models.map(id => create("tr", {key: id}, create("td", {"data-label": label}, id))))));
 }
 
 function OAuthProviderModelLists({rawModels, publicModels}) {
@@ -501,7 +476,7 @@ function PanelManagedQuotaPage() {
     create("label", {className: "console-field"}, consoleText("quota.search_users"), create("input", {className: "input", value: search, onChange: event => {setSearch(event.target.value); setPage(0); clearSelection();}, placeholder: consoleText("quota.name_or_client_id")})),
     create("span", {className: "console-help"}, consoleText("quota.userCount",{count:consoleNumber(filtered.length)})));
   return create("div", {className: E9.page + " console-page", "data-managed-quota": providerID},
-    create(ConsolePageHeader, {title: consoleText("quota.quota_allocation"), description: consoleText("quota.connect_an_upstream_plan_set_shared_ceilings_and_allocate_user_quotas"),
+    create(ConsolePageHeader, {title: consoleText("quota.quota_allocation"),
       action: create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected})}),
     catalog.error && create(PanelNote, {error: true}, consoleText("users.providerReadFailed")),
     catalog.plan?.error && create(PanelNote, {error: true}, consoleText("codex.unavailable")),
@@ -910,7 +885,7 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled})
     const policy = {};
     for (const [field] of provider.fields) {
       const value = String(form.get(field) || "0");
-      if (quotaNano(value) == null) {setNotice(consoleText("quota.enter_a_nonnegative_amount_with_up_to_9_decimal_places")); consoleNotify("quota.bulkInvalid", {}, "error"); return;}
+      if (quotaNano(value) == null) {setNotice(consoleText("quota.enter_a_nonnegative_amount_with_up_to_9_decimal_places")); return;}
       policy[field] = value;
     }
     setBusy(true);
@@ -920,9 +895,8 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled})
       setNotice("");
       await refresh();
     } catch (error) {
-      const [key,tone] = quotaSaveError(error);
+      const [key] = quotaSaveError(error);
       setNotice(error?.data?.error || error?.response?.data?.error || consoleText(key));
-      consoleNotify(key, {}, tone);
       await refresh();
     }
     finally {setBusy(false);}
@@ -931,6 +905,6 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled})
     provider.fields.map(([field, , label]) => create("label", {key: field}, label,
       create("input", {className: "input", name: field, defaultValue: client.policy?.[field] ?? "0", inputMode: "decimal", disabled: disabled || busy, style: {display: "block", width: "11em"}}),
       limits[field] !== null && create("small", {className: "console-help"}, consoleText("quota.maxForUser", {amount: quotaPretty(quotaDecimal(limits[field])), unit: provider.unit})))),
-    create("button", {className: eN.actionPill, type: "submit", disabled: disabled || busy}, busy ? consoleText("quota.copy_137") : consoleText("quota.save_user_quota")),
+    create("button", {className: "console-primary", type: "submit", disabled: disabled || busy}, busy ? consoleText("quota.copy_137") : consoleText("quota.save_user_quota")),
     notice && create(PanelNote, {error:true}, notice)));
 }

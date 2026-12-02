@@ -24,7 +24,7 @@ If download, parsing, extraction, validation or persistence fails, retain the la
 
 The standalone service loads existing snapshots, then checks official sources in the background at startup and every 24 hours. The checks cover Codex Personal, Codex Business, GLM Coding Plan, and DeepSeek. Manual and scheduled refreshes share the same validation and publication path. The management view exposes the latest check, latest successful check, and refresh error. Home-managed instances skip local scheduling.
 
-Quotas and Allocations shows official rate status and manual refresh consistently across managed providers. The dashboard inventory lists upstream providers and their models. GLM model discovery can read the verified catalog as a fallback when the upstream model endpoint is unavailable.
+Quotas and Allocations shows official rate status and manual refresh consistently across managed providers. The dashboard inventory lists the public model IDs registered for each provider in the gateway. GLM model discovery can read the verified catalog as a fallback when the upstream model endpoint is unavailable.
 
 The DeepSeek peak and off-peak calculation uses a separately configured holiday calendar. Check coverage once at startup and validate it again at dispatch so a long-running service can handle expiry. Maintain calendar dates from verified sources through configuration.
 

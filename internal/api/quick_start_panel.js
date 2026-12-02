@@ -256,7 +256,8 @@ function PanelQuickStart() {
 
   return h("div", {className: E9.page + " console-page quick-start"},
     h("header", {className: "console-page-header quick-start-header"}, h("div", null,
-      h("h1", null, t("title")), h("p", {className: "console-subtitle"}, t("description")))),
+      h("h1", null, t("title")), h("p", {className: "console-subtitle"}, t("description"))),
+      h(Yi, {to: "/oauth", className: "console-button console-connect-oauth"}, consoleText("oauth.connect"))),
     h("ol", {className: "quick-start-steps", "aria-label": t("steps")},
       h("li", null, h(Yi, {to: "/clients"}, t("keyStep"))),
       h("li", null, h(Yi, {to: "/quota"}, t("quotaStep"))),

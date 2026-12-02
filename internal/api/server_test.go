@@ -1781,6 +1781,33 @@ func TestHomeEnabledHidesManagementEndpointsAndControlPanel(t *testing.T) {
 	})
 }
 
+func TestConsoleBrandingRouteAccess(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "test-management-key")
+	t.Setenv("USAGE_BOARD_KEY", "test-board-key")
+	server := newTestServer(t)
+	read := func(path, key string, want int) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = "127.0.0.1:12345"
+		if key != "" {
+			request.Header.Set("Authorization", "Bearer "+key)
+		}
+		response := httptest.NewRecorder()
+		server.engine.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("%s status = %d, want %d: %s", path, response.Code, want, response.Body)
+		}
+	}
+	read("/management/branding", "", http.StatusOK)
+	read("/v1/management/console-branding", "", http.StatusUnauthorized)
+	read("/v1/management/console-branding", "test-board-key", http.StatusForbidden)
+	read("/v1/management/console-branding", "test-management-key", http.StatusOK)
+	server.cfg.RemoteManagement.DisableControlPanel = true
+	read("/management/branding", "", http.StatusNotFound)
+	server.cfg.Home.Enabled = true
+	read("/v1/management/console-branding", "test-management-key", http.StatusServiceUnavailable)
+}
+
 func TestManagementControlPanelRestoresCompatibleAsset(t *testing.T) {
 	t.Setenv("MANAGEMENT_STATIC_PATH", "")
 	t.Setenv("WRITABLE_PATH", "")

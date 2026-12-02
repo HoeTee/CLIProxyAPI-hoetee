@@ -1,0 +1,13 @@
+﻿services:
+  console:
+    image: ${CONSOLE_PREVIEW_IMAGE:-cliproxyapi:modify-management-console}
+    container_name: cliproxyapi-modify-management-console
+    working_dir: /preview
+    entrypoint: ["/CLIProxyAPI/CLIProxyAPI"]
+    command: ["--config", "/preview/config.yaml", "--local-model"]
+    environment:
+      MANAGEMENT_STATIC_PATH: /preview/static
+    volumes:
+      - ./runtime:/preview
+    ports:
+      - "127.0.0.1:18321:8317"

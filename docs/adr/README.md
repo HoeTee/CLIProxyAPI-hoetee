@@ -15,5 +15,6 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0009](0009-retain-removed-user-usage-in-database.md) | Retain removed users' usage in the database | Accepted | 2026-11-30 |
 | [0010](0010-aggregate-usage-board-reports-in-the-gateway.md) | Aggregate usage board reports in the gateway | Accepted | 2026-12-01 |
 | [0011](0011-persist-usage-board-snapshots.md) | Persist usage board snapshots | Accepted | 2026-12-01 |
+| [0013](0013-serve-login-branding-before-authentication.md) | Serve login branding before authentication | Accepted | 2026-12-02 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

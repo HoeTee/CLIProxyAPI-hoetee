@@ -1,7 +1,8 @@
 function oauthProviderFiles(files, pools = []) {
   const seen = new Set();
   return (files || []).filter(file => file && !file.runtime_only &&
-    (file.protected || file.provider_id || file.account_type === "oauth" || pools.some(pool => pool.connection_id === (file.id || file.name)))).map(file => {
+    (file.protected || file.provider_id || file.oauth_provider || file.provider_setup_pending || file.provider_setup_required ||
+      file.account_type === "oauth" || pools.some(pool => pool.connection_id === (file.id || file.name)))).map(file => {
     const id = file.is_plugin_source && file.source_auth_id ? file.source_auth_id : file.id || file.name;
     const name = file.is_plugin_source && file.source_name ? file.source_name : file.name || id;
     const pool = pools.find(pool => pool.connection_id === id);
@@ -13,6 +14,16 @@ function oauthProviderFiles(files, pools = []) {
     seen.add(file.id);
     return true;
   });
+}
+
+function oauthGearAttributes(file, fallback) {
+  const [connection] = oauthProviderFiles([file]);
+  const label = connection ? consoleText("oauth.credentialSettings") : fallback;
+  return {"data-oauth-credential": connection?.id, "aria-label": label, title: label};
+}
+
+function OAuthConnectLink() {
+  return y.createElement(Yi, {to: "/oauth", className: "btn btn-secondary console-connect-oauth"}, consoleText("oauth.connect"));
 }
 
 function useOAuthOnboardingDirectory() {
@@ -110,11 +121,35 @@ function oauthError(failure, key = "quota.saveFailed") {
   return failure?.data?.error || failure?.response?.data?.error || failure?.message || consoleText(key);
 }
 
-function OAuthProviderProfileForm({file, directory, onCancel, onSaved}) {
+function useOAuthCredentialEditor(directory) {
+  const credential = new URLSearchParams(dr().search).get("credential");
+  const requested = directory.files.find(file => file.id === credential);
+  const [editor, setEditor] = y.useState(null);
+  y.useEffect(() => {
+    if (!requested) return;
+    const trigger = Array.from(document.querySelectorAll("[data-oauth-credential]")).find(node => node.dataset.oauthCredential === requested.id);
+    trigger?.scrollIntoView({block: "nearest"});
+    trigger?.focus({preventScroll: true});
+    setEditor({file: requested, open: true});
+  }, [credential, requested?.id]);
+  function show(raw, event) {
+    const [connection] = oauthProviderFiles([raw]);
+    if (!connection) return false;
+    event.currentTarget.focus({preventScroll: true});
+    setEditor({file: directory.files.find(file => file.id === connection.id) || connection, open: true});
+    return true;
+  }
+  const close = y.useCallback(() => setEditor(current => current && {...current, open: false}), []);
+  return {editor, show, close};
+}
+
+function OAuthProviderProfileForm({file, open, directory, close}) {
   const create = y.createElement;
+  const formID = y.useId();
   const safeProfile = file.protected || Array.isArray(file.excluded_models);
-  const [draft, setDraft] = y.useState({providerName: file.provider_name || "", providerPrefix: file.prefix || "",
+  const initialDraft = () => ({providerName: file.provider_name || "", providerPrefix: file.prefix || "",
     excludedModels: file.excluded_models?.join("\n") || "", prefixChanged: false, exclusionsChanged: false});
+  const [draft, setDraft] = y.useState(initialDraft);
   const [phase, setPhase] = y.useState(safeProfile ? "ready" : "loading"), [error, setError] = y.useState("");
   const active = y.useRef(true), locked = y.useRef(false), readSequence = y.useRef(0);
   async function load() {
@@ -136,10 +171,14 @@ function OAuthProviderProfileForm({file, directory, onCancel, onSaved}) {
     }
   }
   y.useEffect(() => {
+    if (!open) return;
     active.current = true;
+    setDraft(initialDraft());
+    setError("");
+    setPhase(safeProfile ? "ready" : "loading");
     if (!safeProfile) void load();
     return () => {active.current = false; readSequence.current++;};
-  }, [file.id, safeProfile]);
+  }, [open, file]);
   function change(key, value) {setDraft(old => ({...old, [key]: value})); setError("");}
   async function submit(event) {
     event.preventDefault();
@@ -157,13 +196,24 @@ function OAuthProviderProfileForm({file, directory, onCancel, onSaved}) {
         window.dispatchEvent(new Event("console-auth-files-reload"));
       }
       await directory.refresh();
-      if (active.current) {consoleNotify("oauth.providerSaved", {}, "success"); onSaved?.();}
+      if (active.current) {
+        setPhase("ready");
+        consoleNotify("oauth.providerSaved", {}, "success");
+        close();
+      }
     } catch (failure) {
       if (active.current) {setError(oauthError(failure)); setPhase("ready");}
     } finally {locked.current = false;}
   }
   const busy = phase === "saving";
-  return create("form", {className: "console-provider-editor console-oauth-editor", onSubmit: submit, "data-oauth-profile-editor": file.id},
+  const status = file.disabled ? "users.disabled" : file.unavailable || ["error", "unavailable", "pending"].includes(file.status) ? "oauth.connectionUnavailable" : "users.enabled";
+  return create(yT, {open, onClose: close, closeDisabled: busy, className: "console-editor-sheet",
+    title: consoleText("oauth.credentialSettings"), description: oauthConnectionType(file),
+    footer: create("div", {className: "console-editor-actions"},
+      create("button", {className: "console-button", type: "button", disabled: busy, onClick: close}, consoleText("providers.cancel")),
+      create("button", {className: "console-primary", type: "submit", form: formID,
+        disabled: phase !== "ready" || !directory.connected || !draft.providerName.trim()}, consoleText(busy ? "quota.saving" : "providers.save")))},
+    create("form", {id: formID, className: "console-provider-editor console-editor-form", onSubmit: submit, "data-oauth-profile-editor": file.id},
     create("div", {className: "console-oauth-fields"},
       create("label", {className: "console-field"}, consoleText("oauth.codexProviderName"), create("input", {className: "input", name: "provider-name", required: true,
         maxLength: 80, value: draft.providerName, disabled: busy, onChange: event => change("providerName", event.target.value)})),
@@ -172,33 +222,28 @@ function OAuthProviderProfileForm({file, directory, onCancel, onSaved}) {
     create("p", {className: "console-help"}, consoleText("providers.prefixHelp")),
     !file.protected && create(hA, {fileName: file.id, value: draft.excludedModels, disabled: phase !== "ready",
       onChange: value => {change("excludedModels", value); change("exclusionsChanged", true);}}),
+    !file.protected && create("p", {className: "console-help"}, consoleText("oauth.credentialScope")),
     phase === "loading" && create(PanelNote, null, consoleText("providers.connectionFieldsLoading")),
     error && create(PanelNote, {error: true}, error),
     phase === "read-error" && create("button", {className: "console-button", type: "button", onClick: load}, consoleText("users.refresh")),
-    create("footer", {className: "console-oauth-editor-footer"},
-      create("button", {className: "console-primary", type: "submit", disabled: phase !== "ready" || !draft.providerName.trim()}, consoleText(busy ? "quota.saving" : "providers.save")),
-      create("button", {className: "console-button", type: "button", disabled: busy, onClick: onCancel}, consoleText("providers.cancel"))));
+    !file.protected && !busy && create("div", {className: "console-quota-navigation"},
+      create("span", {className: "console-chip"}, consoleText(status)),
+      file.provider_id && file.supports_provider_quota && create(Yi, {to: "/quota?provider=" + encodeURIComponent(file.provider_id)}, consoleText("oauth.codexConfigureQuota")),
+      file.oauth_provider && create(Yi, {to: "/oauth?reauthorize=" + encodeURIComponent(file.id)}, consoleText("oauth.reauthorize")))));
 }
 
-function OAuthSavedProviderCard({file, directory}) {
+function OAuthSavedProviderCard({file, directory, onSettings}) {
   const create = y.createElement;
   const configured = Boolean(file.provider_id && file.provider_name && !file.provider_setup_pending && !file.provider_setup_required);
-  const [editing, setEditing] = y.useState(false);
   const [details, setDetails] = y.useState(false);
   const [busy, setBusy] = y.useState(false), [error, setError] = y.useState("");
-  const locked = y.useRef(false), card = y.useRef(null);
-  const settings = new URLSearchParams(dr().search).get("credential");
+  const locked = y.useRef(false);
   const planState = ["ready", "revoked", "permission_required", "deployment_pending", "expired",
     "registration_incomplete", "reauthorization_required"].includes(file.status) ? file.status : "unknown";
   const status = file.disabled ? "users.disabled" : file.protected ? "codex.state." + planState
     : file.unavailable || ["error", "unavailable", "pending"].includes(file.status) ? "oauth.connectionUnavailable" : "users.enabled";
   const title = file.provider_name || consoleText("oauth.pendingName");
   const link = "/oauth?reauthorize=" + encodeURIComponent(file.id);
-  y.useEffect(() => {
-    if (settings !== file.id) return;
-    setEditing(true);
-    card.current?.scrollIntoView({block: "nearest"});
-  }, [settings, file.id]);
   async function changeStatus(remove) {
     if (locked.current || !directory.connected) return;
     if (remove && !window.confirm(consoleText("oauth.removeConfirm", {provider: title}))) return;
@@ -222,7 +267,7 @@ function OAuthSavedProviderCard({file, directory}) {
       setError(oauthError(failure, remove ? "oauth.removeFailed" : "quota.saveFailed"));
     } finally {locked.current = false; setBusy(false);}
   }
-  return create("article", {className: "console-oauth-provider", ref: card, "data-oauth-saved-provider": file.id, "aria-busy": busy},
+  return create("article", {className: "console-oauth-provider", "data-oauth-saved-provider": file.id, "aria-busy": busy},
     create("div", {className: "console-provider-summary"},
       create("div", {className: "console-provider-identity"}, create("strong", null, title),
         create("span", {className: "console-provider-account"}, oauthConnectionType(file),
@@ -231,11 +276,12 @@ function OAuthSavedProviderCard({file, directory}) {
         create("span", {className: "console-chip", "data-oauth-state": file.disabled ? "disabled" : file.status || "enabled"}, consoleText(status)),
         !configured && create("span", {className: "console-help"}, consoleText("oauth.needsProviderSetup"))),
       create("div", {className: "console-provider-actions"},
-        create("button", {className: "console-button", type: "button", disabled: editing || busy || !directory.connected, onClick: () => setEditing(true)}, consoleText(configured ? "users.edit" : "oauth.completeSetup")),
+        create("button", {className: "console-button console-auth-gear", type: "button", disabled: busy || !directory.connected,
+          "aria-label": consoleText("oauth.credentialSettings"), title: consoleText("oauth.credentialSettings"),
+          "data-oauth-credential": file.id, onClick: event => onSettings(file, event)}, create(ys, {size: 17})),
         create("button", {className: "console-button", type: "button", disabled: busy || !directory.connected, onClick: () => changeStatus(false)}, consoleText(file.disabled ? "users.enable" : "users.disable")),
         create("button", {className: "console-button console-oauth-remove", type: "button", disabled: busy || !directory.connected, onClick: () => changeStatus(true)}, consoleText("oauth.remove")))),
     error && create(PanelNote, {error: true}, error),
-    editing && create(OAuthProviderProfileForm, {file, directory, onCancel: () => setEditing(false), onSaved: () => setEditing(false)}),
     create("details", {className: "console-provider-models", onToggle: event => setDetails(event.currentTarget.open)},
       create("summary", null, consoleText("oauth.details")),
       create("div", {className: "console-oauth-detail"},
@@ -270,15 +316,12 @@ function OAuthConnectionModels({file, enabled}) {
         create("span", {className: "console-help"}, consoleText("providers.noRegisteredModels")));
 }
 
-function OAuthSavedProviders({directory}) {
+function OAuthProtectedConnections({directory, onSettings}) {
   const create = y.createElement;
-  return create("div", {className: "console-page console-oauth-providers"}, create(PanelSection, {title: consoleText("oauth.savedProviders"), action:
-    create("div", {className: "console-provider-actions"},
-      create(Yi, {to: "/oauth"}, consoleText("oauth.connect")),
-      create("button", {className: "console-button", type: "button", disabled: !directory.connected || directory.pending, onClick: directory.refresh}, consoleText("users.refresh")))},
-    directory.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
-    !directory.pending && directory.files.length === 0 && create(PanelNote, null, consoleText("oauth.noSavedProviders")),
-    create("div", {className: "console-oauth-provider-list"}, directory.files.map(file => create(OAuthSavedProviderCard, {key: file.id, file, directory})))));
+  const files = directory.files.filter(file => file.protected);
+  if (!files.length) return null;
+  return create("div", {className: "console-page console-oauth-providers"}, create(PanelSection, {title: consoleText("oauth.protectedConnections")},
+    create("div", {className: "console-oauth-provider-list"}, files.map(file => create(OAuthSavedProviderCard, {key: file.id, file, directory, onSettings})))));
 }
 
 function PanelOAuthPage() {
@@ -367,7 +410,7 @@ function PlanDeploymentConfirmation({file, refresh}) {
 
 function OAuthGlobalRules({directory}) {
   const [open, setOpen] = y.useState(false);
-  return y.createElement("details", {className: "console-page console-oauth-global-rules", open,
+  return y.createElement("details", {className: "console-oauth-global-rules", open,
     onToggle: event => setOpen(event.currentTarget.open)},
     y.createElement("summary", null, consoleText("oauth.globalRules")),
     open && y.createElement(OAuthGlobalRuleEditors, {directory}));

@@ -54,15 +54,16 @@ const deployed={version:'v0.2.0',image:'test/gateway:v0.2.0',build_image:'ci/gat
 context.deployed=deployed;
 context.puts=[];
 context.op.put=async(path,body)=>{context.puts.push([path,body]);return body};
-vm.runInContext('usePanelRead=(path)=>({data:path==="/build-info"?deployed:{title:"",logo:""},refresh:async()=>{},pending:false,error:false})',context);
+vm.runInContext('usePanelRead=(path)=>({data:path==="/build-info"?deployed:{title:"",logo:"",login_title:"",login_logo:"",login_artwork:["","",""]},refresh:async()=>{},pending:false,error:false})',context);
 hooks=[];effects=[];
 const version=()=>render('PanelVersionPage()');
 (async()=>{
  let tree=version();
  for(const value of Object.values(deployed))assert.ok(walk(tree).some(node=>node.type==='code'&&node.props.children[0]===value));
- input(tree,'console-title').props.onChange({target:{value:' AI Union Gateway '}});
+ input(tree,'console-title').props.onChange({target:{value:'AI Union Gateway'}});
+ input(tree,'login-title').props.onChange({target:{value:'Welcome to the gateway'}});
  tree=version();await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
- assert.deepEqual(JSON.parse(JSON.stringify(context.puts)),[['/console-branding',{title:'AI Union Gateway',logo:''}]]);
+ assert.deepEqual(JSON.parse(JSON.stringify(context.puts)),[['http://gateway.test/v1/management/console-branding',{title:'AI Union Gateway',logo:'',login_title:'Welcome to the gateway',login_logo:'',login_artwork:['','','']}]]);
 })().catch(error=>{console.error(error);process.exitCode=1});
 `)
 }
@@ -70,23 +71,20 @@ const version=()=>render('PanelVersionPage()');
 func TestOAuthProviderCompactEditing(t *testing.T) {
 	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
  context.file={id:'personal.json',provider_id:'codex',provider_name:'My OAuth',protocol:'codex',label:'member@example.test'};
- function card(){return render('OAuthSavedProviderCard({file,directory})')}
- let tree=card();assert.ok(!walk(tree).some(node=>node.type?.name==='OAuthProviderProfileForm'),'all cards mount full editors');
- walk(tree).find(node=>node.type==='button'&&node.props.children[0]==='users.edit').props.onClick();tree=card();
- const editor=walk(tree).find(node=>node.type?.name==='OAuthProviderProfileForm');assert.ok(editor);editor.props.onCancel();tree=card();
- assert.ok(!walk(tree).some(node=>node.type?.name==='OAuthProviderProfileForm'));assert.equal(calls.length,0,'cancel writes provider configuration');
- hooks=[];effects=[];context.onCancel=()=>{context.cancelled=true};tree=render('OAuthProviderProfileForm({file,directory,onCancel})');
+ context.onCancel=()=>{context.cancelled=true};
+ const tree=render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
+ assert.equal(tree.type,'sheet');
  assert.ok(!walk(tree).some(node=>node.type?.name==='OAuthProviderModelLists'));
  assert.equal(walk(tree).find(node=>node.type==='excluded-model-picker').props.fileName,'personal.json');
  assert.ok(!walk(tree).some(node=>node.type==='button'&&node.props.children[0]==='providers.clearPrefix'));
- walk(tree).find(node=>node.type==='button'&&node.props.children[0]==='providers.cancel').props.onClick();assert.equal(context.cancelled,true);
+ walk(tree).find(node=>node.type==='button'&&node.props.children[0]==='providers.cancel').props.onClick();assert.equal(context.cancelled,true);assert.ok(!calls.some(call=>call.method==='PATCH'));
  `)
 }
 
 func TestOAuthProviderFormRetriesFailedMetadataRead(t *testing.T) {
 	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
  context.file={id:'imported.json',provider_name:'',protocol:'gemini'};context.onCancel=()=>{};read=async()=>{throw Error('unavailable')};
- const form=()=>render('OAuthProviderProfileForm({file,directory,onCancel})');
+ const form=()=>render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
  (async()=>{
   let tree=form();await new Promise(setImmediate);tree=form();assert.equal(walk(tree).find(node=>node.type==='button'&&node.props.type==='submit').props.disabled,true);
   input(tree,'provider-name').props.onChange({target:{value:'Imported Gemini'}});tree=form();read=async()=>({prefix:'existing',excluded_models:['excluded']});
@@ -112,19 +110,19 @@ function walk(node){if(!node||typeof node!=='object')return[];if(['PanelSection'
 context.overview={data:{providers:[{id:'codex-pool-business',name:'Business',protocol:'codex',monitored:false,credentials:[{kind:'oauth',disabled:false,models:['business-special-alias']}]}]}};
 let tree=vm.runInContext('ProviderInventory({overview})',context),nodes=walk(tree);
 assert.ok(nodes.some(node=>node.type==='table'),'published-only inventory does not use the common model table');
-assert.ok(nodes.some(node=>node.type==='td'&&node.props.children[0]==='—'),'unknown upstream model must remain unknown');
+assert.deepEqual(nodes.filter(node=>node.type==='th').map(node=>node.props.children[0]),['providers.model']);
 assert.ok(nodes.some(node=>(node.props?.children??[]).includes('business-special-alias')),'public model ID is missing');
 assert.ok(!nodes.some(node=>(node.props?.children??[]).includes('providers.rawUnknown')),'unavailable raw names repeat on every model row');
 assert.ok(!nodes.some(node=>(node.props?.children??[]).flat(Infinity).includes('providers.capabilityUnknown')),'known named OAuth Codex was declared unconfirmed when monitored is false');
 context.overview.data.providers[0].credentials[0].model_routes=[{upstream:'gpt-6.2-sol',public:'business-special-alias'}];
 tree=vm.runInContext('ProviderInventory({overview})',context);nodes=walk(tree);
-assert.ok(nodes.some(node=>node.type==='td'&&node.props.children[0]==='gpt-6.2-sol'),'verified Codex upstream name was not shown');
+assert.ok(!nodes.some(node=>node.type==='td'&&node.props.children[0]==='gpt-6.2-sol'),'inventory leaked the upstream ID into the model column');
 assert.ok(nodes.some(node=>node.type==='td'&&node.props.children[0]==='business-special-alias'),'Codex public name was rewritten');
 context.catalog={providers:[{id:'openai-compatible-lab',name:'Lab',fields:[],entries:[{prefix:'lab',configuredModels:[{name:'original-upstream',alias:'display-alias'}]}]}]};
 context.overview={data:{providers:[{id:'openai-compatible-lab',name:'Lab',monitored:false,credentials:[{kind:'api_key',disabled:false,models:['lab-display-alias']}]}]}};
 tree=vm.runInContext('ProviderInventory({overview,catalog})',context);nodes=walk(tree);
 assert.ok(nodes.some(node=>node.type==='table'),'configured name and alias mapping disappeared');
-assert.ok(nodes.some(node=>node.type==='td'&&node.props.children[0]==='original-upstream'),'configured upstream name was inferred from the public alias');
+assert.ok(!nodes.some(node=>node.type==='td'&&node.props.children[0]==='original-upstream'),'inventory exposed the configured upstream ID');
 assert.ok(nodes.some(node=>node.type==='td'&&node.props.children[0]==='lab-display-alias'),'configured public alias is incorrect');
 assert.ok(nodes.some(node=>(node.props?.children??[]).flat(Infinity).includes('providers.capabilityUnknown')),'unverified API proxy gained an inferred quota capability');
 context.overview.data.providers.push({id:'glm-coding-plan',name:'GLM',protocol:'glm-coding-plan',monitored:true,credentials:[

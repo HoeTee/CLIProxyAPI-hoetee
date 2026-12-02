@@ -1,0 +1,278 @@
+﻿const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
+const {mkdirSync, readFileSync} = require("node:fs");
+const path = require("node:path");
+const {chromium} = require("playwright");
+
+const root = path.resolve(process.argv[2]);
+const evidence = path.join(root, "evidence");
+const base = "http://127.0.0.1:18321";
+const admin = {Authorization: "Bearer console-fixture-admin"};
+const html = base + "/management.html";
+const loginTitle = "Fixture Login";
+const sidebarTitle = "Fixture Sidebar";
+const artwork = ["VIOLET", "MODEL", "GATEWAY"];
+mkdirSync(evidence, {recursive: true});
+
+function dataURL(name) {
+  return "data:image/png;base64," + readFileSync(path.join(root, name)).toString("base64");
+}
+
+async function waitForServer() {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      if ((await fetch(base + "/management/branding")).ok) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  throw Error("Isolated console did not start");
+}
+
+async function openPage(browser, width, options = {}) {
+  const page = await browser.newPage({viewport: {width, height: width < 500 ? 844 : 900}, ...options});
+  await page.addInitScript(() => localStorage.setItem("cli-proxy-language", JSON.stringify({state: {language: "en"}, version: 0})));
+  await page.goto(html);
+  return page;
+}
+
+async function login(page) {
+  const key = page.locator("[name=cpa-management-key]");
+  await key.fill("console-fixture-admin");
+  await key.press("Enter");
+  await page.locator(".sidebar-brand").waitFor({state: "attached"});
+}
+
+async function reload(page) {
+  await page.reload();
+  const key = page.locator("[name=cpa-management-key]");
+  const sidebar = page.locator(".sidebar-brand");
+  await Promise.race([key.waitFor(), sidebar.waitFor({state: "attached"})]);
+  if (await key.isVisible()) await login(page);
+}
+
+async function nav(page, route, ready) {
+  const link = page.locator('.sidebar a[href="#' + route + '"]');
+  const before = await link.boundingBox();
+  if (!before || before.x + before.width <= 0) await page.getByRole("button", {name: "Expand sidebar"}).click();
+  await link.click();
+  await ready.waitFor();
+}
+
+async function screenshot(page, name) {
+  await page.screenshot({path: path.join(evidence, name + ".png"), animations: "disabled"});
+}
+
+function readScroll(node) {
+  const offsets = [window.scrollY];
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    if (parent.scrollHeight > parent.clientHeight) offsets.push(parent.scrollTop);
+  }
+  return offsets;
+}
+
+async function waitForFocus(trigger) {
+  await trigger.evaluate(node => {
+    if (document.activeElement === node) return;
+    return new Promise((resolve, reject) => {
+      node.addEventListener("focus", resolve, {once: true});
+      setTimeout(() => reject(Error("Focus did not return to the trigger")), 2500);
+    });
+  });
+}
+
+async function assertLoginBrand(browser, expectedLogo, name) {
+  const page = await openPage(browser, 1440, {colorScheme: "dark"});
+  await page.getByText(loginTitle, {exact: true}).waitFor();
+  const logo = page.locator('img[class*="LoginPage-module__logo"]');
+  assert.equal(await logo.getAttribute("src"), expectedLogo);
+  assert.equal(await logo.evaluate(img => img.complete && img.naturalWidth), 24);
+  assert.deepEqual(await page.locator('[class*="LoginPage-module__brandWord"]').allTextContents(), artwork);
+  assert.ok(await page.locator("[name=cpa-management-key]").isVisible());
+  await screenshot(page, name);
+  await page.close();
+}
+
+async function run(browser) {
+  const desktop = await openPage(browser, 1440, {colorScheme: "light"});
+  const phone = await openPage(browser, 390, {colorScheme: "dark"});
+  const errors = [];
+  for (const page of [desktop, phone]) page.on("pageerror", error => errors.push(error.message));
+  await login(desktop);
+  await login(phone);
+
+  const search = phone.getByPlaceholder("Name or client ID", {exact: false});
+  await nav(phone, "/clients", phone.getByRole("heading", {name: "Tenants and users"}));
+  const tenant = phone.locator(".console-toolbar select").first();
+  await tenant.selectOption("team");
+  await search.fill("Fixture User 1");
+  const usersTable = phone.getByRole("table", {name: "Users", exact: true});
+  const user = id => usersTable.getByRole("row").filter({hasText: "fixture-" + id});
+  assert.equal(await usersTable.locator("tbody tr").count(), 10);
+  for (const [id, save] of [["14", false], ["15", true]]) {
+    const trigger = user(id).getByRole("button", {name: "Edit", exact: true});
+    await trigger.evaluate(node => node.scrollIntoView({block: "center", behavior: "instant"}));
+    await trigger.scrollIntoViewIfNeeded();
+    const before = await trigger.evaluate(readScroll);
+    assert.ok(before.some(offset => offset > 0), "fixture should exercise an already scrolled list");
+    await trigger.click();
+    const sheet = phone.getByRole("dialog");
+    await sheet.waitFor();
+    const footer = sheet.locator('[class*="Sheet-module__footer"]');
+    const note = sheet.locator('[name="note"]');
+    await note.fill("fixture edit " + id);
+    const box = await sheet.boundingBox();
+    assert.ok(box.x < 5 && box.width >= 385 && box.y > 0);
+    assert.ok(await footer.getByRole("button", {name: "Save", exact: true}).isVisible());
+    assert.ok(await footer.getByRole("button", {name: "Cancel", exact: true}).isVisible());
+    if (save) {
+      await screenshot(phone, "phone-user-sheet");
+      const saved = phone.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/clients/fixture-" + id));
+      await footer.getByRole("button", {name: "Save", exact: true}).click();
+      assert.equal((await saved).status(), 200);
+    } else {
+      await sheet.locator('[name="tenant_id"]').selectOption("other");
+      await sheet.getByText(/existing API key works after a tenant change/i).waitFor();
+      await footer.getByRole("button", {name: "Cancel", exact: true}).click();
+    }
+    await sheet.waitFor({state: "hidden"});
+    await waitForFocus(trigger);
+    assert.deepEqual(await trigger.evaluate(readScroll), before);
+    assert.equal(await tenant.inputValue(), "team");
+    assert.equal(await search.inputValue(), "Fixture User 1");
+  }
+  assert.equal(await user("14").getByText("fixture edit 14").count(), 0);
+  await user("15").getByText("fixture edit 15").waitFor();
+  await screenshot(phone, "phone-filtered-users-restored");
+  console.log("Phone user edits preserved filters, focus, and scroll");
+
+  await user("15").getByRole("button", {name: "Edit", exact: true}).click();
+  const userEditor = phone.getByRole("dialog");
+  await userEditor.locator(".console-quota-navigation select").selectOption("deepseek");
+  await userEditor.getByRole("link", {name: "Adjust quota"}).click();
+  const quota = phone.locator(".console-quota-editor input").first();
+  await quota.fill("17.25");
+  const quotaWrite = phone.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/provider-quota-policies/deepseek"));
+  await phone.locator('.console-quota-editor button[type="submit"]').click();
+  const quotaResponse = await quotaWrite;
+  assert.equal(quotaResponse.status(), 200, await quotaResponse.text());
+  await reload(phone);
+  if (!(await quota.count())) {
+    await nav(phone, "/clients", phone.getByRole("heading", {name: "Tenants and users"}));
+    await user("15").getByRole("button", {name: "Edit", exact: true}).click();
+    const editor = phone.getByRole("dialog");
+    await editor.locator(".console-quota-navigation select").selectOption("deepseek");
+    await editor.getByRole("link", {name: "Adjust quota"}).click();
+  }
+  await quota.waitFor();
+  assert.equal(await quota.inputValue(), "17.25");
+  await screenshot(phone, "phone-quota-persisted");
+  console.log("DeepSeek allocation persisted after refresh");
+
+  const gear = desktop.locator('[data-oauth-credential="fixture-claude.json"]');
+  await nav(desktop, "/auth-files", gear);
+  assert.ok((await gear.boundingBox()).height >= 44);
+  for (const save of [false, true]) {
+    await gear.click();
+    const sheet = desktop.getByRole("dialog", {name: "OAuth settings"});
+    await sheet.locator('[name="provider-name"]').fill("Fixture OAuth");
+    const prefix = sheet.locator('[name="prefix"]');
+    await prefix.fill(save ? "fixtureupdated" : "discarded");
+    if (!save) await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    else {
+      const write = desktop.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/auth-files/fields"));
+      await sheet.getByRole("button", {name: "Save", exact: true}).click();
+      const response = await write;
+      assert.equal(response.status(), 200, await response.text());
+    }
+    await sheet.waitFor({state: "hidden"});
+    await waitForFocus(gear);
+  }
+  await gear.click();
+  const oauth = desktop.getByRole("dialog", {name: "OAuth settings"});
+  assert.equal(await oauth.locator('[name="prefix"]').inputValue(), "fixtureupdated");
+  const oauthBox = await oauth.boundingBox();
+  assert.ok(oauthBox.width <= 650 && oauthBox.x > 700);
+  await screenshot(desktop, "desktop-oauth-sheet");
+  await oauth.getByRole("button", {name: "Cancel", exact: true}).click();
+  await oauth.waitFor({state: "hidden"});
+  await desktop.getByText("Advanced options", {exact: true}).click();
+  await desktop.getByText("Import Vertex service account", {exact: true}).waitFor();
+  await desktop.getByText("OAuth shared model rules", {exact: true}).waitFor();
+  console.log("OAuth gear cancel and save passed");
+
+  const inventory = desktop.locator(".console-inventory");
+  await nav(desktop, "/", inventory);
+  for (const [provider, model] of [["Prefixed Fixture", "fixture-alpha"], ["Bare Fixture", "beta"]]) {
+    const row = inventory.locator("details").filter({hasText: provider});
+    await row.locator("summary").click();
+    assert.deepEqual(await row.locator("thead th").allTextContents(), ["Model"]);
+    assert.deepEqual(await row.locator("tbody td").allTextContents(), [model]);
+  }
+  await screenshot(desktop, "desktop-public-models");
+  console.log("Inventory displayed one column with both public model ID forms");
+
+  for (const [page, size] of [[desktop, "desktop"], [phone, "phone"]]) {
+    const quick = page.locator(".quick-start-steps");
+    await nav(page, "/quick-start", quick);
+    const connect = page.getByRole("link", {name: "Connect OAuth"});
+    assert.equal(await quick.evaluate(node => getComputedStyle(node).fontSize), "16px");
+    assert.equal(await connect.evaluate(node => getComputedStyle(node).fontSize), "16px");
+    assert.ok((await connect.boundingBox()).height >= 44);
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await page.addStyleTag({content: "html { font-size: 150% !important; }"});
+    await screenshot(page, size + "-quick-start-enlarged");
+    assert.equal(await quick.evaluate(node => getComputedStyle(node).fontSize), "24px");
+    await nav(page, "/clients", page.getByRole("heading", {name: "Tenants and users"}));
+    await page.getByRole("button", {name: "Add user", exact: true}).click();
+    const sheet = page.getByRole("dialog");
+    assert.equal(await sheet.evaluate(node => getComputedStyle(node).animationName), "none");
+    assert.ok(await sheet.getByRole("button", {name: "Create and issue key", exact: true}).isVisible());
+    await screenshot(page, size + "-reduced-motion-enlarged");
+    await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    await sheet.waitFor({state: "hidden"});
+  }
+
+  const branding = desktop.locator('.console-branding-form');
+  await nav(desktop, "/system", branding);
+  await branding.locator('[name="console-title"]').fill(sidebarTitle);
+  await branding.locator('[name="login-title"]').fill(loginTitle);
+  for (const [line, word] of artwork.entries()) await branding.locator('[name="login-artwork-' + line + '"]').fill(word);
+  await branding.locator('[name="logo"]').setInputFiles(path.join(root, "sidebar.png"));
+  const saveBranding = async () => {
+    const write = desktop.waitForResponse(response => response.request().method() === "PUT" && response.url().endsWith("/v1/management/console-branding"));
+    await branding.getByRole("button", {name: "Save", exact: true}).click();
+    const response = await write;
+    assert.equal(response.status(), 200, await response.text());
+  };
+  await saveBranding();
+  await desktop.locator(".sidebar-brand").getByText(sidebarTitle, {exact: true}).waitFor();
+  await assertLoginBrand(browser, dataURL("sidebar.png"), "private-login-inherited-logo");
+  await branding.locator('[name="login_logo"]').setInputFiles(path.join(root, "login.png"));
+  await saveBranding();
+  const publicResponse = await fetch(base + "/management/branding");
+  assert.deepEqual(await publicResponse.json(), {login_artwork: artwork, login_logo: dataURL("login.png"), login_title: loginTitle});
+  assert.equal(publicResponse.headers.get("cache-control"), "no-store");
+  const legacy = await fetch(base + "/v0/management/console-branding", {headers: admin});
+  assert.deepEqual(await legacy.json(), {title: sidebarTitle, logo: dataURL("sidebar.png")});
+  await reload(desktop);
+  await desktop.locator(".sidebar-brand").getByText(sidebarTitle, {exact: true}).waitFor();
+  await assertLoginBrand(browser, dataURL("login.png"), "private-login-separate-logo");
+  execFileSync("docker", ["compose", "-p", "cliproxyapi-modify-management-console", "-f", path.join(root, "compose.yaml"), "restart"], {stdio: "inherit"});
+  await waitForServer();
+  await assertLoginBrand(browser, dataURL("login.png"), "private-login-after-restart");
+  assert.deepEqual(errors, []);
+  console.log("Passed management console acceptance at 390px and 1440px");
+}
+
+(async () => {
+  await waitForServer();
+  const browser = await chromium.launch({channel: "msedge"});
+  try {
+    await run(browser);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

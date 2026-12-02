@@ -10,7 +10,7 @@ The provider inventory listed verified Codex Plan registrations by the fallback 
 
 ## Decision
 
-Use Auth Files to manage connected OAuth providers. Show the provider identity on each credential and use the stored credential or registration ID for updates. Keep onboarding in OAuth Login and API-key configuration in API Upstreams.
+Use Auth Files to manage connected OAuth providers. Show the provider identity on each credential and open its settings from the card's gear. Use the stored credential or registration ID for updates. Keep onboarding in OAuth Login and API-key configuration in API Upstreams.
 
 When authorization saves a credential and provider setup requires attention, show the saved status and link to the credential in Auth Files. The operator can complete the settings using the saved credential.
 
@@ -24,7 +24,7 @@ The same registration appears after restart. Disabling or removing it withdraws 
 
 Existing API-key and file-based OAuth clients continue using their management routes. The public model and request formats continue to follow the existing compatibility contract.
 
-Use the same searchable exclusion picker in API Upstreams and in the editor for file-based OAuth credentials. The model inventory keeps its public IDs and can provide the corresponding upstream IDs for this editor. Existing exact exclusions and wildcard rules stay editable.
+Use the same searchable exclusion picker in API Upstreams and in the editor for file-based OAuth credentials. The picker uses upstream model IDs. The dashboard inventory reads public IDs from the registry. Existing exact exclusions and wildcard rules stay editable. Channel-wide aliases and exclusions stay under Advanced options in Auth Files.
 
 ## Implementation evidence
 

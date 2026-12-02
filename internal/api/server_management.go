@@ -21,6 +21,17 @@ func (s *Server) registerManagementRoutes() {
 
 	log.Info("management routes registered after secret key configuration")
 
+	s.engine.GET("/management/branding", s.managementAvailabilityMiddleware(), func(c *gin.Context) {
+		if s.cfg.RemoteManagement.DisableControlPanel {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		s.mgmt.GetPublicConsoleBranding(c)
+	})
+	branding := s.engine.Group("/v1/management", s.managementAvailabilityMiddleware(), s.managementOrUsageBoard())
+	branding.GET("/console-branding", s.mgmt.GetConsoleBrandingSettings)
+	branding.PUT("/console-branding", s.mgmt.PutConsoleBrandingSettings)
+
 	s.engine.POST("/v0/management/oauth-callback", s.managementAvailabilityMiddleware(), s.mgmt.PostOAuthCallback)
 	s.engine.GET("/v0/management/oauth-callback", s.managementAvailabilityMiddleware(), s.mgmt.GetOAuthCallback)
 

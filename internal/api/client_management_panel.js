@@ -9,7 +9,7 @@ function PanelClientsPage() {
   const [search, setSearch] = y.useState("");
   const [page, setPage] = y.useState(0);
   const [view, setView] = y.useState("users");
-  const [selected, setSelected] = y.useState(null);
+  const [editor, setEditor] = y.useState(null);
   const [importOpen, setImportOpen] = y.useState(false);
   const [importResult, setImportResult] = y.useState(null);
   const [quotaOpen, setQuotaOpen] = y.useState(false);
@@ -20,28 +20,37 @@ function PanelClientsPage() {
   const [showBulk, setShowBulk] = y.useState(false);
   const [bulkBusy, setBulkBusy] = y.useState(false);
   const removalLock = y.useRef(false);
+  const searchField = y.useRef(null);
+  function openEditor(client, event) {
+    event.currentTarget.focus({preventScroll: true});
+    setSaveError("");
+    setEditor({client, open: true});
+  }
+  const closeEditor = y.useCallback(() => {
+    setSaveError("");
+    setEditor(current => current && {...current, open: false});
+  }, []);
   const refresh = y.useCallback(() => {void clients.refresh(); void tenants.refresh(); void catalog.refresh();}, [clients.refresh, tenants.refresh, catalog.refresh]);
   ng(refresh, connected);
   useConsoleReadNotice(tenants.error, "users.tenantReadFailed");
   useConsoleReadNotice(clients.error, "users.readFailed");
   useConsoleReadNotice(catalog.error, "providers.catalogFailed");
-  async function mutate(run) {
+  async function mutate(run, closeAfterSave = false) {
     setBusy(true);
     setSaveError("");
     try {
       const result = await run();
       if (result.api_key) setIssued({id: result.client.id, key: result.api_key});
-      setSelected(null);
       await clients.refresh();
       await tenants.refresh();
+      if (closeAfterSave) closeEditor();
       const applied = result.applied_revision && result.applied_revision === result.saved_revision;
       consoleNotify(result.removed && applied ? "users.removed" : applied ? "users.applied" : "users.saved", {}, applied ? "success" : "warning");
     } catch (error) {
       await clients.refresh();
       await tenants.refresh();
       const detail = error?.response?.data?.error ?? error?.data?.error;
-      if (typeof detail === "string") setSaveError(detail);
-      consoleNotify("users.saveFailed", {}, "error");
+      setSaveError(typeof detail === "string" ? detail : consoleText("users.saveFailed"));
     } finally {
       setBusy(false);
     }
@@ -71,7 +80,7 @@ function PanelClientsPage() {
       : consoleText("users.bulkRemoveConfirm", {count: rows.length});
     if (!window.confirm(confirm)) return;
     removalLock.current = true;
-    setBulkBusy(true); setSelected(null); setShowBulk(false); setQuotaOpen(false); setSaveError("");
+    setBulkBusy(true); closeEditor(); setShowBulk(false); setQuotaOpen(false); setSaveError("");
     try {
       const result = await patchIdentityBatch("/clients", rows, revision, {remove: true}, (path, body) => op.patch(path, body));
       const removed = new Set(rows.slice(0, result.saved).map(row => row.id));
@@ -91,7 +100,7 @@ function PanelClientsPage() {
     });
   }
   return create("div", {className: E9.page + " console-page"},
-    create(ConsolePageHeader, {title: consoleText("nav.users"), description: consoleText("users.description")}),
+    create(ConsolePageHeader, {title: consoleText("nav.users")}),
     issued && create(PanelIssuedKey, {issued, providers: managedProviders, close: () => setIssued(null)}),
     create("nav", {className: "console-tabs", "aria-label": consoleText("users.views")},
       create("button", {type: "button", className: "console-button", "aria-pressed": view === "users", disabled: bulkBusy, onClick: () => setView("users")}, consoleText("users.list")),
@@ -101,34 +110,36 @@ function PanelClientsPage() {
     view === "tenants" && create(PanelTenantManager, {state: tenants.data, refresh: tenants.refresh, onBusy: setBulkBusy,
       disabled: !connected || !tenants.data || tenants.error}),
     view === "users" && create(y.Fragment, null,
-    create("div", {className: "console-toolbar"}, controls(consoleText("users.new"), () => {setSelected({});}, !tenants.data || importOpen),
-      controls(consoleText("users.import"), () => {setSelected(null); setImportOpen(true);}, !tenants.data || !clients.data || importOpen),
+    create("div", {className: "console-toolbar"}, controls(consoleText("users.new"), event => openEditor({}, event), !tenants.data || importOpen),
+      controls(consoleText("users.import"), () => {closeEditor(); setImportOpen(true);}, !tenants.data || !clients.data || importOpen),
       controls(consoleText("users.refresh"), refresh, clients.pending || tenants.pending)),
     clients.error && create(PanelNote, {error: true}, consoleText("users.readFailed")),
-    saveError && create(PanelNote, {error: true}, saveError),
+    saveError && !editor?.open && create(PanelNote, {error: true}, saveError),
     clients.pending && !clients.data && create(PanelNote, null, consoleText("users.loading")),
     catalog.error && create(PanelNote, {error: true}, consoleText("users.providerReadFailed")),
     importOpen && create(PanelClientImport, {clients: clients.data?.clients ?? [], tenants: tenants.data?.tenants ?? [],
       defaultTenant: tenant, revision: clients.data?.revision, disabled: !connected || clients.error || tenants.error, busy: busy || bulkBusy,
       refresh: clients.refresh, onBusy: setBulkBusy, result: importResult, onResult: setImportResult,
       close: () => {setImportResult(null); setImportOpen(false);}}),
-    selected && create(PanelClientEditor, {key: selected.id ?? "new", client: selected, tenants: tenants.data?.tenants || [], providers: assignableProviders, disabled: busy || bulkBusy || !connected || !tenants.data || catalog.pending || catalog.error,
-      close: () => setSelected(null), save: body => mutate(() => selected.id
-        ? op.patch("/clients/" + encodeURIComponent(selected.id), {...body, expected_revision: clients.data?.revision})
-        : op.post("/clients", {...body, expected_revision: clients.data?.revision}))}),
+    editor && create(PanelClientEditor, {key: editor.client.id ?? "new", client: editor.client, open: editor.open,
+      tenants: tenants.data?.tenants || [], providers: assignableProviders, quotaProviders: managedProviders, busy,
+      disabled: busy || bulkBusy || !connected || !tenants.data || !catalog.runtime.data || catalog.error, error: saveError,
+      fallbackFocus: searchField, close: closeEditor, save: body => mutate(() => editor.client.id
+        ? op.patch("/clients/" + encodeURIComponent(editor.client.id), {...body, expected_revision: clients.data?.revision})
+        : op.post("/clients", {...body, expected_revision: clients.data?.revision}), true)}),
     clients.data?.clients?.length === 0 && create(PanelNote, null, consoleText("users.empty")),
     create("div", {className: "console-toolbar"},
       create("label", null, consoleText("users.tenant") + " ", create("select", {className: "input", value: tenant, disabled: bulkBusy, "aria-label": consoleText("users.currentTenant"), onChange: event => {setTenant(event.target.value); setPage(0); resetBulk();}},
         create("option", {value: ""}, consoleText("users.allTenants")), (tenants.data?.tenants || []).map(row => create("option", {key: row.id, value: row.id}, row.name)))),
-      create("label", null, consoleText("users.search") + " ", create("input", {className: "input", value: search, disabled: bulkBusy, placeholder: consoleText("users.searchPlaceholder"), onChange: event => {setSearch(event.target.value); setPage(0); resetBulk();}}))),
+      create("label", null, consoleText("users.search") + " ", create("input", {ref: searchField, className: "input", value: search, disabled: bulkBusy, placeholder: consoleText("users.searchPlaceholder"), onChange: event => {setSearch(event.target.value); setPage(0); resetBulk();}}))),
     clients.data && visibleClients.length === 0 && create(PanelNote, null, consoleText("users.noMatch")),
     visibleClients.length > 0 && create("div", {className: "console-toolbar console-bulk-toolbar"},
       controls(consoleText("users.bulkSelectFiltered"), () => toggleRows(visibleClients, true), selectedRows.length === visibleClients.length),
       selectedRows.length > 0 && controls(consoleText("users.bulkClear"), resetBulk),
       selectedRows.length > 0 && controls(consoleText("users.bulkRemove", {count: selectedRows.length}), () => removeUsers(selectedRows), !clients.data?.revision),
       controls(selectedRows.length ? consoleText("users.bulkProviders", {count: consoleNumber(selectedRows.length)}) : consoleText("users.bulkTitle"),
-        () => {setSelected(null); setQuotaOpen(false); setShowBulk(true);}, !selectedRows.length || catalog.pending || catalog.error),
-      selectedRows.length > 0 && managedProviders.length > 0 && controls(consoleText("quota.bulkTitle"), () => {setSelected(null); setShowBulk(false); setQuotaOpen(!quotaOpen);})),
+        () => {closeEditor(); setQuotaOpen(false); setShowBulk(true);}, !selectedRows.length || catalog.pending || catalog.error),
+      selectedRows.length > 0 && managedProviders.length > 0 && controls(consoleText("quota.bulkTitle"), () => {closeEditor(); setShowBulk(false); setQuotaOpen(!quotaOpen);})),
     quotaOpen && selectedRows.length > 0 && create("div", {className: "console-toolbar"}, managedProviders.map(provider => create(Yi, {
       key: provider.id, to: "/quota?" + new URLSearchParams({provider: provider.id, view: "users", tenant}),
       state: {quotaClients: selectedRows.map(client => client.id)}
@@ -154,7 +165,7 @@ function PanelClientsPage() {
           create("td", {"data-label": consoleText("users.providerAccess")}, allowed),
           create("td", {"data-label": consoleText("users.status")}, create("span", {className: "console-chip"}, client.disabled ? consoleText("users.disabled") : consoleText("users.enabled"))),
           create("td", {"data-label": consoleText("users.actions")}, create("div", {className: "console-toolbar"},
-            controls(consoleText("users.edit"), () => {setSelected(client);}, importOpen),
+            controls(consoleText("users.edit"), event => openEditor(client, event), importOpen),
             controls(client.disabled ? consoleText("users.enable") : consoleText("users.disable"), () => mutate(() => op.patch(path, {disabled: !client.disabled, expected_revision: clients.data?.revision}))),
             controls(consoleText("users.rotateKey"), () => {if (window.confirm(consoleText("users.rotateConfirm", {user: client.display_name || client.id}))) void mutate(() => op.post(path + "/rotate", {expected_revision: clients.data?.revision}));}, importOpen),
             controls(consoleText("users.remove"), () => removeUsers([client]), !clients.data?.revision))));
@@ -306,11 +317,23 @@ function PanelIssuedKey({issued, providers = quotaProviders, close}) {
       spellCheck: false, value: issued.key, onFocus: event => event.target.select(), style: {width: "100%", fontFamily: "monospace"}}));
 }
 
-function PanelClientEditor({client, tenants = [], providers = [], disabled, close, save}) {
+function PanelClientEditor({client, open, tenants, providers, quotaProviders, disabled, busy, error, fallbackFocus, close, save}) {
   useConsoleLocale();
   const create = y.createElement;
+  const formID = y.useId();
   const [restricted, setRestricted] = y.useState(Boolean(client.allowed_providers?.length));
   const [notice, setNotice] = y.useState("");
+  const initialTenant = client.tenant_id || "default";
+  const [tenant, setTenant] = y.useState(initialTenant);
+  const [quotaProvider, setQuotaProvider] = y.useState("");
+  const provider = quotaProviders.find(option => option.id === quotaProvider) ?? quotaProviders[0];
+  y.useEffect(() => {
+    if (!open) return;
+    setRestricted(Boolean(client.allowed_providers?.length));
+    setTenant(initialTenant);
+    setQuotaProvider("");
+    setNotice("");
+  }, [open, client, initialTenant]);
   function submit(event) {
     event.preventDefault();
     if (disabled) return;
@@ -319,7 +342,6 @@ function PanelClientEditor({client, tenants = [], providers = [], disabled, clos
     const allowed = restricted ? [...new Set([...dormant, ...form.getAll("provider")])] : [];
     if (restricted && !allowed.length) {
       setNotice("users.requiredProvider");
-      consoleNotify("users.requiredProvider", {}, "error");
       return;
     }
     setNotice("");
@@ -327,8 +349,13 @@ function PanelClientEditor({client, tenants = [], providers = [], disabled, clos
       display_name: String(form.get("display_name") || "").trim(), tenant_id: String(form.get("tenant_id") || "default"),
       note: String(form.get("note") || "").trim()});
   }
-  return create(PanelSection, {title: client.id ? consoleText("users.editIdentity", {user: client.display_name || client.id}) : consoleText("users.new")},
-    create("form", {onSubmit: submit},
+  return create(yT, {open, onClose: close, closeDisabled: busy, fallbackFocus, className: "console-editor-sheet",
+    title: client.id ? consoleText("users.editIdentity", {user: client.display_name || client.id}) : consoleText("users.new"),
+    footer: create("div", {className: "console-editor-actions"},
+      create("button", {className: "console-button", type: "button", disabled: busy, onClick: close}, consoleText("users.cancel")),
+      create("button", {className: "console-primary", type: "submit", form: formID, disabled},
+        consoleText(busy ? "quota.saving" : client.id ? "users.save" : "users.createKey")))},
+    create("form", {id: formID, className: "console-editor-form", onSubmit: submit},
       create("fieldset", {disabled, style: {border: 0, padding: 0, margin: 0}},
         !client.id && create("label", null, consoleText("users.clientID"), create("input", {
           name: "id", className: "input", required: true, maxLength: 64, pattern: "[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}",
@@ -336,24 +363,24 @@ function PanelClientEditor({client, tenants = [], providers = [], disabled, clos
         })),
         create("div", {style: {...quotaControls, alignItems: "end", margin: "12px 0"}},
           create("label", null, consoleText("users.displayName"), create("input", {name: "display_name", className: "input", maxLength: 80, defaultValue: client.display_name || "", placeholder: consoleText("users.displayNameHelp")})),
-          create("label", null, consoleText("users.tenant"), create("select", {name: "tenant_id", className: "input", defaultValue: client.tenant_id || "default"},
-            tenants.map(row => create("option", {key: row.id, value: row.id}, row.name)))),
+          create("label", null, consoleText("users.tenant"), create("select", {name: "tenant_id", className: "input", value: tenant,
+            onChange: event => setTenant(event.target.value)}, tenants.map(row => create("option", {key: row.id, value: row.id}, row.name)))),
+          client.id && tenant !== initialTenant && create("p", {className: "console-help", role: "status"}, consoleText("users.editHelp")),
           create("label", null, consoleText("users.note"), create("input", {name: "note", className: "input", maxLength: 500, defaultValue: client.note || ""}))),
-        create(PanelNote, null, consoleText("users.editHelp")),
-        create("p", {className: tN.quotaAmount}, consoleText("users.providerAccess")),
+        create("p", {className: "console-field"}, consoleText("users.providerAccess")),
         create("div", {style: quotaControls},
           create("label", null, create("input", {type: "radio", name: "restriction", checked: !restricted, onChange: () => setRestricted(false)}), consoleText("users.allProviders")),
           create("label", null, create("input", {type: "radio", name: "restriction", checked: restricted, onChange: () => setRestricted(true)}), consoleText("users.limitProviders"))),
         create("div", {style: {...quotaControls, margin: "8px 0", display: restricted ? "flex" : "none"}},
           providers.map(provider => create("label", {key: provider.id}, create("input", {type: "checkbox", name: "provider", value: provider.id,
             disabled: !restricted, defaultChecked: client.allowed_providers?.includes(provider.id) ?? false}), provider.name))),
-        create(PanelNote, null, consoleText("users.newUserQuota")),
-        create("div", {style: quotaControls}, providers.filter(provider => provider.fields?.length).map(provider => create(Yi, {key: provider.id,
-          to: "/quota?provider=" + provider.id + (client.id ? "&view=detail&client=" + encodeURIComponent(client.id) : "&view=users")}, consoleText("users.editQuota", {provider: provider.name})))),
         notice && create(PanelNote, {error: true}, consoleText(notice)),
-        create("div", {style: {...quotaControls, marginTop: 12}},
-          create("button", {className: eN.actionPill, type: "submit"}, client.id ? consoleText("users.save") : consoleText("users.createKey")),
-          create("button", {className: eN.actionPill, type: "button", onClick: close}, consoleText("users.cancel"))))));
+        error && create(PanelNote, {error: true}, error)),
+      client.id && provider && create("div", {className: "console-quota-navigation"},
+        create("label", {className: "console-field"}, consoleText("quota.model_services"),
+          create("select", {value: provider.id, disabled: busy, onChange: event => setQuotaProvider(event.target.value)},
+            quotaProviders.map(option => create("option", {key: option.id, value: option.id}, option.name)))),
+        !busy && create(Yi, {to: "/quota?" + new URLSearchParams({provider: provider.id, view: "detail", client: client.id})}, consoleText("users.adjustQuota")))));
 }
 
 function PanelAdvancedSettings({children}) {
@@ -371,8 +398,10 @@ function PanelAuthPage() {
   const directory = useOAuthOnboardingDirectory();
   return y.createElement(y.Fragment, null,
     y.createElement(Bj, {oauthDirectory: directory}),
-    y.createElement(PanelVertexServiceAccountImport, {directory}),
-    y.createElement(OAuthGlobalRules, {directory}));
+    y.createElement("details", {className: "console-page console-auth-advanced"},
+      y.createElement("summary", null, consoleText("oauth.advanced")),
+      y.createElement(PanelVertexServiceAccountImport, {directory}),
+      y.createElement(OAuthGlobalRules, {directory})));
 }
 
 function PanelVertexServiceAccountImport({directory}) {
@@ -398,10 +427,10 @@ function PanelVertexServiceAccountImport({directory}) {
       setError(Ec(failure) || t("notification.upload_failed"));
     } finally {locked.current = false; setBusy(false);}
   }
-  return create("details", {className: "console-page console-oauth-global-rules"},
-    create("summary", null, t("vertex_import.title")),
+  return create("details", {className: "console-oauth-global-rules"},
+    create("summary", null, consoleText("oauth.vertexImport")),
     create("form", {className: "console-branding-form", onSubmit: submit},
-      create("p", {className: "console-help"}, t("vertex_import.description")),
+      create("p", {className: "console-help"}, consoleText("oauth.vertexScope")),
       create("label", {className: "console-field"}, t("vertex_import.file_label"),
         create("input", {ref: file, type: "file", accept: ".json,application/json", required: true, disabled: busy,
           onChange: event => {
@@ -424,8 +453,10 @@ function PanelVertexServiceAccountImport({directory}) {
 function AuthFileProviderLabel({file}) {
   const [connection] = oauthProviderFiles([file]);
   if (!connection) return null;
-  return y.createElement(Yi, {className: "console-auth-file-provider", to: "/auth-files?credential=" + encodeURIComponent(connection.id)},
-    connection.provider_name || consoleText("oauth.pendingName"));
+  return y.createElement("span", {className: "console-auth-file-provider"},
+    connection.provider_name || consoleText("oauth.pendingName"),
+    (connection.provider_setup_pending || connection.provider_setup_required) &&
+      y.createElement("small", {className: "console-help"}, consoleText("oauth.needsProviderSetup")));
 }
 
 function useConsoleAuthFilesReload(refresh) {
@@ -472,21 +503,42 @@ function ConsoleSidebarBrand({logo, title, subtitle, expanded}) {
       !selectedTitle && create("span", {className: "sidebar-brand-subtitle"}, subtitle)));
 }
 
+function usePublicConsoleBranding() {
+  const [branding, setBranding] = y.useState({});
+  y.useEffect(() => {
+    const request = new AbortController();
+    fetch(new URL("./management/branding", window.location.href), {credentials: "omit", signal: request.signal})
+      .then(response => response.ok ? response.json() : null)
+      .then(value => {if (value && !request.signal.aborted) setBranding(value);})
+      .catch(() => {});
+    return () => request.abort();
+  }, []);
+  return branding;
+}
+
+function consoleLoginArtworkLine(line, fallback, index) {
+  return y.createElement("span", {key: index, className: km.brandWord + (line ? " console-login-artwork-line" : ""),
+    style: line ? {"--console-artwork-length": Array.from(line).length} : undefined}, line || fallback);
+}
+
 function PanelVersionPage() {
   useConsoleLocale();
   const create = y.createElement;
   const connected = Om(state => state.connectionStatus) === "connected";
   const version = usePanelRead("/build-info", connected);
-  const branding = usePanelRead("/console-branding", connected);
+  const apiBase = Om(state => state.apiBase);
+  const endpoint = Zf(apiBase) + "/v1/management/console-branding";
+  const branding = usePanelRead(endpoint, connected);
   const [draft, setDraft] = y.useState(null);
   const [busy, setBusy] = y.useState(false), [readingLogo, setReadingLogo] = y.useState(false), [error, setError] = y.useState("");
   const upload = y.useRef(0), saving = y.useRef(false);
-  const values = draft || branding.data || {title: "", logo: ""};
-  const update = change => setDraft(previous => ({...(previous || branding.data || {title: "", logo: ""}), ...change}));
+  const defaults = {title: "", logo: "", login_title: "", login_logo: "", login_artwork: ["", "", ""]};
+  const values = draft || branding.data || defaults;
+  const update = change => setDraft(previous => ({...(previous || branding.data || defaults), ...change}));
   const build = version.data || {};
   const fields = [["version.current", build.version], ["version.image", build.image],
     ["version.buildImage", build.build_image], ["version.commit", build.commit], ["version.buildDate", build.build_date]];
-  async function chooseLogo(event) {
+  async function chooseLogo(event, field) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
@@ -505,7 +557,7 @@ function PanelVersionPage() {
         reader.onerror = () => reject(reader.error);
         reader.readAsDataURL(file);
       });
-      if (request === upload.current) update({logo});
+      if (request === upload.current) update({[field]: logo});
     } catch {
       if (request === upload.current) setError(consoleText("version.logoInvalid"));
     } finally {
@@ -518,7 +570,7 @@ function PanelVersionPage() {
     saving.current = true;
     setBusy(true); setError("");
     try {
-      const updated = await op.put("/console-branding", {title: draft.title.trim(), logo: draft.logo});
+      const updated = await op.put(endpoint, draft);
       setDraft(updated);
       window.dispatchEvent(new Event("console-branding-saved"));
       void branding.refresh();
@@ -528,6 +580,16 @@ function PanelVersionPage() {
     } finally {saving.current = false; setBusy(false);}
   }
   const unavailable = busy || !connected || !branding.data;
+  function logoField(field, label, hint, reset, inherited) {
+    return create("div", {className: "console-branding-logo"},
+      (values[field] || inherited) && create("img", {src: values[field] || inherited, alt: ""}),
+      create("label", {className: "console-field"}, consoleText(label),
+        create("input", {name: field, type: "file", accept: "image/png,image/jpeg", disabled: unavailable || readingLogo,
+          onChange: event => chooseLogo(event, field)}),
+        create("small", {className: "console-help"}, consoleText(hint))),
+      values[field] && create("button", {className: "console-button", type: "button", disabled: unavailable || readingLogo,
+        onClick: () => update({[field]: ""})}, consoleText(reset)));
+  }
   return create("div", {className: "console-page console-version-page"},
     create("h1", null, consoleText("nav.version")),
     create(PanelSection, {title: consoleText("version.build")},
@@ -540,16 +602,20 @@ function PanelVersionPage() {
         create("label", {className: "console-field"}, consoleText("version.title"),
           create("input", {className: "input", name: "console-title", maxLength: 60, value: values.title, disabled: unavailable,
             onChange: event => update({title: event.target.value})})),
-        create("div", {className: "console-branding-logo"},
-          values.logo && create("img", {src: values.logo, alt: ""}),
-          create("label", {className: "console-field"}, consoleText("version.logo"),
-            create("input", {type: "file", accept: "image/png,image/jpeg", disabled: unavailable, onChange: chooseLogo}),
-            create("small", {className: "console-help"}, consoleText("version.logoHint"))),
-          values.logo && create("button", {className: "console-button", type: "button", disabled: unavailable || readingLogo,
-            onClick: () => update({logo: ""})}, consoleText("version.resetLogo"))),
+        logoField("logo", "version.logo", "version.logoHint", "version.resetLogo"),
+        create("label", {className: "console-field"}, consoleText("version.loginTitle"),
+          create("input", {className: "input", name: "login-title", maxLength: 60, value: values.login_title, disabled: unavailable,
+            onChange: event => update({login_title: event.target.value})})),
+        logoField("login_logo", "version.loginLogo", "version.loginLogoHint", "version.inheritLogo", values.logo || x),
+        create("fieldset", {disabled: unavailable, className: "console-artwork-fields"},
+          create("legend", null, consoleText("version.loginArtwork")),
+          ["CLI", "PROXY", "API"].map((fallback, index) => create("label", {key: fallback, className: "console-field"},
+            consoleText("version.artworkLine", {number: index + 1}), create("input", {className: "input", maxLength: 24,
+              name: "login-artwork-" + index, value: values.login_artwork[index], placeholder: fallback,
+              onChange: event => update({login_artwork: values.login_artwork.map((line, i) => i === index ? event.target.value : line)})})))),
         error && create(PanelNote, {error: true}, error),
         create("button", {className: "console-primary", type: "submit",
-          disabled: unavailable || readingLogo || !draft || (draft.title.trim() === branding.data?.title && draft.logo === branding.data?.logo)},
+          disabled: unavailable || readingLogo || !draft || Object.keys(defaults).every(key => JSON.stringify(draft[key]) === JSON.stringify(branding.data?.[key]))},
           consoleText(busy ? "quota.saving" : "users.save")))));
 }
 
