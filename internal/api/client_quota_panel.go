@@ -6,11 +6,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 )
 
@@ -74,7 +77,7 @@ var apiReferenceDataJS []byte
 //go:embed api_reference_panel.css
 var apiReferenceCSS []byte
 
-func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) bool {
+func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, branding config.ConsoleBranding) bool {
 	panel, err := os.ReadFile(path)
 	if err != nil {
 		return false
@@ -152,12 +155,14 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 		{"{path:`/system`,element:(0,H.jsx)(Yte,{})}", "{path:`/system`,element:(0,H.jsx)(PanelVersionPage,{})}"},
 		{"{path:`/ai-providers`,labelKey:`nav.ai_providers`", "{path:`/ai-providers`,labelKey:`console:nav.apiUpstreams`"},
 		{"{path:`/system`,labelKey:`nav.system_info`", "{path:`/system`,labelKey:`console:nav.version`"},
-		{"function jm(){let{t:e}=V()", "function jm(){let branding=usePublicConsoleBranding();let{t:e}=V()"},
-		{"(0,H.jsx)(`span`,{className:km.brandWord,children:`CLI`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`PROXY`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`API`})", "...[`CLI`,`PROXY`,`API`].map((word,index)=>consoleLoginArtworkLine(branding.login_artwork?.[index],word,index))"},
-		{"src:x,alt:`CPAMC`,className:km.splashLogo", "src:branding.login_logo||x,alt:``,className:km.splashLogo"},
-		{"src:x,alt:`Logo`,className:km.logo", "src:branding.login_logo||x,alt:``,className:km.logo"},
-		{"className:km.splashTitle,children:e(`splash.title`)", "className:km.splashTitle,children:branding.login_title||e(`splash.title`)"},
-		{"className:km.title,children:e(`title.login`)", "className:km.title,children:branding.login_title||e(`title.login`)"},
+		{"function jm(){let{t:e}=V()", "function jm(){let branding=useConsoleBranding(),loginTitle=branding.login_title||branding.title;let{t:e}=V()"},
+		{"(0,H.jsx)(`span`,{className:km.brandWord,children:`CLI`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`PROXY`}),(0,H.jsx)(`span`,{className:km.brandWord,children:`API`})", "...consoleLoginArtwork(branding.login_artwork,loginTitle)"},
+		{"src:x,alt:`CPAMC`,className:km.splashLogo", "src:branding.login_logo||branding.logo||x,alt:``,className:km.splashLogo"},
+		{"src:x,alt:`Logo`,className:km.logo", "src:branding.login_logo||branding.logo||x,alt:``,className:km.logo"},
+		{"className:km.splashTitle,children:e(`splash.title`)", "className:km.splashTitle,children:loginTitle||e(`splash.title`)"},
+		{"className:km.title,children:e(`title.login`)", "className:km.title,children:loginTitle||e(`title.login`)"},
+		{"document.title=`CLI Proxy API Management Center`,document.documentElement", "document.documentElement"},
+		{"var $9=document.querySelector(`link[rel=\"icon\"]`);if($9)$9.href=x,$9.type=`image/jpeg`;else{let e=document.createElement(`link`);e.rel=`icon`,e.type=`image/jpeg`,e.href=x,document.head.appendChild(e)}", ""},
 		{"ariaLabel:l,confirmClose:u,children:d}){let{t:f}=V(),p=", "ariaLabel:l,confirmClose:u,children:d,fallbackFocus}){let{t:f}=V(),p="},
 		{"b.current=null,e&&t()},_T))", "b.current=null,e&&t()},window.matchMedia(`(prefers-reduced-motion: reduce)`).matches?0:_T))"},
 		{"e||h||(T.current?.focus(),T.current=null)},[h,e])", "e||h||((T.current?.isConnected?T.current:fallbackFocus?.())?.focus({preventScroll:!0}),T.current=null)},[h,e,fallbackFocus])"},
@@ -182,9 +187,58 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo) b
 	style = append(style, apiReferenceCSS...)
 	style = append(style, []byte("</style></head>")...)
 	panel = bytes.Replace(panel, []byte("</head>"), style, 1)
+	panel, ok := renderConsoleBrandingHead(panel, branding)
+	if !ok {
+		return false
+	}
 	c.Header("Cache-Control", "private, no-cache")
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	c.Header("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256(panel)))
 	http.ServeContent(c.Writer, c.Request, "management.html", time.Time{}, bytes.NewReader(panel))
 	return true
+}
+
+const defaultConsoleTitle = "CLI Proxy API Management Center"
+const defaultConsoleIconType = "image/svg+xml"
+
+func renderConsoleBrandingHead(panel []byte, branding config.ConsoleBranding) ([]byte, bool) {
+	const iconPrefix = `<link rel="icon" type="` + defaultConsoleIconType + `" href="`
+	beforeIcon, afterIconPrefix, found := bytes.Cut(panel, []byte(iconPrefix))
+	if !found {
+		return nil, false
+	}
+	defaultIcon, afterIcon, found := bytes.Cut(afterIconPrefix, []byte(`" />`))
+	if !found {
+		return nil, false
+	}
+	beforeTitle, afterTitle, found := bytes.Cut(afterIcon, []byte("<title>"+defaultConsoleTitle+"</title>"))
+	if !found {
+		return nil, false
+	}
+	data, err := json.Marshal(branding)
+	if err != nil {
+		return nil, false
+	}
+	title := branding.Title
+	if title == "" {
+		title = branding.LoginTitle
+	}
+	if title == "" {
+		title = defaultConsoleTitle
+	}
+	icon := branding.Logo
+	if icon == "" {
+		icon = branding.LoginLogo
+	}
+	iconType := defaultConsoleIconType
+	if icon == "" {
+		icon = string(defaultIcon)
+	} else {
+		iconType, _, _ = strings.Cut(strings.TrimPrefix(icon, "data:"), ";")
+	}
+	iconElement := fmt.Sprintf(`<link id="console-favicon" rel="icon" type="%s" href="%s" data-default-href="%s" />`,
+		html.EscapeString(iconType), html.EscapeString(icon), html.EscapeString(string(defaultIcon)))
+	titleElement := "<title>" + html.EscapeString(title) + "</title>"
+	return bytes.Join([][]byte{beforeIcon, []byte(iconElement), beforeTitle, []byte(titleElement),
+		[]byte(`<script id="console-branding" type="application/json">`), data, []byte("</script>"), afterTitle}, nil), true
 }

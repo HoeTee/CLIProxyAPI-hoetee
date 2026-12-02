@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 	log "github.com/sirupsen/logrus"
 )
@@ -397,7 +398,11 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		return
 	}
 
-	if !serveClientQuotaPanel(c, filePath, s.engine.Routes()) {
+	var branding config.ConsoleBranding
+	if s.mgmt != nil && s.managementRoutesEnabled.Load() {
+		branding = s.mgmt.ConsoleBrandingForDocument()
+	}
+	if !serveClientQuotaPanel(c, filePath, s.engine.Routes(), branding) {
 		c.File(filePath)
 	}
 }

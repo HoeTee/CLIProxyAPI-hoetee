@@ -3,7 +3,6 @@ package management
 import (
 	"bytes"
 	"errors"
-	"github.com/MoeForge/moego/base64"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -13,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/MoeForge/moego/base64"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -41,6 +41,17 @@ func (h *Handler) consoleBranding() config.ConsoleBranding {
 		return h.cfg.RemoteManagement.ConsoleBranding
 	}
 	return config.ConsoleBranding{}
+}
+
+func (h *Handler) ConsoleBrandingForDocument() config.ConsoleBranding {
+	branding := h.consoleBranding()
+	if validateConsoleLogo(branding.Logo) != nil {
+		branding.Logo = ""
+	}
+	if validateConsoleLogo(branding.LoginLogo) != nil {
+		branding.LoginLogo = ""
+	}
+	return branding
 }
 
 func (h *Handler) GetConsoleBranding(c *gin.Context) {

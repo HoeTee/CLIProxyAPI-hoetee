@@ -573,7 +573,11 @@ form.console-oauth-detail { align-items: start; }
 .console-oauth-global-rules > summary { cursor: pointer; color: var(--console-muted); padding: 12px 0; }
 .console-oauth-global-editors { display: grid; gap: 18px; }
 .console-artwork-fields { display: grid; gap: 12px; }
-.LoginPage-module__brandWord___3DkwD.console-login-artwork-line { font-size: min(14vw, calc(55vw / var(--console-artwork-length))); }
+.LoginPage-module__brandWord___3DkwD.console-login-artwork-line {
+  animation: none;
+  font-size: min(14vw, calc(40vw / var(--console-artwork-length)));
+  opacity: var(--target-opacity, .9);
+}
 .console-auth-advanced summary { cursor: pointer; min-height: 44px; padding-block: 10px; }
 .console-page .console-connect-oauth, a.console-connect-oauth {
   display: inline-flex; align-items: center; flex: none; min-height: 44px; font-size: 1rem; text-decoration: underline;

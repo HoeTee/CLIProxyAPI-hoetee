@@ -477,56 +477,52 @@ function useConsoleAuthFilesReload(refresh) {
 
 function ConsoleSidebarBrand({logo, title, subtitle, expanded}) {
   const create = y.createElement;
-  const connected = Om(state => state.connectionStatus) === "connected";
-  const branding = usePanelRead("/console-branding", connected);
-  const selectedTitle = branding.data?.title;
-  const selectedLogo = branding.data?.logo;
-  const favicon = y.useRef(null);
-  y.useEffect(() => {
-    function receive() {void branding.refresh();}
-    window.addEventListener("console-branding-saved", receive);
-    return () => window.removeEventListener("console-branding-saved", receive);
-  }, [branding.refresh]);
-  y.useEffect(() => {
-    const icon = document.querySelector('link[rel="icon"]');
-    if (!favicon.current) favicon.current = {title: document.title, href: icon?.getAttribute("href"), type: icon?.getAttribute("type")};
-    const original = favicon.current;
-    document.title = selectedTitle || original.title;
-    if (icon) {
-      const href = selectedLogo || original.href, type = selectedLogo?.split(/[;:]/)[1] || original.type;
-      if (href) icon.setAttribute("href", href);
-      if (type) icon.setAttribute("type", type);
-    }
-    return () => {
-      document.title = original.title;
-      if (icon && original.href) icon.setAttribute("href", original.href);
-      if (icon && original.type) icon.setAttribute("type", original.type);
-    };
-  }, [selectedTitle, selectedLogo]);
-  const label = selectedTitle || title;
+  const branding = useConsoleBranding();
+  const label = branding.title || title;
   return create("div", {className: "sidebar-brand", title: label},
-    create("img", {src: selectedLogo || logo, alt: "", className: "sidebar-brand-logo"}),
+    create("img", {src: branding.logo || logo, alt: "", className: "sidebar-brand-logo"}),
     expanded && create("span", {className: "sidebar-brand-text"},
       create("span", {className: "sidebar-brand-title"}, label),
-      !selectedTitle && create("span", {className: "sidebar-brand-subtitle"}, subtitle)));
+      !branding.title && create("span", {className: "sidebar-brand-subtitle"}, subtitle)));
 }
 
-function usePublicConsoleBranding() {
-  const [branding, setBranding] = y.useState({});
-  y.useEffect(() => {
-    const request = new AbortController();
-    fetch(new URL("./management/branding", window.location.href), {credentials: "omit", signal: request.signal})
-      .then(response => response.ok ? response.json() : null)
-      .then(value => {if (value && !request.signal.aborted) setBranding(value);})
-      .catch(() => {});
-    return () => request.abort();
-  }, []);
-  return branding;
+let consoleBranding;
+
+function readConsoleBranding() {
+  return consoleBranding ??= JSON.parse(document.getElementById("console-branding").textContent);
 }
 
-function consoleLoginArtworkLine(line, fallback, index) {
-  return y.createElement("span", {key: index, className: km.brandWord + (line ? " console-login-artwork-line" : ""),
-    style: line ? {"--console-artwork-length": Array.from(line).length} : undefined}, line || fallback);
+function subscribeConsoleBranding(listener) {
+  window.addEventListener("console-branding-saved", listener);
+  return () => window.removeEventListener("console-branding-saved", listener);
+}
+
+function useConsoleBranding() {
+  return y.useSyncExternalStore(subscribeConsoleBranding, readConsoleBranding);
+}
+
+function applySavedConsoleBranding(branding) {
+  consoleBranding = branding;
+  document.title = branding.title || branding.login_title || "CLI Proxy API Management Center";
+  const icon = document.getElementById("console-favicon");
+  const logo = branding.logo || branding.login_logo;
+  const href = logo || icon.dataset.defaultHref;
+  const type = logo ? logo.slice(5, logo.indexOf(";")) : "image/svg+xml";
+  if (icon.getAttribute("href") !== href || icon.type !== type) {
+    const replacement = icon.cloneNode();
+    replacement.href = href;
+    replacement.type = type;
+    icon.replaceWith(replacement);
+  }
+  window.dispatchEvent(new Event("console-branding-saved"));
+}
+
+function consoleLoginArtwork(lines, title) {
+  const custom = lines.filter(Boolean);
+  if (!custom.length && title) custom.push(title);
+  return (custom.length ? custom : ["CLI", "PROXY", "API"]).map((line, index) =>
+    y.createElement("span", {key: index, className: km.brandWord + (custom.length ? " console-login-artwork-line" : ""),
+      style: custom.length ? {"--console-artwork-length": Array.from(line).length} : undefined}, line));
 }
 
 function PanelVersionPage() {
@@ -580,7 +576,7 @@ function PanelVersionPage() {
     try {
       const updated = await op.put(endpoint, draft);
       setDraft(updated);
-      window.dispatchEvent(new Event("console-branding-saved"));
+      if (new URL(endpoint, window.location.href).origin === window.location.origin) applySavedConsoleBranding(updated);
       void branding.refresh();
       consoleNotify("version.saved", {}, "success");
     } catch (failure) {
@@ -609,17 +605,20 @@ function PanelVersionPage() {
       create("form", {className: "console-form console-branding-form", onSubmit: submit},
         create("label", {className: "console-field"}, consoleText("version.title"),
           create("input", {className: "input", name: "console-title", maxLength: 60, value: values.title, disabled: unavailable,
-            onChange: event => update({title: event.target.value})})),
+            onChange: event => update({title: event.target.value})}),
+          create("small", {className: "console-help"}, consoleText("version.titleHint"))),
         logoField("logo", "version.logo", "version.logoHint", "version.resetLogo"),
         create("label", {className: "console-field"}, consoleText("version.loginTitle"),
           create("input", {className: "input", name: "login-title", maxLength: 60, value: values.login_title, disabled: unavailable,
-            onChange: event => update({login_title: event.target.value})})),
+            onChange: event => update({login_title: event.target.value})}),
+          create("small", {className: "console-help"}, consoleText("version.loginTitleHint"))),
         logoField("login_logo", "version.loginLogo", "version.loginLogoHint", "version.inheritLogo", values.logo || x),
         create("fieldset", {disabled: unavailable, className: "console-artwork-fields"},
           create("legend", null, consoleText("version.loginArtwork")),
-          ["CLI", "PROXY", "API"].map((fallback, index) => create("label", {key: fallback, className: "console-field"},
+          create("p", {className: "console-help"}, consoleText("version.loginArtworkHint")),
+          defaults.login_artwork.map((_, index) => create("label", {key: index, className: "console-field"},
             consoleText("version.artworkLine", {number: index + 1}), create("input", {className: "input", maxLength: 24,
-              name: "login-artwork-" + index, value: values.login_artwork[index], placeholder: fallback,
+              name: "login-artwork-" + index, value: values.login_artwork[index],
               onChange: event => update({login_artwork: values.login_artwork.map((line, i) => i === index ? event.target.value : line)})})))),
         error && create(PanelNote, {error: true}, error),
         create("button", {className: "console-primary", type: "submit",

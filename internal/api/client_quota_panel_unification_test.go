@@ -53,6 +53,9 @@ assert.ok(!walk(tree).some(node=>node.type==='details'),'configuration source is
 const deployed={version:'v0.2.0',image:'test/gateway:v0.2.0',build_image:'ci/gateway:v0.2.0',commit:'abcdef',build_date:'2026-11-30T00:00:00Z'};
 context.deployed=deployed;
 context.puts=[];
+context.URL=URL;
+context.window.location=new URL('http://gateway.test/management.html');
+context.document={getElementById:()=>({dataset:{defaultHref:'stock'},type:'image/svg+xml',getAttribute:()=> 'stock'})};
 context.op.put=async(path,body)=>{context.puts.push([path,body]);return body};
 vm.runInContext('usePanelRead=(path)=>({data:path==="/build-info"?deployed:{title:"",logo:"",login_title:"",login_logo:"",login_artwork:["","",""]},refresh:async()=>{},pending:false,error:false})',context);
 hooks=[];effects=[];
@@ -64,6 +67,7 @@ const version=()=>render('PanelVersionPage()');
  input(tree,'login-title').props.onChange({target:{value:'Welcome to the gateway'}});
  tree=version();await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
  assert.deepEqual(JSON.parse(JSON.stringify(context.puts)),[['http://gateway.test/v1/management/console-branding',{title:'AI Union Gateway',logo:'',login_title:'Welcome to the gateway',login_logo:'',login_artwork:['','','']}]]);
+ assert.equal(context.document.title,'AI Union Gateway');
 })().catch(error=>{console.error(error);process.exitCode=1});
 `)
 }
