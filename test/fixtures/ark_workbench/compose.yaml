@@ -6,6 +6,8 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-upstream:local
     volumes:
       - ./runtime:/preview
+    extra_hosts:
+      - "ark.cn-beijing.volcengineapi.com=127.0.0.1"
     ports:
       - "127.0.0.1:${ARK_GATEWAY_PORT:-18438}:8317"
     healthcheck:
@@ -28,6 +30,9 @@ services:
     command: ["--config", "/preview/config.yaml", "--local-model"]
     environment:
       MANAGEMENT_STATIC_PATH: /preview/static
+      SSL_CERT_FILE: /preview/quota-fixture.pem
+      ARK_FIXTURE_ACCESS_KEY: ${ARK_FIXTURE_ACCESS_KEY:?Generate the fixture runtime first}
+      ARK_FIXTURE_SECRET_KEY: ${ARK_FIXTURE_SECRET_KEY:?Generate the fixture runtime first}
       USAGE_BOARD_KEY: ${ARK_BOARD_KEY:?Generate the fixture runtime first}
       USAGE_BOARD_TENANTS: ark-preview
     volumes:

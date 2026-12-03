@@ -101,9 +101,13 @@ body :where(pre, code, kbd, samp, .cm-editor) {
   overflow-wrap: anywhere;
 }
 .ark-connection-header a { color: var(--console-accent); }
+.ark-resource-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
 .ark-category-picker { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; border: 0; padding: 0; margin: 0; }
 .ark-category-picker legend { margin-bottom: 8px; }
 .ark-category-picker button[aria-pressed="true"] { border-color: var(--console-accent); color: var(--console-accent); background: var(--console-accent-soft); }
+@media (pointer: coarse) {
+  .ark-category-picker button, .ark-resource-toolbar > button { min-height: 44px; }
+}
 .console-provider-editor:has([data-ark-model-probe]), .console-form[data-ark-model-probe] {
   display: grid;
   gap: 12px;
