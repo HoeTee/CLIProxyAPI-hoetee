@@ -1,0 +1,1033 @@
+diff --git a/DESIGN.md b/DESIGN.md
+index e1db50973..a6e911009 100644
+--- a/DESIGN.md
++++ b/DESIGN.md
+@@ -21,6 +21,7 @@ Use these project preferences when proposing, implementing, or reviewing a chang
+ - **Prefer upstream model discovery when the provider exposes a usable catalog.** Show the upstream and public model names where operators configure routing. This lets an operator see exactly what the gateway will publish when an upstream adds a model or a prefix changes.
+ - **Filter compatible model candidates by operation.** Evaluate the public model and operation against the selected credential's configured upstream models on dispatch and retry. Keep catalog and call tests independent. Accept manually configured models when the upstream catalog is unavailable. [Ark Agent Plan](docs/adr/0015-meter-ark-seedream-afp.md)
+ - **Manage Ark connections and models in the API Upstreams workbench.** Group saved connections by protocol and address a connection by its stable provider ID. Show upstream IDs, public aliases, supported operations, and rate readiness. Use the standard Sheet for connections, individual models, and tests. Enable an operation when its adapter, credential validation, and metering are wired. [Ark workbench](docs/adr/0018-manage-ark-models-in-the-provider-workbench.md)
++- **Route Ark embeddings through an explicit PAYG connection.** Keep standard Ark credentials, provider IDs, and monthly CNY allocations bound to their account. Filter text and multimodal aliases by operation before inference and retry. Preserve independent text batch indices and send joint image and text inputs together. [Ark PAYG embeddings](docs/adr/0019-meter-ark-payg-embeddings-in-cny.md)
+ - **Use the same model exclusion picker for API upstreams and OAuth credentials.** Present upstream model IDs and preserve custom wildcard rules. [OAuth credential lifecycle](docs/adr/0007-manage-oauth-providers-through-credential-records.md)
+ - **Use Chat Completions as the common model interface.** The managed Codex adapter translates Chat requests to Responses and returns Chat JSON or SSE. Preserve supported request constraints and terminal reasons. Report a known option the adapter cannot honor, and ignore unknown top-level fields. Native GLM and DeepSeek Chat routes pass request fields through to the provider. [Codex Plan compatibility](docs/adr/0004-ignore-unknown-codex-plan-fields.md)
+ - **Preserve ordered native Responses input and tool declarations.** Forward supported tool declarations, Responses Lite `additional_tools`, and replayed `web_search_call` records in place. Apply configured Codex payload rules once to the normalized Responses payload and validate the result before dispatch. Require upstream capability evidence before adding typed inputs. [Codex Plan compatibility](docs/adr/0004-ignore-unknown-codex-plan-fields.md)
+@@ -34,6 +35,7 @@ Use these project preferences when proposing, implementing, or reviewing a chang
+ - **Keep the last verified rates when a refresh fails.** Existing models use their verified rates. New models with no verified rate stay unavailable. An extractor can help read the official source, and the service verifies the result before using it for billing. [Rate publication](docs/adr/0003-publish-verified-provider-rate-snapshots.md)
+ - **Check official rates at startup and every 24 hours in standalone mode.** Load existing snapshots first and use the same validation and publication path for scheduled and manual refreshes. Check DeepSeek holiday calendar coverage at startup and at dispatch. [Rate publication](docs/adr/0003-publish-verified-provider-rate-snapshots.md)
+ - **Protect Ark Personal Large image calls with the daily and monthly upstream AFP windows.** Schedule quota renewal before the configured snapshot TTL expires and apply the configured policy when an applicable window is unknown or stale. Enforce per-user monthly allocations in SQLite. Settle successful images against the rate version captured at dispatch. [Ark Agent Plan](docs/adr/0015-meter-ark-seedream-afp.md)
++- **Settle Ark PAYG embeddings from actual text and image input tokens.** Hold the maximum applicable CNY charge before inference. Settle against the official per-input rates captured at dispatch and retain a pending reservation when the billable usage cannot be established. [Ark PAYG embeddings](docs/adr/0019-meter-ark-payg-embeddings-in-cny.md)
+ - **Edit Ark monthly AFP in Quotas and Allocations.** Open by stable provider ID and revision-check the saved allocation for the edited user. Distinguish zero AFP from an unset allocation. Preserve current allocations when saving upstream configuration. Show the last successful observation and the most recent refresh result separately. [Ark console](docs/adr/0017-edit-ark-allocations-in-quota-console.md)
+ - **Show public model IDs in the dashboard provider inventory.** Use a single Model column from the gateway's registered catalog, including any prefix. Keep upstream names in configuration and model selection. Show official rate status and manual refresh in Quotas and Allocations. Model discovery reads existing verified rates when needed. [Rate publication](docs/adr/0003-publish-verified-provider-rate-snapshots.md)
+ - **Populate provider selectors from current registrations.** AI Providers, Usage History, Quotas and Allocations, and user permissions use the current provider overview. A saved quota policy and an old link retain an identity for history and reconnection. The inventory follows the current connection or API-key registration. [Codex quota isolation](docs/adr/0001-isolate-codex-oauth-quota-pools.md)
+diff --git a/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md b/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md
+index 6aa657e22..7045ec6a6 100644
+--- a/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md
++++ b/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md
+@@ -19,3 +19,5 @@ Validate model operations on config load and save. Dispatch and retry select a c
+ ## Consequences
+ 
+ Stock OpenAI Compatible still uses its own Workbench group and its existing chat and image contracts. Ark initially exposes single URL image generation with the Seedream settlement defined in [ADR 0015](0015-meter-ark-seedream-afp.md). Model operation identifiers provide the common contract for subsequent adapters. See the [adapter development reference](../ark-adapter-development.md) for their route, configuration, and accounting integration points.
++
++The Ark group also includes the distinct PAYG connection for embedding operations. The connection Sheet records the billing mode on creation and displays its unit with the associated allocations. [ADR 0019](0019-meter-ark-payg-embeddings-in-cny.md)
+diff --git a/docs/api-reference_CN.md b/docs/api-reference_CN.md
+index 79ae529c3..ad2cf2f4f 100644
+--- a/docs/api-reference_CN.md
++++ b/docs/api-reference_CN.md
+@@ -12,6 +12,8 @@
+ | POST `/v1/chat/completions` | 提交 `model` 和 `messages`。非流式响应从 `choices` 读取回复；上游返回用量时可读取 `usage`。 |
+ | POST `/v1/responses` | 提交 `model` 和 `input`，按 Responses 格式读取输出。使用前确认所选模型支持该路径。 |
+ | POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 首批支持文本生成一张 URL 图片。 |
++| POST `/v1/embeddings` | 使用已配置的 Ark 按量公开别名，为一个字符串或一批字符串分别返回文本向量。 |
++| POST `/v1/embeddings/multimodal` | 使用已配置的 Ark 按量公开别名，为带类型的文本和图片输入返回一个联合向量。 |
+ 
+ 请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
+ 
+@@ -45,6 +47,20 @@ curl -NsS -X POST "$BASE_URL/v1/responses" \
+ | `managed quota policy is unavailable` | 查看「额度与分配」的策略、启用状态和绑定凭据。 |
+ | `unverified Codex model rate` | 查看同一提供商的官方费率和同步结果，确认实际模型的费率已通过核验。 |
+ 
++### 火山方舟按量向量
++
++在「API 上游配置 → 火山方舟 Ark」新增连接时选择「按量 / CNY」。填写开通 `doubao-embedding-vision-251215` 的 Ark 标准 API Key 和稳定账号 ID。Base URL 为 `https://ark.cn-beijing.volces.com/api/v3`。在同一连接下可用两个公开别名分别发布 `embeddings` 和 `multimodal-embeddings`。在「额度与分配」为获准用户设置月度 CNY 分配，按北京时间自然月计算。
++
++| 范围 | 契约 |
++| --- | --- |
++| 文本 `input` | 一个非空字符串或最多 64 个非空字符串。响应 `data` 为数组，`index` 从 0 开始，顺序与输入一致。 |
++| 图文 `input` | 最多 64 个带类型的 `text` 或 `image_url` 项。图片使用 HTTP(S) URL 或 `data:image/...;base64,...`。`data.embedding` 为一个联合向量。可选 `instructions` 为字符串。 |
++| 密集向量 | `dimensions` 支持 1024 和 2048，默认 2048。`encoding_format` 支持 `float` 和 `base64`，默认 `float`。Base64 解码后为小端 float32。 |
++| 计费 | 使用实际文本和图片 Token 按核验的分项费率结算。管理台和用量历史按 CNY 展示。多项文本分别发上游请求，入账时合计观测用量。 |
++| 错误 | 无权限或无分配返回 403，月度预算不足返回 429，缺少有效费率返回 503。缺失可信计量或结果不明确时返回 502 并保留待结算。 |
++
++管理台在保存的模型行提供凭据和操作测试。管理员直接测试可产生上游费用。使用公开别名调用会生成归属客户端和租户的用量记录。
++
+ ### 火山方舟 Agent Plan
+ 
+ 在「API 上游配置 → 火山方舟 Ark」添加或编辑 Ark 连接。填写个人版 Large 的专属 Base URL `https://ark.cn-beijing.volces.com/api/plan/v3` 和套餐 API Key。在连接下添加上游模型 `doubao-seedream-5.0-flash`，操作为 `image-generation`。例如前缀 `design` 和别名 `seedream` 发布 `design-seedream`。在模型行可编辑别名或测试生图。其他兼容供应商可在 `operations` 配置 `chat`、`image-generation` 和 `image-edit`。省略操作时，`image: true` 启用生成与编辑，其余模型启用聊天。
+diff --git a/docs/ark-adapter-development.md b/docs/ark-adapter-development.md
+index f8dedf395..b8de407d8 100644
+--- a/docs/ark-adapter-development.md
++++ b/docs/ark-adapter-development.md
+@@ -15,7 +15,7 @@ Create each adapter branch at the same `ark/model-workbench` foundation commit.
+ 
+ | Adapter | Public gateway and operation identifiers | Upstream and credential binding | Evidence to capture |
+ | --- | --- | --- | --- |
+-| Embeddings | `POST /v1/embeddings` uses `embeddings`. `POST /v1/embeddings/multimodal` uses `multimodal-embeddings`. | Verify the Personal Agent Plan model and endpoint with its dedicated bearer key at `https://ark.cn-beijing.volces.com/api/plan/v3`. The PAYG multimodal API uses `https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal` and a standard Ark bearer key. Keep the account scope explicit if PAYG is needed. The two public routes can adapt different input shapes to the same eligible upstream operation. [Personal vector models](https://console.volcengine.com/ark/region:cn-beijing/docs/agent-plan-personal-vectorized-models) · [Multimodal API](https://console.volcengine.com/ark/region:cn-beijing/docs/multimodal-vectorization-api) | Text batch indices and ordering, dimensions, encoding, typed image/text input, joint vector shape, response token counts and subdivisions, upstream errors, and account-specific rate. |
++| Embeddings | `POST /v1/embeddings` uses `embeddings`. `POST /v1/embeddings/multimodal` uses `multimodal-embeddings`. | Register separately scoped `ark-payg` connections under the Ark group. Both routes use the standard Ark bearer key and `https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal`. Use the PAYG pricing snapshot and CNY budget. [ADR 0019](adr/0019-meter-ark-payg-embeddings-in-cny.md) | Text batch indices and ordering, dimensions, encoding, typed image/text input, joint vector shape, response token counts and subdivisions, upstream errors, and account-specific rate. |
+ | Video | `POST /v1/video/tasks` uses `video-generation`. Use `GET /v1/video/tasks`, `GET /v1/video/tasks/:id`, and the supported cancellation/deletion method for follow-up. | The Personal Agent Plan uses its dedicated bearer key for `/api/plan/v3/contents/generations/tasks` and `/api/plan/v3/contents/generations/tasks/{id}`. Persist a gateway task ID, the upstream task ID when known, original stable credential reference, creator and tenant, idempotency key, and rate snapshot before returning a durable accepted state. Reuse the original credential for follow-up. [Personal visual models](https://console.volcengine.com/ark/region:cn-beijing/docs/agent-plan-personal-visual-models) | Create, retrieve, list, cancellation or deletion, unknown create outcome, restart, parallel polling, terminal token facts, resolution and input flags, same-tenant ownership, and one settlement. Keep the existing `/v1/videos` xAI routes in their existing group. |
+ | Audio | `POST /v1/audio/speech` uses `speech`. `POST /v1/audio/transcriptions` uses `transcription`. `realtime-audio` is reserved for a subsequent realtime route. | Personal Agent Plan TTS uses `https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional` for HTTP and resource ID `seed-tts-2.0`. ASR uses the documented `wss://openspeech.bytedance.com/api/v3/plan/sauc/` protocols and resource ID `volc.seedasr.sauc.duration`. Send the dedicated plan key in `X-Api-Key` and the operation-specific resource in `X-Api-Resource-Id`. Keep the speech origin separate from the vision origin. Verify file transcription's framing and terminal event before enabling it. [Personal voice models](https://docs.volcengine.com/docs/ark/agent-plan-personal-voice-model?lang=zh) | Audio format, cancellation, final transcript, upstream usage characters or metered duration, rounding and units from the verified rate, and terminal accounting. Realtime needs session and disconnect/reconnect coverage. The pre-existing Codex realtime routes have their own auth and lifecycle. |
+ 
+diff --git a/internal/api/ark_seedream_e2e_test.go b/internal/api/ark_seedream_e2e_test.go
+index 632d4e3d0..c66c1003d 100644
+--- a/internal/api/ark_seedream_e2e_test.go
++++ b/internal/api/ark_seedream_e2e_test.go
+@@ -238,7 +238,7 @@ usage-board:
+ 	has(post("/v1/chat/completions", "fixture-ordinary", `{"model":"ordinary-chat","messages":[{"role":"user","content":"hello"}]}`),
+ 		200, "fixture chat")
+ 	has(post(probe+"/speech", localPassword, `{}`), 400, "unsupported Ark upstream operation")
+-	has(post("/v1/embeddings", "fixture-designer", `{}`), 404, "")
++	has(post("/v1/embeddings", "fixture-designer", `{}`), 400, "ark_embedding_request_invalid")
+ 	has(post("/v1/video/tasks", "fixture-designer", `{}`), 404, "")
+ 	has(post("/v1/audio/speech", "fixture-designer", `{}`), 404, "")
+ 	has(post(probe+"/catalog", localPassword, `{"key_index":1}`), 200, `"status":401`)
+diff --git a/internal/api/ark_upstream_panel.js b/internal/api/ark_upstream_panel.js
+index aa74d1577..bc80eb6e2 100644
+--- a/internal/api/ark_upstream_panel.js
++++ b/internal/api/ark_upstream_panel.js
+@@ -54,10 +54,10 @@ function arkSheetTitle({mode, modelIndex}) {
+ function upstreamWorkbenchGroups(groups) {
+   return groups.flatMap(group => {
+     if (group.id !== "openaiCompatibility") return [group];
+-    const ark = group.resources.filter(resource => resource.raw.protocol === arkProtocol)
++    const ark = group.resources.filter(resource => isArkProtocol(resource.raw.protocol))
+       .map(resource => ({...resource, id: resource.raw.providerID || resource.id}));
+     return [
+-      {...group, resources: group.resources.filter(resource => resource.raw.protocol !== arkProtocol)},
++      {...group, resources: group.resources.filter(resource => !isArkProtocol(resource.raw.protocol))},
+       {id: arkProtocol, resources: ark},
+     ];
+   });
+@@ -75,7 +75,7 @@ const arkOperations = [{
+   id: "image-generation", family: "image", label: () => arkText("Image generation", "图片生成"),
+   familyLabel: () => arkText("Image", "图片"), model: arkModel,
+   Probe: ArkImageProbe,
+-}];
++}, ...arkEmbeddingOperations];
+ 
+ function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDelete, onToggle}) {
+   useConsoleLocale();
+@@ -97,6 +97,7 @@ function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDele
+ function ArkConnectionResources({resource, family, disabled, onEdit, onModel, onDelete, onToggle}) {
+   const create = y.createElement;
+   const {raw: entry} = resource;
++  const payg = entry.protocol === arkPAYG;
+   const {data} = usePanelRead("/ark-upstreams/" + encodeURIComponent(resource.id), !!entry.providerID && !entry.disabled);
+   const action = (label, run, blocked = false) => create("button", {type: "button", className: "btn",
+     disabled: disabled || blocked, onClick: run}, label);
+@@ -108,7 +109,9 @@ function ArkConnectionResources({resource, family, disabled, onEdit, onModel, on
+       action(arkText("Delete connection", "删除连接"), () => onDelete(resource)))},
+     create("div", {className: "console-toolbar"},
+       create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") : arkText("Enabled", "已启用")),
+-      entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, arkText("Manage AFP allocations", "管理 AFP 分配"))),
++      payg && create("span", {className: "console-help"}, arkText("PAYG / CNY", "按量 / CNY")),
++      entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, payg ?
++        arkText("Manage CNY allocations", "管理 CNY 分配") : arkText("Manage AFP allocations", "管理 AFP 分配"))),
+     !entry.arkModels?.length && create(PanelNote, null, arkText("No models configured.", "尚未配置模型。")),
+     entry.arkModels?.map((model, index) => {
+       const operations = arkOperations.filter(operation => (!family || operation.family === family) &&
+@@ -121,7 +124,7 @@ function ArkConnectionResources({resource, family, disabled, onEdit, onModel, on
+           create("div", {className: "console-help"}, consoleText("providers.rawModel") + " " + model.name),
+           create("div", {className: "console-help"}, operations.map(operation => operation.label()).join(" · "))),
+         create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") :
+-          image && data ? arkRateText(data.rate) : arkText("Configured", "已配置")),
++          payg && data ? arkEmbeddingRateText(data.rate) : image && data ? arkRateText(data.rate) : arkText("Configured", "已配置")),
+         create("div", {className: "console-toolbar"},
+           action(arkText("Edit model", "编辑模型"), () => onModel(resource, index, "edit")),
+           action(arkText("Test model", "测试模型"), () => onModel(resource, index, "detail"), entry.disabled)));
+@@ -133,14 +136,17 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
+   const create = y.createElement;
+   const saved = resource?.raw;
+   const plan = saved?.arkPlan;
++  const billing = saved?.arkPAYG;
+   const [initial] = y.useState(() => ({
+     name: saved?.name || "", base: saved?.baseUrl || arkBaseURL, prefix: saved?.prefix || "",
+-    disabled: saved?.disabled || false, account: plan?.["account-id"] || "",
++    disabled: saved?.disabled || false, protocol: saved?.protocol || arkProtocol,
++    account: billing?.["account-id"] || plan?.["account-id"] || "",
+     accessEnv: plan?.["access-key-env"] || "", secretEnv: plan?.["secret-key-env"] || "",
+     unknown: plan?.["unknown-quota"] || "deny", ttl: plan?.["snapshot-ttl-seconds"] || "",
+     keys: saved?.apiKeyEntries?.length ? saved.apiKeyEntries : [{apiKey: ""}],
+   }));
+   const [draft, setDraft] = y.useState(initial);
++  const payg = draft.protocol === arkPAYG;
+   const [error, setError] = y.useState("");
+   const dirty = draft !== initial;
+   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+@@ -153,13 +159,13 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
+     setError("");
+     try {
+       await onSubmit({
+-        protocol: arkProtocol, name: draft.name, prefix: draft.prefix, disabled: draft.disabled,
++        protocol: draft.protocol, name: draft.name, prefix: draft.prefix, disabled: draft.disabled,
+         "base-url": draft.base,
+         "api-key-entries": draft.keys.map(key => ({"api-key": key.apiKey, "proxy-url": key.proxyUrl, weight: key.weight})),
+-        "ark-plan": {
++        ...(payg ? {"ark-payg": {"account-id": draft.account}} : {"ark-plan": {
+           "account-id": draft.account, "access-key-env": draft.accessEnv, "secret-key-env": draft.secretEnv,
+           "unknown-quota": draft.unknown, "snapshot-ttl-seconds": Number(draft.ttl),
+-        },
++        }}),
+       });
+     } catch (error) {
+       setError(error.message || arkText("Could not save connection", "保存连接失败"));
+@@ -167,10 +173,19 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
+   };
+   return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit},
+     input("name", arkText("Connection name", "连接名称"), {required: true}),
++    create("label", {className: "console-field"}, arkText("Billing mode", "计费方式"),
++      create("select", {className: "input", value: draft.protocol, disabled: mutating || !!saved,
++        onChange: event => {
++          const protocol = event.target.value;
++          setDraft(old => ({...old, protocol, base: protocol === arkPAYG ? arkEmbeddingBase : arkBaseURL,
++            account: "", keys: [{apiKey: ""}]}));
++        }},
++        create("option", {value: arkProtocol}, "Agent Plan / AFP"),
++        create("option", {value: arkPAYG}, arkText("PAYG / CNY", "按量 / CNY")))),
+     input("base", "Base URL", {required: true, type: "url"}),
+     input("prefix", consoleText("providers.prefix")),
+     ...draft.keys.map((key, index) => create("div", {className: "console-form", key: index},
+-      create("label", {className: "console-field"}, arkText("Agent Plan API key", "Agent Plan 专属 API Key") + " " + (index + 1),
++      create("label", {className: "console-field"}, (payg ? arkText("Standard Ark API key", "Ark 标准 API Key") : arkText("Agent Plan API key", "Agent Plan 专属 API Key")) + " " + (index + 1),
+         create("input", {className: "input", type: "password", value: key.apiKey, required: true, disabled: mutating,
+           autoComplete: "new-password", onChange: event => {
+             const value = event.target.value;
+@@ -181,12 +196,12 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
+     create("button", {type: "button", className: "btn", disabled: mutating,
+       onClick: () => set("keys", [...draft.keys, {apiKey: ""}])}, arkText("Add key", "添加凭据")),
+     create("fieldset", {className: "console-form"},
+-      create("legend", null, "Ark Agent Plan · Personal Large"),
+-      input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true}),
+-      input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
+-      input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
+-      input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
+-      create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
++      create("legend", null, payg ? arkText("Ark PAYG / CNY", "Ark 按量 / CNY") : "Ark Agent Plan · Personal Large"),
++      input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true, disabled: mutating || (payg && !!saved)}),
++      !payg && input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
++      !payg && input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
++      !payg && input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
++      !payg && create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
+         create("select", {className: "input", disabled: mutating, value: draft.unknown, onChange: event => set("unknown", event.target.value)},
+           create("option", {value: "deny"}, arkText("Block generation", "阻止生图")),
+           create("option", {value: "allow"}, arkText("Allow generation with local allocation", "按本地分配允许生图"))))),
+@@ -201,13 +216,14 @@ function ArkModelEditor({resource, modelIndex, formId, mutating, onSubmit, onDir
+   const entry = resource.raw;
+   const models = entry.arkModels || [];
+   const saved = models[modelIndex];
+-  const [operationID, setOperation] = y.useState(() => saved ? modelOperations(saved)[0] : arkOperations[0].id);
+-  const operation = arkOperations.find(item => item.id === operationID);
++  const choices = arkOperationsFor(entry.protocol);
++  const [operationID, setOperation] = y.useState(() => saved ? modelOperations(saved)[0] : choices[0].id);
++  const operation = choices.find(item => item.id === operationID);
+   const [name, setName] = y.useState(saved?.name || operation?.model || "");
+   const [alias, setAlias] = y.useState(saved?.alias || "");
+   const [remove, setRemove] = y.useState(false);
+   const [error, setError] = y.useState("");
+-  const dirty = !saved ? Boolean(alias || name !== arkOperations[0].model || operationID !== arkOperations[0].id) :
++  const dirty = !saved ? Boolean(alias || name !== choices[0].model || operationID !== choices[0].id) :
+     remove || name !== saved.name || alias !== saved.alias || operationID !== modelOperations(saved)[0];
+   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+   const submit = async event => {
+@@ -227,8 +243,8 @@ function ArkModelEditor({resource, modelIndex, formId, mutating, onSubmit, onDir
+     create("label", {className: "console-field"}, arkText("Operation", "操作"),
+       create("select", {className: "input", value: operationID, disabled: mutating || remove, onChange: event => {
+         setOperation(event.target.value);
+-        setName(arkOperations.find(item => item.id === event.target.value)?.model || "");
+-      }}, arkOperations.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
++        setName(choices.find(item => item.id === event.target.value)?.model || "");
++      }}, choices.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
+     create("label", {className: "console-field"}, consoleText("providers.rawModel"),
+       create("input", {className: "input", value: name, disabled: mutating || remove, required: true, onChange: event => setName(event.target.value)})),
+     create("label", {className: "console-field"}, arkText("Model alias", "模型别名"),
+@@ -317,8 +333,8 @@ function arkStamp(value) {
+     hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Shanghai"}) : arkText("Unknown", "未知");
+ }
+ 
+-function arkAFP(value) {
+-  return value == null ? arkText("Unknown", "未知") : quotaPretty(value) + " AFP";
++function arkAFP(value, unit = "AFP") {
++  return value == null ? arkText("Unknown", "未知") : quotaPretty(value) + " " + unit;
+ }
+ 
+ function ArkQuotaWindows({data}) {
+@@ -381,12 +397,13 @@ function ArkAllocationEditor({provider, client, current, refresh, onClose}) {
+   const [error, setError] = y.useState("");
+   const [busy, setBusy] = y.useState(false);
+   const orphan = client.missing;
++  const unit = provider.billingUnit || "AFP";
+   async function save(event) {
+     event.preventDefault();
+     const input = value.trim();
+     const amount = quotaNano(input);
+     if (input && amount == null) {
+-      setError(arkText("Enter a non-negative AFP decimal with at most nine fractional digits.", "请输入最多九位小数的非负 AFP 额度。"));
++      setError(arkText("Enter a non-negative decimal with at most nine fractional digits.", "请输入最多九位小数的非负额度。"));
+       return;
+     }
+     setBusy(true);
+@@ -404,7 +421,8 @@ function ArkAllocationEditor({provider, client, current, refresh, onClose}) {
+     }
+   }
+   return create("form", {className: "console-form", onSubmit: save, "data-ark-allocation-editor": client.id},
+-    create("label", {className: "console-field"}, (client.display_name || client.id) + " · " + arkText("Monthly AFP allocation", "月度 AFP 分配"),
++    create("label", {className: "console-field"}, (client.display_name || client.id) + " · " +
++      (unit === "CNY" ? arkText("Monthly CNY allocation", "月度 CNY 分配") : arkText("Monthly AFP allocation", "月度 AFP 分配")),
+       create("input", {className: "input", inputMode: "decimal", value: value === "" || orphan ? "" : value,
+         autoFocus: true, disabled: busy || orphan, onChange: event => setValue(event.target.value)})),
+     create("p", {className: "console-help"}, arkText("Leave empty to unset. A saved zero blocks paid requests.",
+@@ -428,6 +446,8 @@ function ArkQuotaPage({provider, connected, selection, select}) {
+   const [syncingRate, setSyncingRate] = y.useState(false);
+   const [rateResult, setRateResult] = y.useState("");
+   const data = state.data;
++  const payg = provider.kind === arkPAYG;
++  const unit = provider.billingUnit || (payg ? "CNY" : "AFP");
+   const allocations = data?.allocations || {};
+   const clients = directory.data?.clients || [];
+   const clientIDs = new Set(clients.map(client => client.id));
+@@ -474,10 +494,10 @@ function ArkQuotaPage({provider, connected, selection, select}) {
+     }
+   }
+   return create(y.Fragment, null,
+-    create(PanelSection, {title: provider.name + " · " + arkText("Upstream AFP quota", "上游 AFP 额度"),
++    create(PanelSection, {title: provider.name + " · " + (payg ? arkText("PAYG / CNY", "按量 / CNY") : arkText("Upstream AFP quota", "上游 AFP 额度")),
+       action: create("div", {className: "console-toolbar"},
+         create(Yi, {to: "/usage-history?" + new URLSearchParams({provider: provider.id})}, consoleText("nav.usageHistory")),
+-        create("button", {type: "button", className: "console-button", disabled: checking || !connected || !data || data.disabled,
++        !payg && create("button", {type: "button", className: "console-button", disabled: checking || !connected || !data || data.disabled,
+           onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")),
+         create("button", {type: "button", className: "console-button", disabled: syncingRate || !connected || !data || data.disabled,
+           onClick: syncRate}, consoleText(syncingRate ? "rates.syncing" : "rates.sync")))},
+@@ -488,8 +508,8 @@ function ArkQuotaPage({provider, connected, selection, select}) {
+           arkText("This refresh failed", "本次刷新失败") + " · " + refreshResult.error),
+       state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
+       !data && state.pending && create(PanelNote, null, consoleText("quota.loading_quota_status")),
+-      data && create(ArkQuotaWindows, {data})),
+-    create(PanelSection, {title: arkText("Monthly AFP allocations", "月度 AFP 分配"),
++      data && (payg ? create(PanelNote, null, arkEmbeddingRateText(data.rate)) : create(ArkQuotaWindows, {data}))),
++    create(PanelSection, {title: payg ? arkText("Monthly CNY allocations", "月度 CNY 分配") : arkText("Monthly AFP allocations", "月度 AFP 分配"),
+       action: create(Yi, {to: "/clients"}, consoleText("quota.manage_tenants_and_users"))},
+       create("p", {className: "console-help"}, arkText("Local user allocations reset on the first day of each calendar month (Beijing time).",
+         "本地用户额度按北京时间自然月计算，每月 1 日重置。")),
+@@ -517,7 +537,7 @@ function ArkQuotaPage({provider, connected, selection, select}) {
+                 client.allowed_providers?.length > 0 && !client.allowed_providers.includes(provider.id) &&
+                   create("small", null, arkText("Provider access denied", "无此供应商调用权限"))),
+               create("td", {"data-label": columns[1]}, client.tenant_name || client.tenant_id),
+-              create("td", {"data-label": columns[2]}, Object.hasOwn(allocations, client.id) ? arkAFP(allocations[client.id]) : arkText("Unallocated", "未分配")),
++              create("td", {"data-label": columns[2]}, Object.hasOwn(allocations, client.id) ? arkAFP(allocations[client.id], unit) : arkText("Unallocated", "未分配")),
+               create("td", {"data-label": columns[3]}, create("button", {type: "button", className: "console-button", disabled: !connected || state.error,
+                 onClick: () => edit(client)}, arkText("Edit allocation", "编辑分配")))))))),
+         create(ConsolePagination, {page: currentPage, total: filtered.length, onChange: setPage}))));
+diff --git a/internal/api/client_quota_panel.go b/internal/api/client_quota_panel.go
+index 22e11d14b..6bc885775 100644
+--- a/internal/api/client_quota_panel.go
++++ b/internal/api/client_quota_panel.go
+@@ -20,6 +20,9 @@ import (
+ //go:embed client_quota_panel.js
+ var clientQuotaPanelJS []byte
+ 
++//go:embed ark_embeddings_panel.js
++var arkEmbeddingsPanelJS []byte
++
+ //go:embed ark_upstream_panel.js
+ var arkUpstreamPanelJS []byte
+ 
+@@ -107,15 +110,15 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, b
+ 		{"{id:`observe`,labelKey:`nav_groups.observe`,items:[{path:`/quota`,labelKey:`nav.quota_management`,metaKey:`nav_meta.quota_management`,icon:K9.quota},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs}]},{id:`control`,labelKey:`nav_groups.control`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},...o?[{path:`/plugins`,labelKey:`nav.plugins`,metaKey:`nav_meta.plugins`,icon:K9.plugins},{path:`/plugin-store`,labelKey:`nav.plugin_store`,metaKey:`nav_meta.plugin_store`,icon:K9.pluginStore}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}", "{id:`observe`,labelKey:`console:nav.usageGroup`,items:[{path:`/usage-history`,labelKey:`console:nav.usageHistory`,icon:K9.quota},{path:`/quota`,labelKey:`console:nav.quota`,metaKey:`nav_meta.quota_management`,icon:K9.quota}]},{id:`identity`,labelKey:`console:nav.identityGroup`,items:[{path:`/clients`,labelKey:`console:nav.users`,icon:K9.authFiles}]},{id:`control`,labelKey:`console:nav.settingsGroup`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs},...o?[{path:`/plugins`,labelKey:`console:nav.extensions`,metaKey:`nav_meta.plugins`,icon:K9.plugins}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}"},
+ 		{"</head>", "<style data-tenant-management>" + string(managementControlsCSS) + "</style></head>"},
+ 		{"{id:s,type:c,message:l,duration:u=Gc,isExiting:d}=e,f=Im[c];", "{id:s,type:c,message:hostMessage,duration:u=Gc,isExiting:d}=e,l=e.consoleMessage?consoleText(e.consoleMessage.key,e.consoleMessage.params):hostMessage,f=Im[c];"},
+-		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
++		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkEmbeddingsPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
+ 		{"className:JA.tabIconWrap,style:KD(e)?", "className:JA.tabIconWrap,\"aria-hidden\":!0,style:KD(e)?"},
+ 		{"WM(t,x,S,!!s,b)&&de(z))}},[b,s,S,a,de,z,x])", "WM(t,x,S,!!s,b)&&de(F.filter(entry=>!entry.file.disabled)))}},[b,s,S,a,de,F,x])"},
+ 		{"s(`quota_management.refresh_all_credentials`)]})", "consoleText(`quota.refreshAll`)]})"},
+ 		{"l(`auth_files.quota_refresh_single`)]})", "(t.type===`codex`?consoleText(`quota.refreshOne`):l(`auth_files.quota_refresh_single`))]})"},
+ 		{"z=(0,y.useCallback)(()=>{f({open:!0,brand:w,mode:`create`,resource:null})},[w])", "z=(0,y.useCallback)(brand=>{f({open:!0,brand:brand===`glm-coding-plan`?`openaiCompatibility`:typeof brand===`string`?brand:w,mode:`create`,resource:null,preset:brand===`glm-coding-plan`})},[w])"},
+ 		{"eyebrow:e.mode===`detail`?l(`providersPage.detail.title`):e.mode===`create`?l(`providersPage.form.createEyebrow`):l(`providersPage.form.editEyebrow`),title:w,description:l(`providersPage.table.description`,{route:e.brand===`openaiCompatibility`?`/ai-providers/openai`:e.brand===`apikeyFun`?`/quick-start`:e.brand===`fennoAI`?`/ai-providers/fennoai`:e.brand===`qiniuCloud`?`/ai-providers/qiniu`:e.brand===`kimi`?`/ai-providers/kimi`:`/ai-providers/${e.brand}`}),", "title:e.brand===arkProtocol?arkSheetTitle(e):e.preset?l(`providersPage.form.createEyebrow`)+` GLM Coding Plan`:w,"},
+-		{"l={name:String(n),baseUrl:String(r),apiKeyEntries:i}", "l={name:String(n),baseUrl:String(r),apiKeyEntries:i,protocol:e.protocol,providerID:e[`provider-id`],arkPlan:e[`ark-plan`],arkModels:e.protocol===arkProtocol?e.models:void 0}"},
+-		{"await r.createProvider(e.brand,t),i()", "t.protocol===arkProtocol?await op.post(`/openai-compatibility`,t):await r.createProvider(e.brand,t),i()"},
++		{"l={name:String(n),baseUrl:String(r),apiKeyEntries:i}", "l={name:String(n),baseUrl:String(r),apiKeyEntries:i,protocol:e.protocol,providerID:e[`provider-id`],arkPlan:e[`ark-plan`],arkPAYG:e[`ark-payg`],arkModels:isArkProtocol(e.protocol)?e.models:void 0}"},
++		{"await r.createProvider(e.brand,t),i()", "isArkProtocol(t.protocol)?await op.post(`/openai-compatibility`,t):await r.createProvider(e.brand,t),i()"},
+ 		{"await r.updateProvider(e.resource,t),a()", "e.brand===arkProtocol?await op.patch(`/openai-compatibility`,{provider_id:e.resource.raw.providerID,expected_models:expectedModels,value:t}):await r.updateProvider(e.resource,t),a()"},
+ 		{"a!==void 0&&(s.image=a)", "a!==void 0&&(s.image=a),Array.isArray(e.operations)&&(s.operations=e.operations)"},
+ 		{"image:e.image===!0,thinkingJson:lE(e.thinking)", "image:e.image===!0,operations:e.operations,thinkingJson:lE(e.thinking)"},
+@@ -146,10 +149,10 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, b
+ 		{"onToggleDisabled:d,onCreate:f}){let{t:p,i18n:m}=V()", "onToggleDisabled:d,onCreate:f,onArkModel}){let{t:p,i18n:m}=V()"},
+ 		{"r.length===0?(0,H.jsxs)(`div`,{className:jw.empty", "e.id===arkProtocol?(0,H.jsx)(ArkResourceList,{resources:r,disabled:a,onCreate:f,onEdit:l,onModel:onArkModel,onDelete:u,onToggle:d}):r.length===0?(0,H.jsxs)(`div`,{className:jw.empty"},
+ 		{"onToggleDisabled:ce,onCreate:z", "onToggleDisabled:ce,onCreate:z,onArkModel:(resource,modelIndex,mode)=>f({open:!0,brand:arkProtocol,resource,modelIndex,mode})"},
+-		{"f({open:!0,brand:e.brand,mode:`edit`,resource:e})", "f({open:!0,brand:e.raw?.protocol===arkProtocol?arkProtocol:e.brand,mode:`edit`,resource:e})"},
+-		{"await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)", "e.raw?.protocol===arkProtocol?(await op.delete(`/openai-compatibility`,{params:{provider_id:e.raw.providerID}}),await g()):await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)"},
++		{"f({open:!0,brand:e.brand,mode:`edit`,resource:e})", "f({open:!0,brand:isArkProtocol(e.raw?.protocol)?arkProtocol:e.brand,mode:`edit`,resource:e})"},
++		{"await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)", "isArkProtocol(e.raw?.protocol)?(await op.delete(`/openai-compatibility`,{params:{provider_id:e.raw.providerID}}),await g()):await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)"},
+ 		{"[a,i,t,c]),ce=", "[a,i,t,c,g]),ce="},
+-		{"await c.toggleDisabled(e,n),i(t(n?", "e.raw?.protocol===arkProtocol?(await op.patch(`/openai-compatibility`,{provider_id:e.raw.providerID,value:{disabled:n}}),await g()):await c.toggleDisabled(e,n),i(t(n?"},
++		{"await c.toggleDisabled(e,n),i(t(n?", "isArkProtocol(e.raw?.protocol)?(await op.patch(`/openai-compatibility`,{provider_id:e.raw.providerID,value:{disabled:n}}),await g()):await c.toggleDisabled(e,n),i(t(n?"},
+ 		{"[i,t,c]),le=", "[i,t,c,g]),le="},
+ 		{"_=bT[e.brand],v=e.mode", "_=bT[e.brand===arkProtocol?`openaiCompatibility`:e.brand],v=e.mode"},
+ 		{"x=b||e.mode===`edit`&&!m", "x=b||e.mode===`edit`&&e.modelIndex!==-1&&!m"},
+diff --git a/internal/api/client_quota_panel.js b/internal/api/client_quota_panel.js
+index 75f748dbc..78c28d1e5 100644
+--- a/internal/api/client_quota_panel.js
++++ b/internal/api/client_quota_panel.js
+@@ -1,4 +1,9 @@
+ const arkProtocol = "ark-agent-plan";
++const arkPAYG = "ark-payg";
++
++function isArkProtocol(protocol) {
++  return protocol === arkProtocol || protocol === arkPAYG;
++}
+ const quotaProviders = [
+   {id: "codex", tab: "codex", name: "Codex", icon: "C", unit: "Credits", fields: [["weekly-credits", "weekly-credits", "quota.weekly_limit_credits"]]},
+   {id: "deepseek", tab: "DeepSeek", name: "DeepSeek", icon: "D", unit: "CNY", fields: [["limit-cny", "limit-cny", "quota.lifetime_limit_cny"]]},
+@@ -442,7 +447,7 @@ function PanelManagedQuotaPage() {
+     navigate("/quota?" + new URLSearchParams({...selection, provider: providerID, ...next}));
+   }
+   const provider = item ? localizedQuotaProvider(item) : null;
+-  const ark = provider?.kind === arkProtocol;
++  const ark = isArkProtocol(provider?.kind);
+   const managed = Boolean(provider?.fields.length);
+   const result = usePanelRead(managed ? "/provider-quota-policies/" + encodeURIComponent(provider.id) : "", connected && managed, 10000);
+   const state = {...result, data: managed && result.data?.provider === provider.id ? result.data : null};
+diff --git a/internal/api/handlers/management/ark_upstream.go b/internal/api/handlers/management/ark_upstream.go
+index e4cdb6889..9d7746653 100644
+--- a/internal/api/handlers/management/ark_upstream.go
++++ b/internal/api/handlers/management/ark_upstream.go
+@@ -21,13 +21,25 @@ import (
+ 	"github.com/tidwall/gjson"
+ )
+ 
++func isArkProtocol(protocol string) bool {
++	return protocol == arkplan.Protocol || protocol == arkplan.EmbeddingProtocol
++}
++
++func arkAllocations(entry *config.OpenAICompatibility) *map[string]quotameter.Amount {
++	if entry.ArkPAYG != nil {
++		return &entry.ArkPAYG.Allocations
++	}
++	return &entry.ArkPlan.Allocations
++}
++
+ func arkProvider(cfg *config.Config, id string) *config.OpenAICompatibility {
+ 	if cfg == nil || cfg.Home.Enabled {
+ 		return nil
+ 	}
+ 	for i := range cfg.OpenAICompatibility {
+ 		entry := &cfg.OpenAICompatibility[i]
+-		if entry.ProviderKey() == id && entry.Protocol == arkplan.Protocol && entry.ArkPlan != nil {
++		if entry.ProviderKey() == id && (entry.Protocol == arkplan.Protocol && entry.ArkPlan != nil ||
++			entry.Protocol == arkplan.EmbeddingProtocol && entry.ArkPAYG != nil) {
+ 			return entry
+ 		}
+ 	}
+@@ -55,6 +67,10 @@ func (h *Handler) GetArkUpstreamStatus(c *gin.Context) {
+ }
+ 
+ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility, refresh *arkplan.RefreshResult) {
++	if entry.ArkPAYG != nil {
++		h.arkEmbeddingStatus(c, entry)
++		return
++	}
+ 	if cfg.ArkRuntime == nil || cfg.ArkRuntime() == nil {
+ 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark status unavailable"})
+ 		return
+@@ -99,6 +115,10 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
+ 	ctx := c.Request.Context()
+ 	switch c.Param("operation") {
+ 	case "refresh-quota":
++		if entry.ArkPlan == nil {
++			c.JSON(http.StatusBadRequest, gin.H{"error": "Ark PAYG uses local CNY allocations"})
++			return
++		}
+ 		if cfg.ArkRuntime == nil || cfg.ArkRuntime() == nil {
+ 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark quota service unavailable"})
+ 			return
+@@ -113,8 +133,10 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
+ 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark rate catalog unavailable"})
+ 			return
+ 		}
+-		snapshot, err := store.Sync(ctx, arkplan.Protocol, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
++		snapshot, err := store.Sync(ctx, entry.Protocol, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
+ 		respondOfficialRateSync(c, snapshot, err)
++	case arkplan.EmbeddingText, arkplan.EmbeddingMultimodal:
++		h.probeArkEmbedding(c, cfg, entry)
+ 	case "catalog", "image-generation":
+ 		h.probeArkUpstream(c, cfg, entry)
+ 	default:
+@@ -133,8 +155,19 @@ func preserveArkAllocations(next, previous *config.Config) error {
+ 	for i := range next.OpenAICompatibility {
+ 		entry := &next.OpenAICompatibility[i]
+ 		old, exists := previousEntries[entry.ProviderKey()]
+-		if exists && ((old.Protocol == arkplan.Protocol) != (entry.Protocol == arkplan.Protocol)) {
+-			return fmt.Errorf("provider %q cannot switch to or from the Ark protocol", entry.Name)
++		if exists && old.Protocol != entry.Protocol && (isArkProtocol(old.Protocol) || isArkProtocol(entry.Protocol)) {
++			return fmt.Errorf("provider %q cannot switch Ark billing modes or protocols", entry.Name)
++		}
++		if entry.ArkPAYG != nil {
++			settings := *entry.ArkPAYG
++			settings.Allocations = nil
++			if old.ArkPAYG != nil {
++				if old.ArkPAYG.AccountID != settings.AccountID {
++					return fmt.Errorf("provider %q cannot change its Ark PAYG account ID", entry.Name)
++				}
++				settings.Allocations = maps.Clone(old.ArkPAYG.Allocations)
++			}
++			entry.ArkPAYG = &settings
+ 		}
+ 		if entry.ArkPlan == nil {
+ 			continue
+@@ -161,7 +194,7 @@ func (h *Handler) PatchArkAllocation(c *gin.Context) {
+ 	var expected, amount *quotameter.Amount
+ 	if json.Unmarshal(change.Expected, &expected) != nil || json.Unmarshal(change.Amount, &amount) != nil ||
+ 		(expected != nil && *expected < 0) || (amount != nil && *amount < 0) {
+-		c.JSON(http.StatusBadRequest, gin.H{"error": "allocation must be null or a non-negative AFP decimal with up to nine fractional digits"})
++		c.JSON(http.StatusBadRequest, gin.H{"error": "allocation must be null or a non-negative decimal with up to nine fractional digits"})
+ 		return
+ 	}
+ 	c.Header("Cache-Control", "no-store")
+@@ -173,7 +206,7 @@ func (h *Handler) PatchArkAllocation(c *gin.Context) {
+ 	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
+ 	h.mu.Lock()
+ 	entry := arkProvider(h.runtimeConfig, providerID)
+-	applied := entry != nil && arkAllocationMatches(entry.ArkPlan.Allocations, clientID, amount)
++	applied := entry != nil && arkAllocationMatches(*arkAllocations(entry), clientID, amount)
+ 	h.mu.Unlock()
+ 	if !applied {
+ 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "saved to config.yaml but the allocation is not active in the running service"})
+@@ -204,24 +237,24 @@ func (h *Handler) saveArkAllocation(c *gin.Context, providerID, clientID string,
+ 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration reload is not ready; retry shortly"})
+ 		return configReloadSnapshot{}, false
+ 	}
+-	plan := entry.ArkPlan
+-	_, allocated := plan.Allocations[clientID]
++	allocations := arkAllocations(entry)
++	_, allocated := (*allocations)[clientID]
+ 	clientExists := slices.ContainsFunc(next.Clients, func(client config.ClientConfig) bool { return client.ID == clientID })
+ 	if !clientExists && (amount != nil || !allocated) {
+ 		c.JSON(http.StatusNotFound, gin.H{"error": "Ark allocation client not found"})
+ 		return configReloadSnapshot{}, false
+ 	}
+-	if !arkAllocationMatches(plan.Allocations, clientID, expected) {
++	if !arkAllocationMatches(*allocations, clientID, expected) {
+ 		c.JSON(http.StatusConflict, gin.H{"error": "allocation changed, reload the current value before editing"})
+ 		return configReloadSnapshot{}, false
+ 	}
+ 	if amount == nil {
+-		delete(plan.Allocations, clientID)
++		delete(*allocations, clientID)
+ 	} else {
+-		if plan.Allocations == nil {
+-			plan.Allocations = make(map[string]quotameter.Amount)
++		if *allocations == nil {
++			*allocations = make(map[string]quotameter.Amount)
+ 		}
+-		plan.Allocations[clientID] = *amount
++		(*allocations)[clientID] = *amount
+ 	}
+ 	h.cfg = next
+ 	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
+diff --git a/internal/api/handlers/management/clients.go b/internal/api/handlers/management/clients.go
+index aad17228d..2e24b21fd 100644
+--- a/internal/api/handlers/management/clients.go
++++ b/internal/api/handlers/management/clients.go
+@@ -257,6 +257,9 @@ func (h *Handler) saveClientChange(c *gin.Context, id string, body clientChange,
+ 			if entry.ArkPlan != nil {
+ 				delete(entry.ArkPlan.Allocations, id)
+ 			}
++			if entry.ArkPAYG != nil {
++				delete(entry.ArkPAYG.Allocations, id)
++			}
+ 		}
+ 		next.RequireAPIKey = true
+ 	}
+diff --git a/internal/api/handlers/management/config_auth_index.go b/internal/api/handlers/management/config_auth_index.go
+index 6adc2745d..27c0e4d5a 100644
+--- a/internal/api/handlers/management/config_auth_index.go
++++ b/internal/api/handlers/management/config_auth_index.go
+@@ -47,6 +47,7 @@ type openAICompatibilityAPIKeyWithAuthIndex struct {
+ type openAICompatibilityWithAuthIndex struct {
+ 	ProviderID            string                                   `json:"provider-id"`
+ 	Protocol              string                                   `json:"protocol,omitempty"`
++	ArkPAYG               *arkplan.EmbeddingPAYGSettings           `json:"ark-payg,omitempty"`
+ 	ArkPlan               *arkplan.Settings                        `json:"ark-plan,omitempty"`
+ 	Name                  string                                   `json:"name"`
+ 	Priority              int                                      `json:"priority,omitempty"`
+@@ -346,6 +347,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
+ 			ProviderID:            entry.ProviderKey(),
+ 			Protocol:              entry.Protocol,
+ 			ArkPlan:               entry.ArkPlan,
++			ArkPAYG:               entry.ArkPAYG,
+ 			Name:                  entry.Name,
+ 			Priority:              entry.Priority,
+ 			Disabled:              entry.Disabled,
+diff --git a/internal/api/handlers/management/config_lists.go b/internal/api/handlers/management/config_lists.go
+index a14f3bff3..8d6e54847 100644
+--- a/internal/api/handlers/management/config_lists.go
++++ b/internal/api/handlers/management/config_lists.go
+@@ -904,6 +904,7 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
+ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
+ 	type openAICompatPatch struct {
+ 		Protocol              *string                             `json:"protocol"`
++		ArkPAYG               json.RawMessage                     `json:"ark-payg"`
+ 		ArkPlan               json.RawMessage                     `json:"ark-plan"`
+ 		Name                  *string                             `json:"name"`
+ 		Prefix                *string                             `json:"prefix"`
+@@ -964,6 +965,14 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
+ 	if body.Value.Protocol != nil {
+ 		entry.Protocol = *body.Value.Protocol
+ 	}
++	if body.Value.ArkPAYG != nil {
++		var settings *arkplan.EmbeddingPAYGSettings
++		if err := json.Unmarshal(body.Value.ArkPAYG, &settings); err != nil {
++			c.JSON(400, gin.H{"error": "invalid ark-payg settings"})
++			return
++		}
++		entry.ArkPAYG = settings
++	}
+ 	if body.Value.ArkPlan != nil {
+ 		var plan *arkplan.Settings
+ 		if err := json.Unmarshal(body.Value.ArkPlan, &plan); err != nil {
+@@ -992,7 +1001,7 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
+ 	if body.Value.BaseURL != nil {
+ 		trimmed := strings.TrimSpace(*body.Value.BaseURL)
+ 		if trimmed == "" {
+-			if h.cfg.OpenAICompatibility[targetIndex].Protocol == arkplan.Protocol || entry.Protocol == arkplan.Protocol {
++			if isArkProtocol(h.cfg.OpenAICompatibility[targetIndex].Protocol) || isArkProtocol(entry.Protocol) {
+ 				c.JSON(400, gin.H{"error": "Ark requires a base URL"})
+ 				return
+ 			}
+diff --git a/internal/api/handlers/management/usage_board.go b/internal/api/handlers/management/usage_board.go
+index b1067496b..10ae5a44a 100644
+--- a/internal/api/handlers/management/usage_board.go
++++ b/internal/api/handlers/management/usage_board.go
+@@ -56,7 +56,7 @@ type usageBoardCompatibility struct {
+ 
+ func usageBoardCompatibilityID(entry config.OpenAICompatibility) string {
+ 	id := entry.ProviderKey()
+-	if protocol := entry.BillingProvider(); entry.ArkPlan == nil && id == "openai-compatible-"+protocol {
++	if protocol := entry.BillingProvider(); entry.ArkPlan == nil && entry.ArkPAYG == nil && id == "openai-compatible-"+protocol {
+ 		return protocol
+ 	}
+ 	return id
+diff --git a/internal/api/provider_catalog.js b/internal/api/provider_catalog.js
+index 3da2f2a54..53973380a 100644
+--- a/internal/api/provider_catalog.js
++++ b/internal/api/provider_catalog.js
+@@ -37,8 +37,8 @@ function buildProviderCatalog(compatibility, planConnections = [], oauthProvider
+   for (const entry of compatibility ?? []) {
+     if (!entry["base-url"]?.trim()) continue;
+     const base = entry["base-url"].trim().replace(/\/+$/, "");
+-    const isArk = entry.protocol === arkProtocol;
+-    const kind = isArk ? arkProtocol : panelGLMCodingPlan(base) ? "glm-coding-plan" : /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(base) ? "deepseek" : null;
++    const isArk = isArkProtocol(entry.protocol);
++    const kind = isArk ? entry.protocol : panelGLMCodingPlan(base) ? "glm-coding-plan" : /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(base) ? "deepseek" : null;
+     const id = (isArk && entry["provider-id"]) || runtime.find(provider => (provider.id.startsWith("openai-compatible-") || provider.id === kind) &&
+       normalizedProviderID(provider.name || "") === normalizedProviderID(entry.name || ""))?.id || compatAccessProviderID(entry.name ?? "");
+     if (!providers.has(id)) {
+@@ -59,7 +59,7 @@ function buildProviderCatalog(compatibility, planConnections = [], oauthProvider
+     const saved = providers.get(provider.id);
+     const defaults = quotaProviders.find(item => item.id === provider.protocol);
+     return {...defaults, ...saved, id: provider.id, name: provider.name || saved?.name || provider.id,
+-      kind: provider.protocol || saved?.kind, historyId: provider.protocol === arkProtocol ? provider.id : saved?.historyId ?? historyProviderID(provider.id),
++      kind: provider.protocol || saved?.kind, historyId: isArkProtocol(provider.protocol) ? provider.id : saved?.historyId ?? historyProviderID(provider.id),
+       billingUnit: provider.unit || "", fields: saved?.fields ?? defaults?.fields ?? [], entries: saved?.entries ?? []};
+   });
+ }
+diff --git a/internal/api/server.go b/internal/api/server.go
+index 503814259..b90b0fa91 100644
+--- a/internal/api/server.go
++++ b/internal/api/server.go
+@@ -234,6 +234,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
+ 	}
+ 	if s.officialRateStore != nil {
+ 		s.arkRuntime.RateAt = s.officialRateStore.ArkRateAt
++		s.arkRuntime.EmbeddingRateAt = s.officialRateStore.ArkEmbeddingRateAt
+ 	}
+ 	cfg.ArkRuntime = func() *arkplan.Runtime { return s.arkRuntime }
+ 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
+diff --git a/internal/api/server_model_resource_routes.go b/internal/api/server_model_resource_routes.go
+index ae02a1f18..1fdb29f7b 100644
+--- a/internal/api/server_model_resource_routes.go
++++ b/internal/api/server_model_resource_routes.go
+@@ -8,4 +8,5 @@ import (
+ func registerModelResourceRoutes(v1 *gin.RouterGroup, handlers *openai.OpenAIAPIHandler) {
+ 	v1.POST("/images/generations", handlers.ImagesGenerations)
+ 	v1.POST("/images/edits", handlers.ImagesEdits)
++	registerArkEmbeddingsRoutes(v1, handlers)
+ }
+diff --git a/internal/api/server_official_rate_checks.go b/internal/api/server_official_rate_checks.go
+index b781ff657..fbaad57c6 100644
+--- a/internal/api/server_official_rate_checks.go
++++ b/internal/api/server_official_rate_checks.go
+@@ -56,7 +56,8 @@ func (s *Server) StartOfficialRateChecks(ctx context.Context, currentConfig func
+ 		go s.refreshArkPlan(ctx, currentConfig)
+ 	}
+ 	if s.officialRateStore != nil {
+-		go s.checkArkRates(ctx, currentConfig)
++		go s.checkArkRates(ctx, currentConfig, arkplan.Protocol)
++		go s.checkArkRates(ctx, currentConfig, arkplan.EmbeddingProtocol)
+ 	}
+ }
+ 
+@@ -87,21 +88,21 @@ func (s *Server) refreshArkPlan(ctx context.Context, currentConfig func() *confi
+ 	}
+ }
+ 
+-func (s *Server) checkArkRates(ctx context.Context, currentConfig func() *config.Config) {
++func (s *Server) checkArkRates(ctx context.Context, currentConfig func() *config.Config, profile string) {
+ 	ticker := time.NewTicker(time.Minute)
+ 	defer ticker.Stop()
+ 	runOfficialRateCheck(ctx, ticker.C, func(ctx context.Context) {
+ 		cfg := currentConfig()
+-		if cfg == nil || cfg.Home.Enabled || time.Since(s.officialRateStore.Snapshot(arkplan.Protocol).LastCheckedAt) < officialRateCheckInterval {
++		if cfg == nil || cfg.Home.Enabled || time.Since(s.officialRateStore.Snapshot(profile).LastCheckedAt) < officialRateCheckInterval {
+ 			return
+ 		}
+ 		for _, entry := range cfg.OpenAICompatibility {
+-			if entry.Disabled || entry.ArkPlan == nil {
++			if entry.Disabled || entry.BillingProvider() != profile {
+ 				continue
+ 			}
+ 			client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
+-			if _, err := s.officialRateStore.Sync(ctx, arkplan.Protocol, client); err != nil && ctx.Err() == nil {
+-				log.WithError(err).WithField("profile", arkplan.Protocol).Warn("official rate check failed; retaining verified rates")
++			if _, err := s.officialRateStore.Sync(ctx, profile, client); err != nil && ctx.Err() == nil {
++				log.WithError(err).WithField("profile", profile).Warn("official rate check failed; retaining verified rates")
+ 			}
+ 			return
+ 		}
+diff --git a/internal/arkplan/plan.go b/internal/arkplan/plan.go
+index 76d3887c7..e03f8314b 100644
+--- a/internal/arkplan/plan.go
++++ b/internal/arkplan/plan.go
+@@ -123,8 +123,9 @@ type Ledger interface {
+ }
+ 
+ type Runtime struct {
+-	Ledger Ledger
+-	RateAt func(time.Time) (Rate, bool)
++	Ledger          Ledger
++	RateAt          func(time.Time) (Rate, bool)
++	EmbeddingRateAt func(time.Time) (EmbeddingRate, bool)
+ 
+ 	mu           sync.RWMutex
+ 	observations map[[32]byte]*quotaObservation
+diff --git a/internal/config/config_types.go b/internal/config/config_types.go
+index 97b05ff2e..8d1e29d2a 100644
+--- a/internal/config/config_types.go
++++ b/internal/config/config_types.go
+@@ -808,8 +808,9 @@ type OpenAICompatibility struct {
+ 	// BaseURL is the base URL for the external OpenAI-compatible API endpoint.
+ 	BaseURL string `yaml:"base-url" json:"base-url"`
+ 
+-	Protocol string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+-	ArkPlan  *arkplan.Settings `yaml:"ark-plan,omitempty" json:"ark-plan,omitempty"`
++	Protocol string                         `yaml:"protocol,omitempty" json:"protocol,omitempty"`
++	ArkPAYG  *arkplan.EmbeddingPAYGSettings `yaml:"ark-payg,omitempty" json:"ark-payg,omitempty"`
++	ArkPlan  *arkplan.Settings              `yaml:"ark-plan,omitempty" json:"ark-plan,omitempty"`
+ 
+ 	// APIKeyEntries defines API keys with optional per-key proxy configuration.
+ 	APIKeyEntries []OpenAICompatibilityAPIKey `yaml:"api-key-entries,omitempty" json:"api-key-entries,omitempty"`
+diff --git a/internal/config/model_operations.go b/internal/config/model_operations.go
+index 12bb630b4..cf3ba3b09 100644
+--- a/internal/config/model_operations.go
++++ b/internal/config/model_operations.go
+@@ -57,10 +57,37 @@ func (m OpenAICompatibilityModel) SupportsImages() bool {
+ 
+ func (cfg *Config) ValidateCompatibilityOperations() error {
+ 	accounts := map[string]bool{}
++	keyProtocol := map[string]string{}
++	paygKeyAccount := map[string]string{}
+ 	for _, entry := range cfg.OpenAICompatibility {
+ 		if err := entry.validateOperations(); err != nil {
+ 			return fmt.Errorf("provider %q: %w", entry.Name, err)
+ 		}
++		if entry.ArkPAYG != nil && !entry.Disabled {
++			id := arkplan.EmbeddingProtocol + ":" + entry.ArkPAYG.AccountID
++			if accounts[id] {
++				return fmt.Errorf("Ark PAYG account %q has more than one active provider binding", entry.ArkPAYG.AccountID)
++			}
++			accounts[id] = true
++		}
++		if entry.ArkPAYG != nil || entry.ArkPlan != nil {
++			for _, credential := range entry.APIKeyEntries {
++				key := strings.TrimSpace(credential.APIKey)
++				if previous := keyProtocol[key]; key != "" && previous != "" && previous != entry.Protocol {
++					return fmt.Errorf("provider %q shares a credential across Ark billing modes", entry.Name)
++				}
++				if key != "" {
++					keyProtocol[key] = entry.Protocol
++					if entry.ArkPAYG != nil {
++						account := entry.ArkPAYG.AccountID
++						if other := paygKeyAccount[key]; other != "" && other != account {
++							return fmt.Errorf("provider %q shares an Ark PAYG credential across account bindings", entry.Name)
++						}
++						paygKeyAccount[key] = account
++					}
++				}
++			}
++		}
+ 		if entry.ArkPlan != nil && !entry.Disabled {
+ 			if accounts[entry.ArkPlan.AccountID] {
+ 				return fmt.Errorf("Ark account %q has more than one active provider binding", entry.ArkPlan.AccountID)
+@@ -72,6 +99,24 @@ func (cfg *Config) ValidateCompatibilityOperations() error {
+ }
+ 
+ func (p OpenAICompatibility) validateOperations() error {
++	if p.Protocol == arkplan.EmbeddingProtocol {
++		if p.ArkPAYG == nil || p.ArkPlan != nil || !arkplan.ValidEmbeddingBaseURL(p.BaseURL) {
++			return fmt.Errorf("Ark PAYG requires an ark-payg binding and its dedicated /api/v3 base URL")
++		}
++		if err := p.ArkPAYG.Validate(); err != nil {
++			return err
++		}
++		for _, model := range p.Models {
++			if model.Name != arkplan.EmbeddingModel || model.Image || len(model.Operations) != 1 ||
++				!arkplan.IsEmbeddingOperation(string(model.Operations[0])) {
++				return fmt.Errorf("Ark PAYG requires %s with one embedding operation per row", arkplan.EmbeddingModel)
++			}
++		}
++		return nil
++	}
++	if p.ArkPAYG != nil {
++		return fmt.Errorf("ark-payg settings require the ark-payg protocol")
++	}
+ 	if p.Protocol != "" && p.Protocol != "openai-compatibility" && p.Protocol != arkplan.Protocol {
+ 		return fmt.Errorf("unknown protocol %q", p.Protocol)
+ 	}
+diff --git a/internal/config/provider_namespaces.go b/internal/config/provider_namespaces.go
+index 9423cf0ec..2b23409ec 100644
+--- a/internal/config/provider_namespaces.go
++++ b/internal/config/provider_namespaces.go
+@@ -209,7 +209,7 @@ func (cfg *Config) PreserveProviderIdentities(previous *Config) {
+ 
+ // BillingProvider uses trusted connection configuration, never public prefixes.
+ func (p OpenAICompatibility) BillingProvider() string {
+-	if p.Protocol == "ark-agent-plan" {
++	if p.Protocol == "ark-agent-plan" || p.Protocol == "ark-payg" {
+ 		return p.Protocol
+ 	}
+ 	u, err := url.Parse(strings.TrimSpace(p.BaseURL))
+diff --git a/internal/providerrates/document.go b/internal/providerrates/document.go
+index ce79ec00b..fae8df245 100644
+--- a/internal/providerrates/document.go
++++ b/internal/providerrates/document.go
+@@ -437,6 +437,9 @@ func deepSeekPrices(models []string, rows map[string][]string) (map[string]quota
+ }
+ 
+ func validateCatalog(profile string, record catalog) error {
++	if profile == arkplan.EmbeddingProtocol {
++		return validateArkEmbeddingCatalog(record)
++	}
+ 	if profile == arkplan.Protocol {
+ 		return validateArkCatalog(record)
+ 	}
+diff --git a/internal/providerrates/store.go b/internal/providerrates/store.go
+index 10ac3f676..6727e5d19 100644
+--- a/internal/providerrates/store.go
++++ b/internal/providerrates/store.go
+@@ -29,10 +29,11 @@ const (
+ )
+ 
+ var officialURLs = map[string]string{
+-	CodexPersonal:    "https://learn.chatgpt.com/docs/pricing.md",
+-	CodexBusiness:    "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing",
+-	DeepSeek:         "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+-	arkplan.Protocol: "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md",
++	CodexPersonal:             "https://learn.chatgpt.com/docs/pricing.md",
++	CodexBusiness:             "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing",
++	DeepSeek:                  "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
++	arkplan.EmbeddingProtocol: "https://ark.volcengine.com/region:cn-beijing/docs/model-pricing.md",
++	arkplan.Protocol:          "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md",
+ }
+ 
+ type Snapshot struct {
+@@ -50,6 +51,7 @@ type catalog struct {
+ 	DocumentSHA256 string                      `json:"document_sha256"`
+ 	Standard       map[string]quotameter.Price `json:"standard"`
+ 	Peak           map[string]quotameter.Price `json:"peak,omitempty"`
++	ArkEmbedding   *arkplan.EmbeddingRate      `json:"ark_embedding,omitempty"`
+ 	Ark            *arkplan.Rate               `json:"ark,omitempty"`
+ }
+ 
+@@ -201,9 +203,16 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
+ 	s.mu.RLock()
+ 	previous := s.rates[profile]
+ 	s.mu.RUnlock()
+-	if previous.DocumentSHA256 == digest && profile != arkplan.Protocol {
++	if previous.DocumentSHA256 == digest && profile != arkplan.Protocol && profile != arkplan.EmbeddingProtocol {
+ 		return ctx.Err()
+ 	}
++	if profile == arkplan.EmbeddingProtocol {
++		record, err := buildArkEmbeddingCatalog(source, digest, body, previous, time.Now().UTC())
++		if err != nil {
++			return err
++		}
++		return s.publish(ctx, profile, record)
++	}
+ 	if profile == arkplan.Protocol {
+ 		record, err := buildArkCatalog(ctx, client, source, digest, body, previous, time.Now().UTC())
+ 		if err != nil {
+diff --git a/internal/runtime/executor/openai_compat_executor.go b/internal/runtime/executor/openai_compat_executor.go
+index ec0859630..254b54f5c 100644
+--- a/internal/runtime/executor/openai_compat_executor.go
++++ b/internal/runtime/executor/openai_compat_executor.go
+@@ -16,6 +16,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/google/uuid"
++	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+@@ -110,7 +111,14 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
+ }
+ 
+ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+-	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
++	entry := e.resolveCompatConfig(auth)
++	if arkplan.IsEmbeddingOperation(opts.SourceFormat.String()) {
++		return e.executeArkEmbedding(ctx, auth, req, opts, entry)
++	}
++	if entry != nil && entry.ArkPAYG != nil {
++		return resp, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "Ark PAYG supports embedding operations only")
++	}
++	if entry != nil && entry.ArkPlan != nil {
+ 		if opts.Stream || openAICompatImageEndpointPath(opts) != openAICompatImagesGenerationsPath {
+ 			return resp, arkOperationError()
+ 		}
+@@ -359,7 +367,9 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
+ }
+ 
+ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+-	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
++	if entry := e.resolveCompatConfig(auth); arkplan.IsEmbeddingOperation(opts.SourceFormat.String()) || (entry != nil && entry.ArkPAYG != nil) {
++		return nil, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "Ark PAYG embeddings are synchronous")
++	} else if entry != nil && entry.ArkPlan != nil {
+ 		return nil, arkOperationError()
+ 	}
+ 	if e.nativeChatProvider() {
+diff --git a/internal/usagehistory/ark.go b/internal/usagehistory/ark.go
+index 0b246287d..ca768e3ec 100644
+--- a/internal/usagehistory/ark.go
++++ b/internal/usagehistory/ark.go
+@@ -53,7 +53,7 @@ WHERE account_id=? AND client_id=? AND dispatched_at>=? AND execution_id<>?`,
+ 		}
+ 		if used > int64(*r.MonthlyAllocation)-current {
+ 			return &clienterror.GatewayError{Status: http.StatusTooManyRequests, Code: "ark_allocation_exhausted",
+-				Message: "Client monthly AFP allocation is exhausted", RetryAt: r.MonthReset}
++				Message: "Client monthly " + b.Unit + " allocation is exhausted", RetryAt: r.MonthReset}
+ 		}
+ 	}
+ 	for _, limit := range r.Limits {
+diff --git a/sdk/api/handlers/handlers_execution.go b/sdk/api/handlers/handlers_execution.go
+index 5cb8a168c..fcdc160e8 100644
+--- a/sdk/api/handlers/handlers_execution.go
++++ b/sdk/api/handlers/handlers_execution.go
+@@ -6,6 +6,7 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 
++	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+@@ -45,7 +46,11 @@ func (h *BaseAPIHandler) executeWithAuthManager(ctx context.Context, handlerType
+ 
+ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entryProtocol, exitProtocol, modelName string, rawJSON []byte, alt string, allowImageModel bool, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
+ 	originalRequestedModel := modelName
+-	routeDecision := h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, false, execOptions)
++	embedding := arkplan.IsEmbeddingOperation(entryProtocol)
++	var routeDecision modelRouteDecision
++	if !embedding {
++		routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, false, execOptions)
++	}
+ 	responseProtocol := modelExecutionResponseProtocol(entryProtocol, exitProtocol)
+ 	if errMsg := validateNativeInteractionsExecution(entryProtocol, execOptions, routeDecision); errMsg != nil {
+ 		return nil, nil, errMsg
+@@ -93,11 +98,15 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
+ 	}
+ 	opts.Metadata = reqMeta
+ 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
+-	var interceptErr *interfaces.ErrorMessage
+-	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
+-	if interceptErr != nil {
+-		lifecycle.completeError(ctx, interceptErr)
+-		return nil, nil, interceptErr
++	if embedding {
++		opts.RequestAfterAuthInterceptor = nil
++	} else {
++		var interceptErr *interfaces.ErrorMessage
++		req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
++		if interceptErr != nil {
++			lifecycle.completeError(ctx, interceptErr)
++			return nil, nil, interceptErr
++		}
+ 	}
+ 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
+ 	resp, err := h.AuthManager.Execute(ctx, providers, req, opts)
+@@ -107,6 +116,10 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
+ 		lifecycle.completeError(ctx, errMsg)
+ 		return nil, nil, errMsg
+ 	}
++	if embedding {
++		lifecycle.complete(pluginapi.RequestCompletionSucceeded, http.StatusOK, nil)
++		return resp.Payload, nil, nil
++	}
+ 	executedReq, executedOpts := afterAuthCapture.apply(req, opts)
+ 	ctx = enrichContextWithSessionHierarchy(ctx, executedOpts.Headers, executedReq.Payload, executedOpts.Metadata)
+ 	rawResponseHeaders := cloneHeader(resp.Headers)
+diff --git a/sdk/cliproxy/auth/model_operations.go b/sdk/cliproxy/auth/model_operations.go
+index 37bf4a7e0..9668ba296 100644
+--- a/sdk/cliproxy/auth/model_operations.go
++++ b/sdk/cliproxy/auth/model_operations.go
+@@ -29,7 +29,7 @@ func (m *Manager) withModelOperation(ctx context.Context, req cliproxyexecutor.R
+ 			return legacy && auth.AuthSourceKind() != AuthSourceConfig
+ 		}
+ 		if len(entry.Models) == 0 {
+-			return entry.ArkPlan == nil && operation == config.OperationChat
++			return entry.ArkPlan == nil && entry.ArkPAYG == nil && operation == config.OperationChat
+ 		}
+ 		model := rewriteModelForAuth(route, auth)
+ 		_, keys := modelAliasLookupCandidates(model)
+diff --git a/sdk/quotameter/pricing.go b/sdk/quotameter/pricing.go
+index 78582b2bd..d3c473f46 100644
+--- a/sdk/quotameter/pricing.go
++++ b/sdk/quotameter/pricing.go
+@@ -34,7 +34,7 @@ func BillingUnit(provider string) string {
+ 		return "points"
+ 	case "codex":
+ 		return "credits"
+-	case "deepseek":
++	case "deepseek", "ark-payg":
+ 		return "CNY"
+ 	case "ark-agent-plan":
+ 		return "AFP"
+diff --git a/usage-dashboard/app/static/index.html b/usage-dashboard/app/static/index.html
+index 4f86c523d..abb33c9d9 100644
+--- a/usage-dashboard/app/static/index.html
++++ b/usage-dashboard/app/static/index.html
+@@ -1633,7 +1633,7 @@
+   }
+   function formatInt(n) { return L.formatInt(n); }
+   function metricValue(u, key) { return L.metricValue(u, key); }
+-  function chartNumber(key, value, billingPrecision = 2) {
++  function chartNumber(key, value, billingPrecision = data.billing_unit === "CNY" ? 9 : 2) {
+     return Number(value).toLocaleString("en-US", {maximumFractionDigits: key === "points" ? billingPrecision : 0});
+   }
+   function chartValue(key, value) {
+@@ -1656,7 +1656,7 @@
+   }
+   function metricText(key, value, text) {
+     if (value == null) return text === "无调用" ? tr("无调用", "No requests") : "—";
+-    if (key === "points") return chartNumber(key, value, 8) + " " + billingUnit();
++    if (key === "points") return chartNumber(key, value, data.billing_unit === "CNY" ? 9 : 8) + " " + billingUnit();
+     if (language === "zh") return text;
+     if (key === "tokens") return formatInt(value) + " tokens";
+     return formatInt(value) + (Number(value) === 1 ? " request" : " requests");
