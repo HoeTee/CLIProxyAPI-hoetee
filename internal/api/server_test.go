@@ -1685,9 +1685,11 @@ func TestManagementPluginsRouteRegistered(t *testing.T) {
 
 	server := newTestServer(t)
 	enabled := true
-	server.cfg.Plugins.Configs = map[string]proxyconfig.PluginInstanceConfig{
+	cfg := server.configSnapshot().CloneForRuntime()
+	cfg.Plugins.Configs = map[string]proxyconfig.PluginInstanceConfig{
 		"sample": {Enabled: &enabled, Priority: 4},
 	}
+	server.UpdateClients(cfg)
 	if errWrite := os.WriteFile(server.configFilePath, []byte("{}\n"), 0o600); errWrite != nil {
 		t.Fatalf("failed to write config file: %v", errWrite)
 	}
