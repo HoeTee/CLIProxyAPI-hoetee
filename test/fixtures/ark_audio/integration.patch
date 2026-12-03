@@ -1,0 +1,443 @@
+diff --git a/DESIGN.md b/DESIGN.md
+index e1db50973..0f1ef5ff2 100644
+--- a/DESIGN.md
++++ b/DESIGN.md
+@@ -21,6 +21,7 @@ Use these project preferences when proposing, implementing, or reviewing a chang
+ - **Prefer upstream model discovery when the provider exposes a usable catalog.** Show the upstream and public model names where operators configure routing. This lets an operator see exactly what the gateway will publish when an upstream adds a model or a prefix changes.
+ - **Filter compatible model candidates by operation.** Evaluate the public model and operation against the selected credential's configured upstream models on dispatch and retry. Keep catalog and call tests independent. Accept manually configured models when the upstream catalog is unavailable. [Ark Agent Plan](docs/adr/0015-meter-ark-seedream-afp.md)
+ - **Manage Ark connections and models in the API Upstreams workbench.** Group saved connections by protocol and address a connection by its stable provider ID. Show upstream IDs, public aliases, supported operations, and rate readiness. Use the standard Sheet for connections, individual models, and tests. Enable an operation when its adapter, credential validation, and metering are wired. [Ark workbench](docs/adr/0018-manage-ark-models-in-the-provider-workbench.md)
++- **Settle Ark voice from terminal upstream usage.** Keep the speech origin fixed to the Agent Plan voice service. Use distinct configured operations for synthesis, file transcription, and realtime transcription. Reserve against the input bound and settle against returned billable characters or audio milliseconds. Keep ambiguous delivery pending with its original provider, user, tenant, and rate. [Ark voice](docs/adr/0021-meter-ark-voice-at-terminal-results.md)
+ - **Use the same model exclusion picker for API upstreams and OAuth credentials.** Present upstream model IDs and preserve custom wildcard rules. [OAuth credential lifecycle](docs/adr/0007-manage-oauth-providers-through-credential-records.md)
+ - **Use Chat Completions as the common model interface.** The managed Codex adapter translates Chat requests to Responses and returns Chat JSON or SSE. Preserve supported request constraints and terminal reasons. Report a known option the adapter cannot honor, and ignore unknown top-level fields. Native GLM and DeepSeek Chat routes pass request fields through to the provider. [Codex Plan compatibility](docs/adr/0004-ignore-unknown-codex-plan-fields.md)
+ - **Preserve ordered native Responses input and tool declarations.** Forward supported tool declarations, Responses Lite `additional_tools`, and replayed `web_search_call` records in place. Apply configured Codex payload rules once to the normalized Responses payload and validate the result before dispatch. Require upstream capability evidence before adding typed inputs. [Codex Plan compatibility](docs/adr/0004-ignore-unknown-codex-plan-fields.md)
+diff --git a/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md b/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md
+index 6aa657e22..0d247fabd 100644
+--- a/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md
++++ b/docs/adr/0018-manage-ark-models-in-the-provider-workbench.md
+@@ -19,3 +19,5 @@ Validate model operations on config load and save. Dispatch and retry select a c
+ ## Consequences
+ 
+ Stock OpenAI Compatible still uses its own Workbench group and its existing chat and image contracts. Ark initially exposes single URL image generation with the Seedream settlement defined in [ADR 0015](0015-meter-ark-seedream-afp.md). Model operation identifiers provide the common contract for subsequent adapters. See the [adapter development reference](../ark-adapter-development.md) for their route, configuration, and accounting integration points.
++
++[ADR 0021](0021-meter-ark-voice-at-terminal-results.md) adds synthesis, file transcription, and realtime transcription to the same Ark model Sheet.
+diff --git a/docs/api-reference_CN.md b/docs/api-reference_CN.md
+index 79ae529c3..d921f28d3 100644
+--- a/docs/api-reference_CN.md
++++ b/docs/api-reference_CN.md
+@@ -12,6 +12,9 @@
+ | POST `/v1/chat/completions` | 提交 `model` 和 `messages`。非流式响应从 `choices` 读取回复；上游返回用量时可读取 `usage`。 |
+ | POST `/v1/responses` | 提交 `model` 和 `input`，按 Responses 格式读取输出。使用前确认所选模型支持该路径。 |
+ | POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 首批支持文本生成一张 URL 图片。 |
++| POST `/v1/audio/speech` | 使用 Ark 合成模型生成音频，返回 MP3、WAV、PCM 或 Ogg Opus。 |
++| POST `/v1/audio/transcriptions` | 使用 Ark 转写模型识别上传的 WAV，返回 JSON 或纯文本。 |
++| GET `/v1/audio/realtime` | WebSocket 实时转写，输入 PCM16 帧，返回中间及最终文本。 |
+ 
+ 请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
+ 
+@@ -69,9 +72,35 @@ curl -sS "$BASE_URL/v1/images/generations" \
+ | PATCH `/v0/management/ark-upstreams/:provider/allocations/:client` | 提交 `{"expected_allocation":null,"allocation":"120.000000001"}` 保存精确到九位小数的 AFP 分配。两个字段都必填，可用 `null` 表示未分配。当前值与期望值不同时返回 409。 |
+ | POST `/v0/management/ark-upstreams/:provider/catalog` | 提交 `{"key_index":0}` 测试上游目录，分别返回上游 HTTP 状态和测试状态。目录可读时返回 `models`。 |
+ | POST `/v0/management/ark-upstreams/:provider/image-generation` | 提交 `model`（上游名）、`prompt` 和 `key_index` 测试上游实际生图。成功时返回 `image_url`。管理测试直接消耗套餐 AFP，客户历史记录来自公开生图接口。 |
++| POST `/v0/management/ark-upstreams/:provider/speech` | 提交上游 `model`、`input`、`voice`、可选 `response_format` 和 `key_index`。成功时返回 Base64 `audio`、`content_type` 和上游 `text_words`。 |
++| POST `/v0/management/ark-upstreams/:provider/transcription`、`/realtime-audio` | 提交上游 `model`、Base64 `wav` 和 `key_index`。调用对应的上游识别路径，返回 `text` 和 `duration_ms`。 |
+ | POST `/v0/management/ark-upstreams/:provider/refresh-quota` | 用绑定的管理凭据更新个人套餐和 AFP 窗口。响应的 `refresh.state` 表示本次尝试结果，顶层 `state` 表示当前快照状态。 |
+ | POST `/v0/management/ark-upstreams/:provider/sync-official-rates` | 手动核验并发布当前官方费率，和启动及每 24 小时检查共用同一流程。 |
+ 
++#### Ark 语音
++
++在 Ark 连接下添加语音模型。为 `doubao-seed-tts-2.0` 选择 `speech`，为 `doubao-seed-asr-2.0` 选择 `transcription` 或 `realtime-audio`。可为两种转写操作配置不同的公开别名。连接仍填写 Agent Plan 专属 Base URL 和套餐 API Key，语音请求自动使用 `openspeech.bytedance.com`。模型行提供语音试跑及费率状态，管理测试可消耗上游 AFP。
++
++下面的示例使用公开别名 `lab-tts` 和 `lab-asr`。合成的 `voice` 填 Ark 音色 ID，`response_format` 默认为 `mp3`，也支持 `wav`、`pcm` 和 `opus`。PCM 为 24 kHz 单声道有符号 16 位小端 samples，Opus 放在 Ogg 容器中。可通过 `speed` 指定 0.5 至 2 倍语速。
++
++```bash
++curl -fsS "$BASE_URL/v1/audio/speech" \
++  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
++  -H "Content-Type: application/json" \
++  -d '{"model":"lab-tts","input":"你好，语音验收。","voice":"zh_female_vv_uranus_bigtts","response_format":"wav"}' \
++  -o speech.wav
++
++curl -fsS "$BASE_URL/v1/audio/transcriptions" \
++  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
++  -F model=lab-asr -F file=@sample.wav -F response_format=json
++```
++
++文件需为 16 kHz 单声道 PCM16 WAV，最长 60 秒。JSON 返回 `{"text":"..."}`，`response_format=text` 返回纯文本。
++
++实时客户端在 `/v1/audio/realtime?model=lab-live&max_duration_ms=6000` 发送 WebSocket 握手，并带普通 Bearer Key。连接成功后先读取 `session.ready`，再发送 16 kHz 单声道 PCM16 小端二进制帧。每帧最多 200 ms，建议按实际音频的节奏上传 100 至 200 ms。发送 `{"type":"finish"}` 结束上传。服务端发送 `transcript.partial` 更新当前文本，并在终态结算后发送带 `text` 和 `duration_ms` 的 `transcript.done`，然后以 1000 关闭。异常会话可能收到 `error` 事件并以 1011 关闭。断线后可重新发起会话，新连接重新检查权限与额度。
++
++语音与生图共用每用户月度分配和有效的上游日、月窗口。当前官方费率为 1350 AFP／万计费字符和 450 AFP／小时；准入时固定费率版本，结算采用上游报告的字符数或毫秒。无法确认终态的请求会保留待结算，明确拒绝的调用会释放预留。
++
+ ## 用量历史
+ 
+ | 方法与路径 | 主要返回字段 |
+diff --git a/internal/api/ark_seedream_e2e_test.go b/internal/api/ark_seedream_e2e_test.go
+index 632d4e3d0..85db53ce6 100644
+--- a/internal/api/ark_seedream_e2e_test.go
++++ b/internal/api/ark_seedream_e2e_test.go
+@@ -237,10 +237,10 @@ usage-board:
+ 		403, "provider_not_allowed")
+ 	has(post("/v1/chat/completions", "fixture-ordinary", `{"model":"ordinary-chat","messages":[{"role":"user","content":"hello"}]}`),
+ 		200, "fixture chat")
+-	has(post(probe+"/speech", localPassword, `{}`), 400, "unsupported Ark upstream operation")
++	has(post(probe+"/speech", localPassword, `{}`), 400, "select a saved Ark credential")
+ 	has(post("/v1/embeddings", "fixture-designer", `{}`), 404, "")
+ 	has(post("/v1/video/tasks", "fixture-designer", `{}`), 404, "")
+-	has(post("/v1/audio/speech", "fixture-designer", `{}`), 404, "")
++	has(post("/v1/audio/speech", "fixture-designer", `{}`), 400, "ark_audio_request_invalid")
+ 	has(post(probe+"/catalog", localPassword, `{"key_index":1}`), 200, `"status":401`)
+ 	has(post(probe+"/image-generation", localPassword, fmt.Sprintf(`{"model":%q,"prompt":"probe","key_index":1}`, arkplan.Model)), 200, `"status":200`)
+ 	if catalogs.Load() != 1 || calls.Load() != 1 {
+diff --git a/internal/api/ark_upstream_panel.js b/internal/api/ark_upstream_panel.js
+index aa74d1577..1d7b9aaba 100644
+--- a/internal/api/ark_upstream_panel.js
++++ b/internal/api/ark_upstream_panel.js
+@@ -75,7 +75,7 @@ const arkOperations = [{
+   id: "image-generation", family: "image", label: () => arkText("Image generation", "图片生成"),
+   familyLabel: () => arkText("Image", "图片"), model: arkModel,
+   Probe: ArkImageProbe,
+-}];
++}, ...arkAudioOperations];
+ 
+ function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDelete, onToggle}) {
+   useConsoleLocale();
+@@ -121,7 +121,8 @@ function ArkConnectionResources({resource, family, disabled, onEdit, onModel, on
+           create("div", {className: "console-help"}, consoleText("providers.rawModel") + " " + model.name),
+           create("div", {className: "console-help"}, operations.map(operation => operation.label()).join(" · "))),
+         create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") :
+-          image && data ? arkRateText(data.rate) : arkText("Configured", "已配置")),
++          image && data ? arkRateText(data.rate) : operations.some(operation => operation.family === "audio") && data ?
++            arkAudioRateText(data.audio_rates?.[model.name], model.name) : arkText("Configured", "已配置")),
+         create("div", {className: "console-toolbar"},
+           action(arkText("Edit model", "编辑模型"), () => onModel(resource, index, "edit")),
+           action(arkText("Test model", "测试模型"), () => onModel(resource, index, "detail"), entry.disabled)));
+@@ -168,6 +169,9 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
+   return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit},
+     input("name", arkText("Connection name", "连接名称"), {required: true}),
+     input("base", "Base URL", {required: true, type: "url"}),
++    create("p", {className: "console-help"}, arkText(
++      "Voice requests use openspeech.bytedance.com with the same Agent Plan API key.",
++      "语音请求使用 openspeech.bytedance.com 和同一 Agent Plan 专属 API Key。")),
+     input("prefix", consoleText("providers.prefix")),
+     ...draft.keys.map((key, index) => create("div", {className: "console-form", key: index},
+       create("label", {className: "console-field"}, arkText("Agent Plan API key", "Agent Plan 专属 API Key") + " " + (index + 1),
+@@ -188,8 +192,8 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
+       input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
+       create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
+         create("select", {className: "input", disabled: mutating, value: draft.unknown, onChange: event => set("unknown", event.target.value)},
+-          create("option", {value: "deny"}, arkText("Block generation", "阻止生图")),
+-          create("option", {value: "allow"}, arkText("Allow generation with local allocation", "按本地分配允许生图"))))),
++          create("option", {value: "deny"}, arkText("Block requests", "阻止调用")),
++          create("option", {value: "allow"}, arkText("Allow requests within local allocation", "按本地分配允许调用"))))),
+     create("label", null, create("input", {type: "checkbox", checked: draft.disabled, disabled: mutating,
+       onChange: event => set("disabled", event.target.checked)}), " ", arkText("Disabled", "停用")),
+     error && create("p", {role: "alert"}, error));
+diff --git a/internal/api/client_quota_panel.go b/internal/api/client_quota_panel.go
+index 22e11d14b..8f68b87ac 100644
+--- a/internal/api/client_quota_panel.go
++++ b/internal/api/client_quota_panel.go
+@@ -23,6 +23,9 @@ var clientQuotaPanelJS []byte
+ //go:embed ark_upstream_panel.js
+ var arkUpstreamPanelJS []byte
+ 
++//go:embed ark_audio_panel.js
++var arkAudioPanelJS []byte
++
+ //go:embed provider_catalog.js
+ var providerCatalogJS []byte
+ 
+@@ -107,7 +110,7 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, b
+ 		{"{id:`observe`,labelKey:`nav_groups.observe`,items:[{path:`/quota`,labelKey:`nav.quota_management`,metaKey:`nav_meta.quota_management`,icon:K9.quota},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs}]},{id:`control`,labelKey:`nav_groups.control`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},...o?[{path:`/plugins`,labelKey:`nav.plugins`,metaKey:`nav_meta.plugins`,icon:K9.plugins},{path:`/plugin-store`,labelKey:`nav.plugin_store`,metaKey:`nav_meta.plugin_store`,icon:K9.pluginStore}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}", "{id:`observe`,labelKey:`console:nav.usageGroup`,items:[{path:`/usage-history`,labelKey:`console:nav.usageHistory`,icon:K9.quota},{path:`/quota`,labelKey:`console:nav.quota`,metaKey:`nav_meta.quota_management`,icon:K9.quota}]},{id:`identity`,labelKey:`console:nav.identityGroup`,items:[{path:`/clients`,labelKey:`console:nav.users`,icon:K9.authFiles}]},{id:`control`,labelKey:`console:nav.settingsGroup`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs},...o?[{path:`/plugins`,labelKey:`console:nav.extensions`,metaKey:`nav_meta.plugins`,icon:K9.plugins}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}"},
+ 		{"</head>", "<style data-tenant-management>" + string(managementControlsCSS) + "</style></head>"},
+ 		{"{id:s,type:c,message:l,duration:u=Gc,isExiting:d}=e,f=Im[c];", "{id:s,type:c,message:hostMessage,duration:u=Gc,isExiting:d}=e,l=e.consoleMessage?consoleText(e.consoleMessage.key,e.consoleMessage.params):hostMessage,f=Im[c];"},
+-		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
++		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkAudioPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
+ 		{"className:JA.tabIconWrap,style:KD(e)?", "className:JA.tabIconWrap,\"aria-hidden\":!0,style:KD(e)?"},
+ 		{"WM(t,x,S,!!s,b)&&de(z))}},[b,s,S,a,de,z,x])", "WM(t,x,S,!!s,b)&&de(F.filter(entry=>!entry.file.disabled)))}},[b,s,S,a,de,F,x])"},
+ 		{"s(`quota_management.refresh_all_credentials`)]})", "consoleText(`quota.refreshAll`)]})"},
+diff --git a/internal/api/handlers/management/ark_upstream.go b/internal/api/handlers/management/ark_upstream.go
+index e4cdb6889..a0047b56b 100644
+--- a/internal/api/handlers/management/ark_upstream.go
++++ b/internal/api/handlers/management/ark_upstream.go
+@@ -77,6 +77,7 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
+ 			status["rate"] = rate
+ 		}
+ 	}
++	status["audio_rates"] = arkAudioRateStatus(runtime, now)
+ 	h.mu.Lock()
+ 	store := h.officialRateStore
+ 	h.mu.Unlock()
+@@ -117,6 +118,8 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
+ 		respondOfficialRateSync(c, snapshot, err)
+ 	case "catalog", "image-generation":
+ 		h.probeArkUpstream(c, cfg, entry)
++	case string(config.OperationSpeech), string(config.OperationTranscription), string(config.OperationRealtimeAudio):
++		h.probeArkAudio(c, cfg, entry, config.ModelOperation(c.Param("operation")))
+ 	default:
+ 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported Ark upstream operation"})
+ 	}
+diff --git a/internal/api/server.go b/internal/api/server.go
+index 503814259..018234545 100644
+--- a/internal/api/server.go
++++ b/internal/api/server.go
+@@ -91,6 +91,7 @@ type Server struct {
+ 	glmRateStore      *glmrates.Store
+ 	officialRateStore *providerrates.Store
+ 	arkRuntime        *arkplan.Runtime
++	arkAudio          *arkAudioSessions
+ 
+ 	// pluginHost owns dynamic plugin Management API route dispatch.
+ 	pluginHost *pluginhost.Host
+@@ -234,6 +235,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
+ 	}
+ 	if s.officialRateStore != nil {
+ 		s.arkRuntime.RateAt = s.officialRateStore.ArkRateAt
++		s.arkRuntime.AudioRateAt = s.officialRateStore.ArkAudioRateAt
+ 	}
+ 	cfg.ArkRuntime = func() *arkplan.Runtime { return s.arkRuntime }
+ 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
+@@ -455,6 +457,7 @@ func (s *Server) Stop(ctx context.Context) error {
+ 		}
+ 	}
+ 
++	errAudio := s.arkAudio.close(ctx)
+ 	// Shutdown the HTTP server.
+ 	errShutdown := s.server.Shutdown(ctx)
+ 	if s.codexLiveHandler != nil {
+@@ -463,6 +466,9 @@ func (s *Server) Stop(ctx context.Context) error {
+ 	if errShutdown != nil {
+ 		return fmt.Errorf("failed to shutdown HTTP server: %v", errShutdown)
+ 	}
++	if errAudio != nil {
++		return fmt.Errorf("failed to drain Ark audio sessions: %w", errAudio)
++	}
+ 	errQuotaClose := helps.CloseManagedQuotaLedgers()
+ 	helps.SetManagedBillingRecorder(nil)
+ 	if s.usageHistory != nil {
+diff --git a/internal/api/server_routes.go b/internal/api/server_routes.go
+index a65b4cdfe..edba074e2 100644
+--- a/internal/api/server_routes.go
++++ b/internal/api/server_routes.go
+@@ -69,6 +69,8 @@ func (s *Server) setupRoutes() {
+ 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
+ 		v1.POST("/completions", openaiHandlers.Completions)
+ 		registerModelResourceRoutes(v1, openaiHandlers)
++		s.arkAudio = newArkAudioSessions()
++		registerArkAudioRoutes(v1, openaiHandlers, s.arkAudio)
+ 		v1.POST("/videos", openaiHandlers.XAIVideosGenerations)
+ 		v1.POST("/videos/generations", openaiHandlers.XAIVideosGenerations)
+ 		v1.POST("/videos/edits", openaiHandlers.XAIVideosEdits)
+diff --git a/internal/arkplan/plan.go b/internal/arkplan/plan.go
+index 76d3887c7..f163285b1 100644
+--- a/internal/arkplan/plan.go
++++ b/internal/arkplan/plan.go
+@@ -123,8 +123,9 @@ type Ledger interface {
+ }
+ 
+ type Runtime struct {
+-	Ledger Ledger
+-	RateAt func(time.Time) (Rate, bool)
++	Ledger      Ledger
++	RateAt      func(time.Time) (Rate, bool)
++	AudioRateAt func(string, time.Time) (AudioRate, bool)
+ 
+ 	mu           sync.RWMutex
+ 	observations map[[32]byte]*quotaObservation
+@@ -187,6 +188,20 @@ func (w *Window) expired(at time.Time) bool {
+ }
+ 
+ func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSnapshot) (Reservation, error) {
++	return r.AdmitQuoted(ctx, s, b, func() (quotameter.Amount, quotameter.Rates, error) {
++		if r.RateAt != nil {
++			if rate, ok := r.RateAt(b.DispatchAt); ok {
++				return rate.PerOutput, quotameter.Rates{Provider: Protocol, Version: rate.Version, Source: rate.Source, DispatchAt: b.DispatchAt,
++					ToolRates: map[string]string{"output_image": rate.PerOutput.String()}}, nil
++			}
++		}
++		return 0, quotameter.Rates{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
++	})
++}
++
++// AdmitQuoted applies daily and monthly account protections to a verified media quote.
++func (r *Runtime) AdmitQuoted(ctx context.Context, s Settings, b quotameter.AttemptSnapshot,
++	quote func() (quotameter.Amount, quotameter.Rates, error)) (Reservation, error) {
+ 	if r == nil || r.Ledger == nil || b.ExecutionID == "" || b.ClientID == "" {
+ 		return Reservation{}, unavailable("ark_history_unavailable", "Ark requires an identified client and available SQLite usage history")
+ 	}
+@@ -195,12 +210,9 @@ func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSna
+ 		return Reservation{}, &clienterror.GatewayError{Status: http.StatusForbidden, Code: "ark_allocation_missing", Message: "No monthly AFP allocation is configured for this client"}
+ 	}
+ 	at := b.DispatchAt
+-	if r.RateAt == nil {
+-		return Reservation{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
+-	}
+-	rate, ok := r.RateAt(at)
+-	if !ok {
+-		return Reservation{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
++	amount, rates, err := quote()
++	if err != nil {
++		return Reservation{}, err
+ 	}
+ 	o := r.Observation(s)
+ 	verified := o.identityVerified(at, s.ttl())
+@@ -230,12 +242,11 @@ func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSna
+ 	}
+ 	b.ContractVersion, b.Unit, b.AccountID = quotameter.ContractVersion, Unit, s.AccountID
+ 	b.AttemptID = rand.Text()
+-	b.State, b.Reason, b.Reserved = "pending", "ark_output_unobserved", rate.PerOutput
++	b.State, b.Reason, b.Reserved = "pending", "ark_output_unobserved", amount
+ 	if !verified {
+ 		b.Reason = "ark_plan_unverified"
+ 	}
+-	b.Policy.Rates = quotameter.Rates{Provider: Protocol, Version: rate.Version, Source: rate.Source, DispatchAt: at,
+-		ToolRates: map[string]string{"output_image": rate.PerOutput.String()}}
++	b.Policy.Rates = rates
+ 	reservation.Billing = b
+ 	return reservation, r.Ledger.ReserveArk(ctx, reservation)
+ }
+diff --git a/internal/config/model_operations.go b/internal/config/model_operations.go
+index 12bb630b4..708577ed3 100644
+--- a/internal/config/model_operations.go
++++ b/internal/config/model_operations.go
+@@ -41,6 +41,10 @@ func CompatibilityRequestOperation(source, path string) ModelOperation {
+ 	}
+ }
+ 
++func (o ModelOperation) IsArkAudio() bool {
++	return o == OperationSpeech || o == OperationTranscription || o == OperationRealtimeAudio
++}
++
+ func (m OpenAICompatibilityModel) SupportsOperation(operation ModelOperation) bool {
+ 	if len(m.Operations) > 0 {
+ 		return slices.Contains(m.Operations, operation)
+@@ -86,6 +90,10 @@ func (p OpenAICompatibility) validateOperations() error {
+ 		return fmt.Errorf("ark-plan requires the ark-agent-plan protocol")
+ 	}
+ 	for _, model := range p.Models {
++		if p.Protocol == arkplan.Protocol && len(model.Operations) == 1 &&
++			arkplan.SupportsAudioModel(model.Name, string(model.Operations[0])) {
++			continue
++		}
+ 		for _, op := range model.Operations {
+ 			switch op {
+ 			case OperationChat, OperationImageGeneration, OperationImageEdit:
+@@ -96,7 +104,7 @@ func (p OpenAICompatibility) validateOperations() error {
+ 		if p.Protocol == arkplan.Protocol {
+ 			if model.Name != arkplan.Model || !model.SupportsOperation(OperationImageGeneration) ||
+ 				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) {
+-				return fmt.Errorf("Ark requires %s with image-generation only", arkplan.Model)
++				return fmt.Errorf("Ark model %q requires a supported upstream model and operation", model.Name)
+ 			}
+ 		}
+ 	}
+diff --git a/internal/providerrates/ark.go b/internal/providerrates/ark.go
+index dfbbcb37e..972e16182 100644
+--- a/internal/providerrates/ark.go
++++ b/internal/providerrates/ark.go
+@@ -103,6 +103,10 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
+ 		}
+ 	}
+ 	version := arkRateVersion(source, digest, price)
++	audio, err := arkAudioRates(body, source, digest, previous, at)
++	if err != nil {
++		return catalog{}, err
++	}
+ 	validFrom := at
+ 	if previous.Ark != nil && previous.Version == version && at.Before(previous.Ark.ValidUntil) {
+ 		validFrom = previous.Ark.ValidFrom
+@@ -111,6 +115,7 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
+ 		Snapshot:       Snapshot{Profile: arkplan.Protocol, Source: source, Version: version, UpdatedAt: validFrom},
+ 		DocumentSHA256: digest,
+ 		Ark:            &arkplan.Rate{Version: version, Source: source, PerOutput: price, ValidFrom: validFrom, ValidUntil: at.Add(arkVerificationTTL)},
++		ArkAudio:       audio,
+ 	}, nil
+ }
+ 
+@@ -125,7 +130,7 @@ func validateArkCatalog(record catalog) error {
+ 		record.Version != r.Version || r.PerOutput < 0 || r.ValidFrom.IsZero() || !record.UpdatedAt.Equal(r.ValidFrom) || !r.ValidUntil.After(r.ValidFrom) {
+ 		return errors.New("stored official Ark rate provenance is invalid")
+ 	}
+-	return nil
++	return validateArkAudioRates(record)
+ }
+ 
+ func (s *Store) ArkRateAt(at time.Time) (arkplan.Rate, bool) {
+diff --git a/internal/providerrates/store.go b/internal/providerrates/store.go
+index 10ac3f676..2d7e264d2 100644
+--- a/internal/providerrates/store.go
++++ b/internal/providerrates/store.go
+@@ -47,10 +47,11 @@ type Snapshot struct {
+ 
+ type catalog struct {
+ 	Snapshot
+-	DocumentSHA256 string                      `json:"document_sha256"`
+-	Standard       map[string]quotameter.Price `json:"standard"`
+-	Peak           map[string]quotameter.Price `json:"peak,omitempty"`
+-	Ark            *arkplan.Rate               `json:"ark,omitempty"`
++	DocumentSHA256 string                       `json:"document_sha256"`
++	Standard       map[string]quotameter.Price  `json:"standard"`
++	Peak           map[string]quotameter.Price  `json:"peak,omitempty"`
++	Ark            *arkplan.Rate                `json:"ark,omitempty"`
++	ArkAudio       map[string]arkplan.AudioRate `json:"ark_audio,omitempty"`
+ }
+ 
+ type Store struct {
+diff --git a/internal/runtime/executor/openai_compat_executor.go b/internal/runtime/executor/openai_compat_executor.go
+index ec0859630..109955f67 100644
+--- a/internal/runtime/executor/openai_compat_executor.go
++++ b/internal/runtime/executor/openai_compat_executor.go
+@@ -110,6 +110,9 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
+ }
+ 
+ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
++	if operation := config.ModelOperation(opts.SourceFormat.String()); operation.IsArkAudio() {
++		return e.executeArkAudio(ctx, auth, req, e.resolveCompatConfig(auth), operation)
++	}
+ 	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+ 		if opts.Stream || openAICompatImageEndpointPath(opts) != openAICompatImagesGenerationsPath {
+ 			return resp, arkOperationError()
+@@ -359,6 +362,9 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
+ }
+ 
+ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
++	if config.ModelOperation(opts.SourceFormat.String()).IsArkAudio() {
++		return nil, arkStop{arkAudioGatewayError(http.StatusBadRequest, "model_operation_not_supported", "Use the dedicated Ark voice route")}
++	}
+ 	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+ 		return nil, arkOperationError()
+ 	}
+diff --git a/sdk/api/handlers/handlers_routing.go b/sdk/api/handlers/handlers_routing.go
+index b4e7d9f8e..67f4b358e 100644
+--- a/sdk/api/handlers/handlers_routing.go
++++ b/sdk/api/handlers/handlers_routing.go
+@@ -8,6 +8,7 @@ import (
+ 
+ 	"github.com/tidwall/sjson"
+ 
++	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+ 	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
+@@ -324,6 +325,9 @@ func modelRoutersEnabled(host PluginModelRouterHost, skipPluginID string) bool {
+ 
+ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, modelName string, rawJSON []byte, stream bool, execOptions modelExecutionOptions) modelRouteDecision {
+ 	var decision modelRouteDecision
++	if config.ModelOperation(handlerType).IsArkAudio() {
++		return decision
++	}
+ 	host := h.modelRouterHost()
+ 	if host == nil || !modelRoutersEnabled(host, execOptions.SkipRouterPluginID) {
+ 		return decision
+diff --git a/sdk/config/config.go b/sdk/config/config.go
+index d6dff0d33..a4dc21230 100644
+--- a/sdk/config/config.go
++++ b/sdk/config/config.go
+@@ -49,6 +49,9 @@ const (
+ 	OperationChat                = internalconfig.OperationChat
+ 	OperationImageGeneration     = internalconfig.OperationImageGeneration
+ 	OperationImageEdit           = internalconfig.OperationImageEdit
++	OperationSpeech              = internalconfig.OperationSpeech
++	OperationTranscription       = internalconfig.OperationTranscription
++	OperationRealtimeAudio       = internalconfig.OperationRealtimeAudio
+ )
+ 
+ func LoadConfig(configFile string) (*Config, error) { return internalconfig.LoadConfig(configFile) }
