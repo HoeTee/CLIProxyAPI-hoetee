@@ -3,6 +3,7 @@ package management
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,36 @@ import (
 
 func isArkProtocol(protocol string) bool {
 	return protocol == arkplan.Protocol || protocol == arkplan.EmbeddingProtocol
+}
+
+func (h *Handler) bindNewArkConnection(c *gin.Context, entry *config.OpenAICompatibility) bool {
+	if !isArkProtocol(entry.Protocol) || entry.ArkPlan != nil || entry.ArkPAYG != nil {
+		return true
+	}
+	if len(entry.APIKeyEntries) == 0 || entry.APIKeyEntries[0].APIKey == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "an Ark inference API key is required"})
+		return false
+	}
+	for _, saved := range h.cfg.OpenAICompatibility {
+		if saved.Protocol != entry.Protocol {
+			continue
+		}
+		for _, key := range entry.APIKeyEntries {
+			if key.APIKey != "" && slices.ContainsFunc(saved.APIKeyEntries, func(existing config.OpenAICompatibilityAPIKey) bool {
+				return existing.APIKey == key.APIKey
+			}) {
+				c.JSON(http.StatusConflict, gin.H{"error": "this API key already belongs to an Ark connection, select that connection to add a model"})
+				return false
+			}
+		}
+	}
+	accountID := "ark-" + rand.Text()
+	if entry.Protocol == arkplan.EmbeddingProtocol {
+		entry.ArkPAYG = &arkplan.EmbeddingPAYGSettings{AccountID: accountID}
+	} else {
+		entry.ArkPlan = &arkplan.Settings{AccountID: accountID}
+	}
+	return true
 }
 
 func arkAllocations(entry *config.OpenAICompatibility) *map[string]quotameter.Amount {

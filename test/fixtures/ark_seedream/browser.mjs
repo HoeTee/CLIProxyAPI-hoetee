@@ -113,7 +113,7 @@ try {
   const closeSheet = () => click("[role=dialog] button", /^(取消|Cancel)$/i);
   const selectArk = () => click("aside button", /Volcengine Ark|火山方舟 Ark/i);
   const model = '[data-ark-model="design-seedream"]';
-  const fixture = "[data-ark-resources] section[aria-label='ark-fixture']";
+  let fixture = "[data-ark-resources] section[aria-label='ark-fixture']";
   await click("aside button", /OpenAI 兼容|OpenAI Compatible|OpenAI Compatibility/i);
   await until("ordinary compatibility provider", () => evaluate(
     "document.body.innerText.includes('ordinary-fixture') && !document.body.innerText.includes('ark-fixture')"));
@@ -133,17 +133,16 @@ try {
     "/Volcengine Ark|火山方舟 Ark/.test(document.querySelector('option[value=ark-agent-plan]')?.textContent || '')"));
   await value(".console-provider-picker select", "ark-agent-plan");
   await until("Ark create form", () => evaluate("!!document.querySelector('form.console-provider-editor input[type=url]')"));
-  await value("form.console-provider-editor > label:first-child input", "browser-empty-ark");
+  await value("[data-ark-connection-fields] > label:first-child input", "browser-empty-ark");
   await value("form.console-provider-editor input[type=password]", "fixture-unused");
-  await value("form.console-provider-editor fieldset input", "browser-empty-plan");
   await click("[role=dialog] button[type=submit]", /^(创建|Create)$/i);
   await until("empty Ark connection saved", async () => (await readCompatibility()).some(entry =>
     entry.name === "browser-empty-ark" && entry.protocol === "ark-agent-plan" && !entry.models?.length));
   const newConnection = "[data-ark-resources] section[aria-label=browser-empty-ark]";
   await click(newConnection + " button", /^(添加模型|Add model)$/i);
   await until("Ark add-model editor", () => evaluate("!!document.querySelector('[data-ark-model-editor]')"));
-  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "browser-extra-seedream");
-  await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
+  await value("[data-ark-alias]", "browser-extra-seedream");
+  await click("[role=dialog] button[type=submit]", /^(创建|Create)$/i);
   await until("added model visible", () => evaluate("!!document.querySelector('[data-ark-model=browser-extra-seedream]')"));
 
   await click(fixture + " button", /^(编辑连接|Edit connection)$/i);
@@ -152,11 +151,11 @@ try {
   await closeSheet();
   await until("connection sheet closes", () => evaluate("!document.querySelector('form.console-provider-editor')"));
   await click(fixture + " button", /^(编辑连接|Edit connection)$/i);
-  await value("form.console-provider-editor input[type=number]", "300");
+  await value("[data-ark-connection-fields] > label:first-child input", "ark-fixture-edited");
   await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
   await until("connection save preserves model and allocation", async () => (await readCompatibility()).some(entry =>
     entry["provider-id"] === provider && entry.models[0].alias === "seedream" &&
-    entry["ark-plan"]["snapshot-ttl-seconds"] === 300 && entry["ark-plan"]["monthly-allocations"].designer === "600"));
+    entry["ark-plan"]["unknown-quota"] === "allow" && entry["ark-plan"]["monthly-allocations"].designer === "600"));
 
   await click(model + " button", /^(测试模型|Test model)$/i);
   await until("Ark test sheet", () => evaluate("!!document.querySelector('[role=dialog] [data-ark-model-probe]')"));
@@ -170,7 +169,7 @@ try {
   await until("focus restored to model test", () => evaluate(
     "document.activeElement?.closest('[data-ark-model]')?.dataset.arkModel === 'design-seedream'"));
   await click(model + " button", /^(编辑模型|Edit model)$/i);
-  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "cancelled-seedream");
+  await value("[data-ark-alias]", "cancelled-seedream");
   await closeSheet();
   await click("button", /discard|放弃|丢弃/i);
   await until("model changes discarded", () => evaluate("!document.querySelector('[data-ark-model-editor]')"));
@@ -178,7 +177,7 @@ try {
     throw new Error("Cancelled alias was saved");
   }
   await click(model + " button", /^(编辑模型|Edit model)$/i);
-  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "browser-seedream");
+  await value("[data-ark-alias]", "browser-seedream");
   await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
   await until("model saved and read back", async () => (await readCompatibility()).some(entry =>
     entry["provider-id"] === provider && entry.prefix === "design" &&
@@ -201,7 +200,8 @@ try {
   await screenshot("ark-model-sheet-narrow");
   await closeSheet();
   await call("Emulation.setDeviceMetricsOverride", {width: 1280, height: 960, deviceScaleFactor: 1, mobile: false});
-  await click(fixture + " a", /Manage AFP allocations|管理 AFP 分配/i);
+  fixture = "[data-ark-resources] section[aria-label='ark-fixture-edited']";
+  await click(fixture + " a", /Manage allocations|管理额度分配/i);
   await until("Ark quotas", () => evaluate("document.querySelector('[data-ark-snapshot]')?.dataset.arkSnapshot === 'fresh'"));
   await until("Ark quota and rate", () => evaluate(
     "document.body.innerText.includes('60 AFP') && /12,?000/.test(document.body.innerText)"));

@@ -12,6 +12,10 @@ The console displayed Ark configuration in a page-top Image generation section a
 
 Keep `ark-agent-plan` connections in `openai-compatibility` and project them into a Volcengine Ark group in the console. The Workbench owns the provider list and resource panel. Its existing Sheet owns editing and tests. A new Ark connection can save without models and publish a model after it is configured. Existing records appear in the group with their current IDs, model names, public aliases, and plan bindings.
 
+Show all four model categories before any connection exists. The same Sheet can append a model to a compatible registration or save a new connection and its first model in one request. Keep draft model fields by operation and new connection fields by billing protocol. Global New also supports creating a connection on its own.
+
+Keep account and quota administration fields out of the routine Sheet. An Ark create through the compatible-provider API assigns and saves an opaque account ID when the request omits the billing settings. When a credential already belongs to a registration for that protocol, select that registration to keep its account binding. An inference key does not identify the upstream billing account across different keys. Routine patches omit advanced settings. Replacing the primary key changes the first credential's key in the saved config while keeping its metadata and every additional credential. Existing defaults for quota observation and admission apply to new Plan bindings.
+
 Connection saves patch connection fields and retain the current model list. Model saves patch the list for a stable provider ID and compare the original list under the same lock as the save. A stale model save returns 409. Both writes retain the latest allocations in the connection's billing unit. Management saves edit a separate copy of the runtime configuration. The editing copy follows the latest saved file while an earlier reload finishes. Requests can read the current runtime snapshot while a save publishes its replacement. The quota page owns allocation edits, upstream quota refresh, and official rate sync.
 
 Validate model operations on config load and save. Dispatch and retry select a compatible credential for the public model and operation. Publish a model operation in the console after the gateway implements its public route, credential check, management test, and billing. Keep catalog results independent of operation tests.
@@ -25,3 +29,5 @@ The Ark group also includes the distinct PAYG connection for embedding operation
 [ADR 0020](0020-persist-ark-video-tasks-and-settlement.md) adds durable Agent Plan video tasks.
 
 [ADR 0021](0021-meter-ark-voice-at-terminal-results.md) adds synthesis, file transcription, and realtime transcription to the same Ark model Sheet.
+
+The Workbench bundles LobeHub's color [Volcengine SVG](https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/volcengine-color.svg) in `internal/api/volcengine.svg`. See the [LobeHub MIT license](https://github.com/lobehub/lobe-icons/blob/master/LICENSE) and the [Volcengine Ark product page](https://www.volcengine.com/product/ark).

@@ -864,6 +864,9 @@ func (h *Handler) PostOpenAICompat(c *gin.Context) {
 	normalizeOpenAICompatibilityEntry(&entry)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.bindNewArkConnection(c, &entry) {
+		return
+	}
 	h.persistOpenAICompatibilityLocked(c, append(slices.Clone(h.cfg.OpenAICompatibility), entry))
 }
 func (h *Handler) PutOpenAICompat(c *gin.Context) {
@@ -911,6 +914,7 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		Disabled              *bool                               `json:"disabled"`
 		DisableCooling        json.RawMessage                     `json:"disable-cooling"`
 		BaseURL               *string                             `json:"base-url"`
+		PrimaryAPIKey         *string                             `json:"primary-api-key"`
 		APIKeyEntries         *[]config.OpenAICompatibilityAPIKey `json:"api-key-entries"`
 		Models                *[]config.OpenAICompatibilityModel  `json:"models"`
 		Headers               *map[string]string                  `json:"headers"`
@@ -1019,6 +1023,18 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 			}
 		}
 		entry.APIKeyEntries = append([]config.OpenAICompatibilityAPIKey(nil), (*body.Value.APIKeyEntries)...)
+	}
+	if body.Value.PrimaryAPIKey != nil {
+		key := strings.TrimSpace(*body.Value.PrimaryAPIKey)
+		if !isArkProtocol(entry.Protocol) || body.Value.APIKeyEntries != nil || key == "" {
+			c.JSON(400, gin.H{"error": "provide a nonempty primary API key for an Ark connection"})
+			return
+		}
+		if len(entry.APIKeyEntries) == 0 {
+			entry.APIKeyEntries = []config.OpenAICompatibilityAPIKey{{APIKey: key}}
+		} else {
+			entry.APIKeyEntries[0].APIKey = key
+		}
 	}
 	if body.Value.Models != nil {
 		entry.Models = append([]config.OpenAICompatibilityModel(nil), (*body.Value.Models)...)

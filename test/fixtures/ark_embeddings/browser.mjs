@@ -102,9 +102,10 @@ try {
   const text = "[data-ark-model='vector-text']";
   const joint = "[data-ark-model='vector-joint']";
   await until("PAYG and Plan share the Ark provider group", () => evaluate(`
-    document.querySelector(${JSON.stringify(payg)})?.textContent.includes("CNY") &&
+    document.querySelector(${JSON.stringify(payg)}) &&
     !!document.querySelector('[data-ark-model="plan-image"]')`));
-  await value("[data-ark-resources] > .console-toolbar select", "embedding");
+  await click("[data-ark-toolbar] button", /All models|全部模型/i);
+  await click("[role=option]", /Embeddings|向量/i);
   await until("embedding capability filter", () => evaluate(`
     !!document.querySelector(${JSON.stringify(text)}) &&
     !!document.querySelector(${JSON.stringify(joint)}) &&
@@ -124,29 +125,30 @@ try {
   await close();
 
   await until("model test sheet closed", () => evaluate("!document.querySelector('[role=dialog]')"));
-  await click("[data-ark-resources] button", /Add Ark connection|添加 Ark 连接/i);
+  await click("button", /^(New|新建)$/i);
+  await until("provider picker", () => evaluate("!!document.querySelector('.console-provider-picker select')"));
+  await value(".console-provider-picker select", "ark-agent-plan");
   const form = "form.console-provider-editor";
   await until("connection sheet", () => evaluate(`!!document.querySelector('${form} select option[value=ark-payg]')`));
-  await value(form + " > label:first-child input", "browser-vector-payg");
+  await value("[data-ark-connection-fields] > label:first-child input", "browser-vector-payg");
   await value(form + " select", "ark-payg");
   await value(form + " input[type=url]", upstream);
   await value(form + " input[type=password]", "fixture-payg-browser");
-  await value(form + " fieldset input", "browser-vector-account");
   await click("[role=dialog] button[type=submit]", /^(创建|Create)$/i);
   const read = async () => (await (await fetch(gateway + "/v0/management/openai-compatibility", {
     headers: {authorization: "Bearer test-embedding-admin"},
   })).json())["openai-compatibility"];
   await until("PAYG connection saves its billing scope", async () => (await read()).some(entry =>
     entry.name === "browser-vector-payg" && entry.protocol === "ark-payg" &&
-    entry["ark-payg"]["account-id"] === "browser-vector-account" && !entry["ark-plan"]));
+    entry["ark-payg"]["account-id"] && !entry["ark-plan"]));
 
   const newConnection = "[data-ark-resources] section[aria-label='browser-vector-payg']";
   await click(newConnection + " button", /^(添加模型|Add model)$/i);
   await until("PAYG model editor", () => evaluate(
-    "document.querySelector('[data-ark-model-editor] select')?.options.length === 2"));
-  await value("[data-ark-model-editor] select", "multimodal-embeddings");
-  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "browser-vector-joint");
-  await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
+    "document.querySelector('[data-ark-operation]')?.options.length === 2"));
+  await value("[data-ark-operation]", "multimodal-embeddings");
+  await value("[data-ark-alias]", "browser-vector-joint");
+  await click("[role=dialog] button[type=submit]", /^(创建|Create)$/i);
   await until("PAYG model saves with operation and alias", async () => (await read()).some(entry =>
     entry.name === "browser-vector-payg" &&
     entry.models?.some(model => model.alias === "browser-vector-joint" && model.operations[0] === "multimodal-embeddings")));
@@ -167,7 +169,7 @@ try {
   await close();
   await until("model edit sheet closed", () => evaluate("!document.querySelector('[role=dialog]')"));
   await call("Emulation.setDeviceMetricsOverride", {width: 1280, height: 960, deviceScaleFactor: 1, mobile: false});
-  await click(payg + " a", /Manage CNY allocations|管理 CNY 分配/i);
+  await click(payg + " a", /Manage allocations|管理额度分配/i);
   await until("CNY quota readback", () => evaluate(`
     document.querySelector('tr[data-client=vector-user]')?.textContent.includes('2 CNY') &&
     document.body.innerText.includes('0.7') && document.body.innerText.includes('1.8') &&

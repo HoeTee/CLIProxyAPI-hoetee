@@ -1,0 +1,52 @@
+services:
+  upstream:
+    build:
+      context: ${ARK_SOURCE}
+      dockerfile: test/fixtures/ark_workbench/Dockerfile
+    image: ${COMPOSE_PROJECT_NAME}-upstream:local
+    volumes:
+      - ./runtime:/preview
+    ports:
+      - "127.0.0.1:${ARK_GATEWAY_PORT:-18438}:8317"
+    healthcheck:
+      test: ["CMD", "/fixture", "health"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  gateway:
+    build:
+      context: ${ARK_SOURCE}
+      args:
+        COMMIT: ${ARK_SHA:?Set the candidate Git SHA}
+    image: cliproxyapi:ark-workbench-${ARK_SHA}
+    network_mode: service:upstream
+    depends_on:
+      upstream:
+        condition: service_healthy
+    working_dir: /preview
+    entrypoint: ["/CLIProxyAPI/CLIProxyAPI"]
+    command: ["--config", "/preview/config.yaml", "--local-model"]
+    environment:
+      MANAGEMENT_STATIC_PATH: /preview/static
+      USAGE_BOARD_KEY: ${ARK_BOARD_KEY:?Generate the fixture runtime first}
+      USAGE_BOARD_TENANTS: ark-preview
+    volumes:
+      - ./runtime:/preview
+  board:
+    build:
+      context: ${ARK_SOURCE}/usage-dashboard
+    image: ${COMPOSE_PROJECT_NAME}-board:local
+    depends_on:
+      - gateway
+    ports:
+      - "127.0.0.1:${ARK_BOARD_PORT:-18439}:8080"
+    environment:
+      USAGE_BIND_HOST: 0.0.0.0
+      USAGE_PORT: 8080
+      USAGE_UPSTREAM: http://upstream:8317
+      USAGE_TENANTS: ark-preview
+      CLIPROXY_MANAGEMENT_KEY: ${ARK_BOARD_KEY}
+    volumes:
+      - board-snapshots:/var/lib/usage-dashboard
+volumes:
+  board-snapshots:
