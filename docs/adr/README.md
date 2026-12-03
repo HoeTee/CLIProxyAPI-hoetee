@@ -21,5 +21,8 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0016](0016-render-console-branding-with-the-document.md) | Render console branding with the document | Accepted | 2026-12-03 |
 | [0017](0017-edit-ark-allocations-in-quota-console.md) | Edit Ark allocations in Quotas and allocations | Accepted | 2026-12-03 |
 | [0018](0018-manage-ark-models-in-the-provider-workbench.md) | Manage Ark models in the provider workbench | Accepted | 2026-12-03 |
+| [0019](0019-meter-ark-payg-embeddings-in-cny.md) | Meter Ark PAYG embeddings in CNY | Accepted | 2026-12-03 |
+| [0020](0020-persist-ark-video-tasks-and-settlement.md) | Persist Ark video tasks and AFP settlement | Accepted | 2026-12-03 |
+| [0021](0021-meter-ark-voice-at-terminal-results.md) | Meter Ark voice at terminal results | Accepted | 2026-12-03 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

@@ -14,7 +14,7 @@
 | POST `/v1/video/tasks` | 使用已配置的 Ark Seedance 公开模型名创建任务。提交 `Idempotency-Key`。 |
 | GET `/v1/video/tasks` | 列出当前客户端和租户的任务，用 `limit` 和 `before` 分页。 |
 | GET、DELETE `/v1/video/tasks/:id` | 查询网关任务，或向方舟请求取消排队任务、删除已结算的终态记录。 |
-| POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 首批支持文本生成一张 URL 图片。 |
+| POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 支持文本生成一张 URL 图片。 |
 | POST `/v1/embeddings` | 使用已配置的 Ark 按量公开别名，为一个字符串或一批字符串分别返回文本向量。 |
 | POST `/v1/embeddings/multimodal` | 使用已配置的 Ark 按量公开别名，为带类型的文本和图片输入返回一个联合向量。 |
 | POST `/v1/audio/speech` | 使用 Ark 合成模型生成音频，返回 MP3、WAV、PCM 或 Ogg Opus。 |
@@ -86,11 +86,12 @@ curl -sS "$BASE_URL/v1/images/generations" \
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| POST、GET、PATCH、DELETE `/v0/management/openai-compatibility` | 新增、读取、编辑和删除 API 上游。PATCH 支持稳定 ID `{"provider_id":"openai-compatible-ark","value":{...}}`，也兼容按原名称定位。模型编辑提交读取时的 `expected_models` 和 `value.models`，模型列表变动时返回 409。DELETE 可用 `provider_id` 查询参数定位。上游写入保留现存 AFP 分配。 |
+| POST、GET、PATCH、DELETE `/v0/management/openai-compatibility` | 新增、读取、编辑和删除 API 上游。PATCH 支持稳定 ID `{"provider_id":"openai-compatible-ark","value":{...}}`，也兼容按原名称定位。模型编辑提交读取时的 `expected_models` 和 `value.models`，模型列表变动时返回 409。DELETE 可用 `provider_id` 查询参数定位。上游写入保留现存 AFP 或 CNY 分配。 |
 | GET `/v0/management/ark-upstreams/:provider` | 读取观测、快照状态、最近刷新结果、分配和当前有效费率。`:provider` 使用提供商概览返回的 ID。 |
-| PATCH `/v0/management/ark-upstreams/:provider/allocations/:client` | 提交 `{"expected_allocation":null,"allocation":"120.000000001"}` 保存精确到九位小数的 AFP 分配。两个字段都必填，可用 `null` 表示未分配。当前值与期望值不同时返回 409。 |
+| PATCH `/v0/management/ark-upstreams/:provider/allocations/:client` | 提交 `{"expected_allocation":null,"allocation":"120.000000001"}` 按连接的 AFP 或 CNY 单位保存精确到九位小数的分配。两个字段都必填，可用 `null` 表示未分配。当前值与期望值不同时返回 409。 |
 | POST `/v0/management/ark-upstreams/:provider/catalog` | 提交 `{"key_index":0}` 测试上游目录，分别返回上游 HTTP 状态和测试状态。目录可读时返回 `models`。 |
 | POST `/v0/management/ark-upstreams/:provider/image-generation` | 提交 `model`（上游名）、`prompt` 和 `key_index` 测试上游实际生图。成功时返回 `image_url`。管理测试直接消耗套餐 AFP，客户历史记录来自公开生图接口。 |
+| POST `/v0/management/ark-upstreams/:provider/embeddings`、`/multimodal-embeddings` | 使用标准按量凭据测试已配置的上游模型。提交 `model`、`input`、`key_index` 及所需的向量选项。 |
 | POST `/v0/management/ark-upstreams/:provider/speech` | 提交上游 `model`、`input`、`voice`、可选 `response_format` 和 `key_index`。成功时返回 Base64 `audio`、`content_type` 和上游 `text_words`。 |
 | POST `/v0/management/ark-upstreams/:provider/transcription`、`/realtime-audio` | 提交上游 `model`、Base64 `wav` 和 `key_index`。调用对应的上游识别路径，返回 `text` 和 `duration_ms`。 |
 | POST `/v0/management/ark-upstreams/:provider/refresh-quota` | 用绑定的管理凭据更新个人套餐和 AFP 窗口。响应的 `refresh.state` 表示本次尝试结果，顶层 `state` 表示当前快照状态。 |

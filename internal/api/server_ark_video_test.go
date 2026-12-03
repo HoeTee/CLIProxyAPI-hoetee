@@ -227,7 +227,6 @@ openai-compatibility:
 		configaccess.Register(&cfg.SDKConfig)
 		manager := coreauth.NewManager(nil, &coreauth.FillFirstSelector{}, nil)
 		var server *Server
-		var reload sync.RWMutex
 		applied := make(chan struct{}, 4)
 		registered := map[string]bool{}
 		apply := func(next *config.Config) {
@@ -258,8 +257,6 @@ openai-compatibility:
 		}
 		server = NewServer(cfg, manager, sdkaccess.NewManager(), path, WithLocalManagementPassword(admin),
 			WithUsageHistory(filepath.Join(dir, "usage.db")), WithConfigReloadHook(func(_ context.Context, next *config.Config) {
-				reload.Lock()
-				defer reload.Unlock()
 				server.UpdateClients(next)
 				apply(next)
 				applied <- struct{}{}
@@ -267,10 +264,6 @@ openai-compatibility:
 		apply(cfg)
 		// Only upstream rate and quota reads use the controlled transport.
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Publish the fixture config between HTTP requests. This still
-			// allows the task requests and upstream observations to overlap.
-			reload.RLock()
-			defer reload.RUnlock()
 			if strings.HasSuffix(r.URL.Path, "/refresh-quota") || strings.HasSuffix(r.URL.Path, "/sync-official-rates") {
 				r = r.WithContext(context.WithValue(r.Context(), "cliproxy.roundtripper", transport))
 			}

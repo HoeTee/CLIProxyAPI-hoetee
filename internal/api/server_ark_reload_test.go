@@ -63,7 +63,7 @@ openai-compatibility:
 	}
 	saved := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		saved <- request(http.MethodPatch, "/v0/management/openai-compatibility", `{"provider_id":"`+provider+`","expected_models":[],"value":{"models":[{"name":"doubao-seedream-5-0-260128","alias":"reload-image","operations":["image-generation"]}]}}`)
+		saved <- request(http.MethodPatch, "/v0/management/openai-compatibility", `{"provider_id":"`+provider+`","expected_models":[],"value":{"models":[{"name":"doubao-seedream-5.0-flash","alias":"reload-image","operations":["image-generation"]}]}}`)
 	}()
 	select {
 	case out := <-saved:
