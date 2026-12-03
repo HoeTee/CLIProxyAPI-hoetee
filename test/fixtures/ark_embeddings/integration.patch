@@ -735,10 +735,18 @@ index 97b05ff2e..8d1e29d2a 100644
  	// APIKeyEntries defines API keys with optional per-key proxy configuration.
  	APIKeyEntries []OpenAICompatibilityAPIKey `yaml:"api-key-entries,omitempty" json:"api-key-entries,omitempty"`
 diff --git a/internal/config/model_operations.go b/internal/config/model_operations.go
-index 12bb630b4..cf3ba3b09 100644
+index 12bb630b4..4dc9b9de2 100644
 --- a/internal/config/model_operations.go
 +++ b/internal/config/model_operations.go
-@@ -57,10 +57,37 @@ func (m OpenAICompatibilityModel) SupportsImages() bool {
+@@ -12,6 +12,7 @@ import (
+ 
+ type ModelOperation string
+ type ArkPlanSettings = arkplan.Settings
++type ArkPAYGSettings = arkplan.EmbeddingPAYGSettings
+ 
+ const (
+ 	OperationChat                 ModelOperation = "chat"
+@@ -57,10 +58,37 @@ func (m OpenAICompatibilityModel) SupportsImages() bool {
  
  func (cfg *Config) ValidateCompatibilityOperations() error {
  	accounts := map[string]bool{}
@@ -776,7 +784,7 @@ index 12bb630b4..cf3ba3b09 100644
  		if entry.ArkPlan != nil && !entry.Disabled {
  			if accounts[entry.ArkPlan.AccountID] {
  				return fmt.Errorf("Ark account %q has more than one active provider binding", entry.ArkPlan.AccountID)
-@@ -72,6 +99,24 @@ func (cfg *Config) ValidateCompatibilityOperations() error {
+@@ -72,6 +100,24 @@ func (cfg *Config) ValidateCompatibilityOperations() error {
  }
  
  func (p OpenAICompatibility) validateOperations() error {
@@ -996,6 +1004,18 @@ index 37bf4a7e0..9668ba296 100644
  		}
  		model := rewriteModelForAuth(route, auth)
  		_, keys := modelAliasLookupCandidates(model)
+diff --git a/sdk/config/config.go b/sdk/config/config.go
+index d6dff0d33..e6899d09f 100644
+--- a/sdk/config/config.go
++++ b/sdk/config/config.go
+@@ -41,6 +41,7 @@ type OpenAICompatibilityAPIKey = internalconfig.OpenAICompatibilityAPIKey
+ type OpenAICompatibilityModel = internalconfig.OpenAICompatibilityModel
+ type ModelOperation = internalconfig.ModelOperation
+ type ArkPlanSettings = internalconfig.ArkPlanSettings
++type ArkPAYGSettings = internalconfig.ArkPAYGSettings
+ 
+ type TLS = internalconfig.TLSConfig
+ 
 diff --git a/sdk/quotameter/pricing.go b/sdk/quotameter/pricing.go
 index 78582b2bd..d3c473f46 100644
 --- a/sdk/quotameter/pricing.go
