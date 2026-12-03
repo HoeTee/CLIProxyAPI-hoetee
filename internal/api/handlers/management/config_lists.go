@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -917,10 +918,11 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		RequestScopedErrors   *[]config.RequestScopedErrorRule    `json:"request-scoped-errors"`
 	}
 	var body struct {
-		ProviderID string             `json:"provider_id"`
-		Name       *string            `json:"name"`
-		Index      *int               `json:"index"`
-		Value      *openAICompatPatch `json:"value"`
+		ProviderID     string                             `json:"provider_id"`
+		Name           *string                            `json:"name"`
+		Index          *int                               `json:"index"`
+		ExpectedModels *[]config.OpenAICompatibilityModel `json:"expected_models"`
+		Value          *openAICompatPatch                 `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
 		c.JSON(400, gin.H{"error": "invalid body"})
@@ -952,6 +954,13 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	}
 
 	entry := h.cfg.OpenAICompatibility[targetIndex]
+	if body.ExpectedModels != nil && !slices.EqualFunc(entry.Models, *body.ExpectedModels,
+		func(current, expected config.OpenAICompatibilityModel) bool {
+			return reflect.DeepEqual(current, expected)
+		}) {
+		c.JSON(409, gin.H{"error": "models changed, reopen the editor before saving"})
+		return
+	}
 	if body.Value.Protocol != nil {
 		entry.Protocol = *body.Value.Protocol
 	}
@@ -983,6 +992,10 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	if body.Value.BaseURL != nil {
 		trimmed := strings.TrimSpace(*body.Value.BaseURL)
 		if trimmed == "" {
+			if h.cfg.OpenAICompatibility[targetIndex].Protocol == arkplan.Protocol || entry.Protocol == arkplan.Protocol {
+				c.JSON(400, gin.H{"error": "Ark requires a base URL"})
+				return
+			}
 			entries := slices.Clone(h.cfg.OpenAICompatibility)
 			h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, targetIndex, targetIndex+1))
 			return
@@ -1019,6 +1032,18 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if id := c.Query("provider_id"); id != "" {
+		idx := slices.IndexFunc(h.cfg.OpenAICompatibility, func(entry config.OpenAICompatibility) bool {
+			return entry.ProviderKey() == id
+		})
+		if idx < 0 {
+			c.JSON(404, gin.H{"error": "item not found"})
+			return
+		}
+		entries := slices.Clone(h.cfg.OpenAICompatibility)
+		h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, idx, idx+1))
+		return
+	}
 	if name := c.Query("name"); name != "" {
 		out := make([]config.OpenAICompatibility, 0, len(h.cfg.OpenAICompatibility))
 		for _, v := range h.cfg.OpenAICompatibility {

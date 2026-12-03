@@ -80,6 +80,7 @@ try {
         .find(el => el.getClientRects().length && !el.disabled &&
           [el.textContent.trim(), el.getAttribute("aria-label") || "", el.title || ""].some(text => ${pattern}.test(text)));
       if (!element) return false;
+      element.focus({preventScroll: true});
       element.click(); return true;
     })()`));
   const value = (selector, text) => evaluate(`
@@ -105,47 +106,108 @@ try {
   await call("Page.navigate", {url: gateway + "/management.html"});
   await login();
   await evaluate("location.hash = '/ai-providers'");
-  await click("button", /Add Ark Seedream|添加 Ark Seedream/i);
-  await until("Ark editor", () => evaluate("!!document.querySelector('form.console-provider-editor input[type=url]')"));
-  const editField = (label, text) => evaluate(`
-    (() => {
-      const row = Array.from(document.querySelectorAll("form.console-provider-editor label"))
-        .find(el => ${label}.test(el.textContent));
-      const element = row.querySelector("input,textarea");
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set.call(element, ${JSON.stringify(text)});
-      element.dispatchEvent(new Event("input", {bubbles: true}));
-    })()`);
-  await click("button", /^(取消|Cancel)$/i);
+  const readCompatibility = async () => {
+    const response = await fetch(gateway + "/v0/management/openai-compatibility", {headers: {authorization: "Bearer fixture-admin"}});
+    return (await response.json())["openai-compatibility"];
+  };
+  const closeSheet = () => click("[role=dialog] button", /^(取消|Cancel)$/i);
+  const selectArk = () => click("aside button", /Volcengine Ark|火山方舟 Ark/i);
+  const model = '[data-ark-model="design-seedream"]';
+  const fixture = "[data-ark-resources] section[aria-label='ark-fixture']";
+  await click("aside button", /OpenAI 兼容|OpenAI Compatible|OpenAI Compatibility/i);
+  await until("ordinary compatibility provider", () => evaluate(
+    "document.body.innerText.includes('ordinary-fixture') && !document.body.innerText.includes('ark-fixture')"));
+  await selectArk();
+  await until("Ark selected and models displayed in resource panel", () => evaluate(
+    '!!document.querySelector(' + JSON.stringify(model) + ') && /Volcengine Ark|火山方舟 Ark/.test(document.querySelector("aside button[aria-current=page]")?.textContent || "") && !document.body.innerText.includes("ordinary-fixture")'));
+  const assertNoTopCard = async () => {
+    if (!await evaluate(`!document.querySelector('section[aria-label="图片生成"],section[aria-label="Image generation"]') &&
+      !/Add Ark Seedream|添加 Ark Seedream/.test(document.body.innerText)`)) {
+      throw new Error("The retired image card is still present");
+    }
+  };
+  await assertNoTopCard();
+  await screenshot("ark-workbench-desktop");
   await click("button", /^(新建|New)$/i);
-  await until("create picker includes image generation", () => evaluate(
-    "/Image generation|图片生成/.test(document.querySelector('option[value=ark-agent-plan]')?.textContent || '')"));
+  await until("create picker includes Ark", () => evaluate(
+    "/Volcengine Ark|火山方舟 Ark/.test(document.querySelector('option[value=ark-agent-plan]')?.textContent || '')"));
   await value(".console-provider-picker select", "ark-agent-plan");
-  await until("Ark create form", () => evaluate("!!document.querySelector('form.console-provider-editor')"));
-  await click("button", /^(取消|Cancel)$/i);
-  await click("button", /^(编辑模型|Edit models)\s*·\s*ark-fixture$/i);
-  await until("Ark edit form", () => evaluate("!!document.querySelector('form.console-provider-editor')"));
+  await until("Ark create form", () => evaluate("!!document.querySelector('form.console-provider-editor input[type=url]')"));
+  await value("form.console-provider-editor > label:first-child input", "browser-empty-ark");
+  await value("form.console-provider-editor input[type=password]", "fixture-unused");
+  await value("form.console-provider-editor fieldset input", "browser-empty-plan");
+  await click("[role=dialog] button[type=submit]", /^(创建|Create)$/i);
+  await until("empty Ark connection saved", async () => (await readCompatibility()).some(entry =>
+    entry.name === "browser-empty-ark" && entry.protocol === "ark-agent-plan" && !entry.models?.length));
+  const newConnection = "[data-ark-resources] section[aria-label=browser-empty-ark]";
+  await click(newConnection + " button", /^(添加模型|Add model)$/i);
+  await until("Ark add-model editor", () => evaluate("!!document.querySelector('[data-ark-model-editor]')"));
+  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "browser-extra-seedream");
+  await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
+  await until("added model visible", () => evaluate("!!document.querySelector('[data-ark-model=browser-extra-seedream]')"));
+
+  await click(fixture + " button", /^(编辑连接|Edit connection)$/i);
+  await until("connection editor has its saved URL", () => evaluate(
+    "document.querySelector('form.console-provider-editor input[type=url]')?.value.includes('/api/plan/v3')"));
+  await closeSheet();
+  await until("connection sheet closes", () => evaluate("!document.querySelector('form.console-provider-editor')"));
+  await click(fixture + " button", /^(编辑连接|Edit connection)$/i);
+  await value("form.console-provider-editor input[type=number]", "300");
+  await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
+  await until("connection save preserves model and allocation", async () => (await readCompatibility()).some(entry =>
+    entry["provider-id"] === provider && entry.models[0].alias === "seedream" &&
+    entry["ark-plan"]["snapshot-ttl-seconds"] === 300 && entry["ark-plan"]["monthly-allocations"].designer === "600"));
+
+  await click(model + " button", /^(测试模型|Test model)$/i);
+  await until("Ark test sheet", () => evaluate("!!document.querySelector('[role=dialog] [data-ark-model-probe]')"));
   await click("button", /Check catalog|查询目录/i);
   await until("catalog rejects", () => evaluate("document.body.innerText.includes('HTTP 401')"));
-  await value("form.console-provider-editor section.console-form input", "fixture browser probe");
+  await value("[data-ark-model-probe] input", "fixture browser probe");
   await click("button", /Generate test image|测试生图/i);
   await until("separate catalog and generation states", () => evaluate(
-    "document.body.innerText.includes('HTTP 401') && document.body.innerText.includes('HTTP 200')"));
-  await editField(/原始模型|Upstream model/i, "doubao-seedream-5.0-flash");
-  await editField(/模型别名|Model alias/i, "browser-seedream");
-  await click("button[type=submit]", /^(保存|Save)$/i);
-  await until("model saved and read back", async () => {
-    const response = await fetch(gateway + "/v0/management/openai-compatibility", {headers: {authorization: "Bearer fixture-admin"}});
-    const records = (await response.json())["openai-compatibility"];
-    return records.some(entry => entry["provider-id"] === provider && entry.prefix === "design" &&
-      entry.models[0].alias === "browser-seedream" && entry.models[0].operations[0] === "image-generation");
-  });
+    "document.body.innerText.includes('HTTP 401') && document.body.innerText.includes('HTTP 200') && !!document.querySelector('[data-ark-model-probe] a[href=\"https://fixture.invalid/generated.png\"]')"));
+  await closeSheet();
+  await until("focus restored to model test", () => evaluate(
+    "document.activeElement?.closest('[data-ark-model]')?.dataset.arkModel === 'design-seedream'"));
+  await click(model + " button", /^(编辑模型|Edit model)$/i);
+  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "cancelled-seedream");
+  await closeSheet();
+  await click("button", /discard|放弃|丢弃/i);
+  await until("model changes discarded", () => evaluate("!document.querySelector('[data-ark-model-editor]')"));
+  if ((await readCompatibility()).find(entry => entry["provider-id"] === provider).models[0].alias !== "seedream") {
+    throw new Error("Cancelled alias was saved");
+  }
+  await click(model + " button", /^(编辑模型|Edit model)$/i);
+  await value("[data-ark-model-editor] > label:nth-of-type(3) input", "browser-seedream");
+  await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
+  await until("model saved and read back", async () => (await readCompatibility()).some(entry =>
+    entry["provider-id"] === provider && entry.prefix === "design" &&
+    entry.models[0].alias === "browser-seedream" && entry.models[0].operations[0] === "image-generation" &&
+    entry["api-key-entries"].length === 2 && entry["ark-plan"]["monthly-allocations"].designer === "600"));
   await until("saved public alias visible", () => evaluate("document.body.innerText.includes('design-browser-seedream')"));
-  await screenshot("upstream-image-entry");
-  await click("button", /^(编辑模型|Edit models)\s*·\s*ark-fixture$/i);
-  await click("a", /Manage AFP allocations|管理 AFP 分配/i);
+  await call("Emulation.setDeviceMetricsOverride", {width: 390, height: 844, deviceScaleFactor: 1, mobile: false});
+  await assertNoTopCard();
+  await evaluate("document.querySelector('[data-ark-model=design-browser-seedream]').scrollIntoView({block:'center'})");
+  await screenshot("ark-workbench-narrow");
+  await click('[data-ark-model="design-browser-seedream"] button', /^(编辑模型|Edit model)$/i);
+  await until("narrow Sheet and saved alias fit viewport", () => evaluate(`
+    (() => {
+      const dialog = document.querySelector('[role=dialog]');
+      const bounds = dialog?.getBoundingClientRect();
+      return bounds && bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.width >= 380 &&
+        [...dialog.querySelectorAll('input')].some(input => input.value === 'browser-seedream') &&
+        [...dialog.querySelectorAll('button[type=submit]')].some(button => button.getBoundingClientRect().bottom <= innerHeight + 1);
+    })()`));
+  await screenshot("ark-model-sheet-narrow");
+  await closeSheet();
+  await call("Emulation.setDeviceMetricsOverride", {width: 1280, height: 960, deviceScaleFactor: 1, mobile: false});
+  await click(fixture + " a", /Manage AFP allocations|管理 AFP 分配/i);
   await until("Ark quotas", () => evaluate("document.querySelector('[data-ark-snapshot]')?.dataset.arkSnapshot === 'fresh'"));
   await until("Ark quota and rate", () => evaluate(
     "document.body.innerText.includes('60 AFP') && /12,?000/.test(document.body.innerText)"));
+  await click("button", /^(同步官方费率|Sync official rates)$/i);
+  await until("official rate sync from quotas", () => evaluate(
+    "/官方费率已同步|Official rates synchronized/.test(document.body.innerText)"));
   await click("button", /^(刷新额度|Refresh quota)$/i);
   await until("manual refresh succeeded", () => evaluate("/This refresh succeeded|本次刷新成功/.test(document.body.innerText)"));
   const snapshot = await evaluate("document.querySelector('[data-ark-snapshot]').textContent");
@@ -196,7 +258,18 @@ try {
   if (image.status !== 200 || !(await image.text()).includes("https://fixture.invalid/generated.png")) {
     throw new Error("The public alias did not generate an image after the allocation save");
   }
-  console.log("Management displayed the Seedream image entry, saved design-browser-seedream, retained the fresh snapshot through HTTP 401, and applied zero, unset, and fractional AFP to the next public request.");
+  console.log("Ark Workbench passed desktop and narrow checks, catalog rejection and independent inference, model cancel and save, retained quota after HTTP 401, and one public alias generation.");
+  // The report queries send their cutoff to the gateway at whole-second precision.
+  const requestSecond = Math.floor(Date.now() / 1000);
+  await until("report cutoff includes the request", () => Math.floor(Date.now() / 1000) > requestSecond);
+  const historyPath = "/usage-history?provider=" + encodeURIComponent(provider) + "&tenant=studio&metric=charged";
+  await evaluate("location.hash = " + JSON.stringify(historyPath));
+  await until("usage history displays the designer's AFP", () => evaluate(`
+    [...document.querySelectorAll('.tenant-rank-row')].some(row =>
+      row.textContent.includes('designer') && row.textContent.includes('60 AFP'))`));
+  await evaluate("document.querySelector('.tenant-rank-row').scrollIntoView({block:'center'})");
+  await screenshot("ark-usage-history");
+  console.log("Usage History displays the designer's 60 AFP under the same provider and tenant.");
   await call("Page.navigate", {url: "about:blank"});
 
   dashboard = spawn(process.env.PYTHON_BIN || "python", ["-c", startDashboard], {

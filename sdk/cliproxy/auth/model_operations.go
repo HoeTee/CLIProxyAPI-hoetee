@@ -16,24 +16,20 @@ func (m *Manager) withModelOperation(ctx context.Context, req cliproxyexecutor.R
 	if m.HomeEnabled() {
 		return ctx
 	}
-	operation := config.OperationChat
-	if opts.SourceFormat.String() == "openai-image" {
-		operation = config.OperationImageGeneration
-		if strings.HasSuffix(stringMetadataValue(opts.Metadata, cliproxyexecutor.RequestPathMetadataKey), "/edits") {
-			operation = config.OperationImageEdit
-		}
-	}
+	operation := config.CompatibilityRequestOperation(opts.SourceFormat.String(),
+		stringMetadataValue(opts.Metadata, cliproxyexecutor.RequestPathMetadataKey))
+	legacy := operation == config.OperationChat || operation == config.OperationImageGeneration || operation == config.OperationImageEdit
 	route := authSelectionModelFromOptions(opts, req.Model)
 	check := modelOperationCheck(func(auth *Auth, upstream string) bool {
 		if !isConfiguredOpenAICompatAuth(auth) {
-			return true
+			return legacy
 		}
 		entry := resolveOpenAICompatConfigForAuth(m.loadAPIKeyModelRouting().config, auth, auth.Attributes["provider_key"], auth.Attributes["compat_name"])
 		if entry == nil {
-			return auth.AuthSourceKind() != AuthSourceConfig
+			return legacy && auth.AuthSourceKind() != AuthSourceConfig
 		}
 		if len(entry.Models) == 0 {
-			return operation == config.OperationChat
+			return entry.ArkPlan == nil && operation == config.OperationChat
 		}
 		model := rewriteModelForAuth(route, auth)
 		_, keys := modelAliasLookupCandidates(model)

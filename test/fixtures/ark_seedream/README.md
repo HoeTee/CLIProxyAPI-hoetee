@@ -16,6 +16,6 @@ go test ./internal/api -run '^TestArkSeedreamGateway$' -count=1 -v
 Remove-Item Env:ARK_BROWSER_VERIFY
 ```
 
-All servers bind to independent loopback ports. The fixture uses a temporary config and SQLite database and controls all Ark and rate responses. The browser edits the Seedream alias, saves exact AFP allocations, and calls the public image route with the saved alias. It checks catalog rejection, successful generation, and manual refresh failure with a retained quota snapshot. The gateway and dashboard check a single 60 AFP charge. Set `ARK_EVIDENCE_DIR` to an existing absolute directory to keep browser screenshots.
+All servers bind to independent loopback ports. The fixture uses a temporary config and SQLite database and controls all Ark and rate responses. The browser opens Volcengine Ark from API Upstreams at desktop and phone widths, creates a connection and model, tests a saved Seedream model, and verifies cancel, focus, save, and readback. It checks catalog rejection, successful generation, a manual rate sync, and quota refresh failure with a retained snapshot. It saves exact AFP allocations and calls the public image route with the saved alias. The gateway and dashboard check a single 60 AFP charge. Set `ARK_EVIDENCE_DIR` to an existing absolute directory to keep browser screenshots.
 
 The signed management requests use a fixture transport. Live Ark image inference and quota reads require separate credentials and verification.

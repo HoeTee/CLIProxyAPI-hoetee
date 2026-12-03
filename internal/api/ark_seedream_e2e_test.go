@@ -53,6 +53,13 @@ func TestArkSeedreamGateway(t *testing.T) {
 		case "/api/plan/v3/models":
 			catalogs.Add(1)
 			http.Error(w, "catalog forbidden", http.StatusUnauthorized)
+		case "/compat/v1/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer fixture-compat" {
+				t.Error("compatibility chat did not use its own credential")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture chat"},"finish_reason":"stop"}]}`)
 		case "/api/plan/v3/images/generations":
 			calls.Add(1)
 			body, _ := io.ReadAll(r.Body)
@@ -101,6 +108,7 @@ clients:
   - {id: outsider, api-key: fixture-outsider, tenant-id: elsewhere, allowed-providers: [codex]}
   - {id: neighbor, api-key: fixture-neighbor, tenant-id: elsewhere, allowed-providers: [%s]}
   - {id: race, api-key: fixture-race, tenant-id: studio, allowed-providers: [%s]}
+  - {id: ordinary, api-key: fixture-ordinary, tenant-id: elsewhere, allowed-providers: [openai-compatible-ordinary-fixture]}
 tenants:
   - {id: studio, name: Studio}
   - {id: elsewhere, name: Elsewhere}
@@ -116,6 +124,11 @@ usage-board:
 	initial += "\nopenai-compatibility:\n  - " + strings.ReplaceAll(entry, "\n", "") + "\n"
 	otherEntry := strings.NewReplacer("ark-fixture", "other-ark", "\"design\"", "\"other\"", "fixture-large", "other-large").Replace(entry)
 	initial += "  - " + strings.ReplaceAll(otherEntry, "\n", "") + "\n"
+	initial += fmt.Sprintf(`  - name: ordinary-fixture
+    base-url: %q
+    api-key-entries: [{api-key: fixture-compat}]
+    models: [{name: fixture-chat, alias: ordinary-chat}]
+`, upstream.URL+"/compat/v1")
 	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +168,11 @@ usage-board:
 				if entry.Prefix != "" {
 					name = entry.Prefix + "-" + name
 				}
-				models = append(models, &registry.ModelInfo{ID: name, Type: registry.OpenAIImageModelType, Object: "model"})
+				modelType := "openai"
+				if model.SupportsImages() {
+					modelType = registry.OpenAIImageModelType
+				}
+				models = append(models, &registry.ModelInfo{ID: name, Type: modelType, Object: "model"})
 			}
 			registry.GetGlobalRegistry().RegisterClient(credential.ID, credential.Provider, models)
 			if !registered[credential.ID] {
@@ -216,6 +233,14 @@ usage-board:
 	patch := fmt.Sprintf(`{"name":"ark-fixture","value":%s}`, entry)
 	has(get(mgmt+"/openai-compatibility", localPassword), 200, `"operations":["image-generation"]`)
 	has(get(mgmt+"/provider-overview", localPassword), 200, `"unit":"AFP"`)
+	has(post("/v1/chat/completions", "fixture-designer", `{"model":"ordinary-chat","messages":[{"role":"user","content":"hello"}]}`),
+		403, "provider_not_allowed")
+	has(post("/v1/chat/completions", "fixture-ordinary", `{"model":"ordinary-chat","messages":[{"role":"user","content":"hello"}]}`),
+		200, "fixture chat")
+	has(post(probe+"/speech", localPassword, `{}`), 400, "unsupported Ark upstream operation")
+	has(post("/v1/embeddings", "fixture-designer", `{}`), 404, "")
+	has(post("/v1/video/tasks", "fixture-designer", `{}`), 404, "")
+	has(post("/v1/audio/speech", "fixture-designer", `{}`), 404, "")
 	has(post(probe+"/catalog", localPassword, `{"key_index":1}`), 200, `"status":401`)
 	has(post(probe+"/image-generation", localPassword, fmt.Sprintf(`{"model":%q,"prompt":"probe","key_index":1}`, arkplan.Model)), 200, `"status":200`)
 	if catalogs.Load() != 1 || calls.Load() != 1 {
@@ -292,6 +317,12 @@ usage-board:
 	has(change(alloc, localPassword, `{"expected_allocation":null,"allocation":"0.0000000001"}`), 400, "up to nine fractional digits")
 	has(change(alloc, localPassword, `{"expected_allocation":null,"allocation":"60.000000001"}`), 200, `"allocation":"60.000000001"`)
 	has(change(mgmt+"/openai-compatibility", localPassword, patch), 200, "ok")
+	has(change(mgmt+"/openai-compatibility", localPassword,
+		fmt.Sprintf(`{"provider_id":%q,"expected_models":[],"value":{"models":[]}}`, provider)), 409, "models changed")
+	has(change(mgmt+"/openai-compatibility", localPassword,
+		fmt.Sprintf(`{"provider_id":%q,"value":{"base-url":""}}`, provider)), 400, "Ark requires a base URL")
+	has(change(mgmt+"/openai-compatibility", localPassword,
+		fmt.Sprintf(`{"provider_id":%q,"value":{"models":[{"name":%q,"operations":["embeddings"]}]}}`, provider, arkplan.Model)), 400, "unsupported operation")
 	has(get(probe, localPassword), 200, `"designer":"60.000000001"`)
 	has(get(mgmt+"/ark-upstreams/"+second, localPassword), 200, `"designer":"600"`)
 	has(generate("fixture-neighbor", "provider deny"), 403, "provider_not_allowed")
@@ -340,7 +371,7 @@ usage-board:
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			if strings.HasSuffix(req.URL.Path, "/refresh-quota") {
+			if strings.HasSuffix(req.URL.Path, "/refresh-quota") || strings.HasSuffix(req.URL.Path, "/sync-official-rates") {
 				req = req.WithContext(context.WithValue(req.Context(), "cliproxy.roundtripper", client.Transport))
 			}
 			server.Handler().ServeHTTP(w, req)

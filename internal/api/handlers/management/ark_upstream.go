@@ -18,6 +18,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+	"github.com/tidwall/gjson"
 )
 
 func arkProvider(cfg *config.Config, id string) *config.OpenAICompatibility {
@@ -283,6 +284,7 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 	}
 	defer func() { _ = resp.Body.Close() }()
 	state := "upstream_error"
+	result := gin.H{"status": resp.StatusCode}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		state = "authentication_error"
@@ -296,14 +298,30 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 			if isImage {
 				if count, err := arkplan.CountOutputs(raw); err == nil && count == 1 {
 					state = "available"
+					for _, image := range gjson.GetBytes(raw, "data").Array() {
+						if url := image.Get("url").String(); url != "" {
+							result["image_url"] = url
+							break
+						}
+					}
 				}
 			} else {
 				var catalog struct{ Data *[]struct{ ID string } }
 				if json.Unmarshal(raw, &catalog) == nil && catalog.Data != nil {
 					state = "available"
+					models := make([]string, 0)
+					seen := make(map[string]bool)
+					for _, model := range *catalog.Data {
+						if id := strings.TrimSpace(model.ID); id != "" && !seen[id] {
+							models = append(models, id)
+							seen[id] = true
+						}
+					}
+					result["models"] = models
 				}
 			}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"state": state, "status": resp.StatusCode})
+	result["state"] = state
+	c.JSON(http.StatusOK, result)
 }

@@ -47,7 +47,7 @@ curl -NsS -X POST "$BASE_URL/v1/responses" \
 
 ### 火山方舟 Agent Plan
 
-在「API 上游配置 → 图片生成」添加 Ark Seedream，或编辑现有 Ark 供应商。填写个人版 Large 的专属 Base URL `https://ark.cn-beijing.volces.com/api/plan/v3` 和套餐 API Key。手填上游模型 `doubao-seedream-5.0-flash`，操作为 `image-generation`。例如前缀 `design` 和别名 `seedream` 发布 `design-seedream`。其他兼容供应商可在 `operations` 配置 `chat`、`image-generation` 和 `image-edit`。省略操作时，`image: true` 启用生成与编辑，其余模型启用聊天。
+在「API 上游配置 → 火山方舟 Ark」添加或编辑 Ark 连接。填写个人版 Large 的专属 Base URL `https://ark.cn-beijing.volces.com/api/plan/v3` 和套餐 API Key。在连接下添加上游模型 `doubao-seedream-5.0-flash`，操作为 `image-generation`。例如前缀 `design` 和别名 `seedream` 发布 `design-seedream`。在模型行可编辑别名或测试生图。其他兼容供应商可在 `operations` 配置 `chat`、`image-generation` 和 `image-edit`。省略操作时，`image: true` 启用生成与编辑，其余模型启用聊天。
 
 用户需要该供应商的调用权限及月度 AFP 分配。在「额度与分配」选择相应 Ark 供应商，按租户或用户查找并保存分配。留空会清除分配，0 AFP 会保留为已分配。保存后的 `ark-plan.monthly-allocations` 是准入来源，按北京时间自然月计算。上游配置页负责账号绑定和凭据。通过 `access-key-env` 和 `secret-key-env` 引用同一账号的只读管理凭据。
 
@@ -64,11 +64,11 @@ curl -sS "$BASE_URL/v1/images/generations" \
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| POST、GET、PATCH `/v0/management/openai-compatibility` | 新增、读取和编辑 API 上游。PATCH 支持稳定 ID `{"provider_id":"openai-compatible-ark","value":{...}}`，也兼容按原名称定位。上游写入保留现存 AFP 分配。 |
+| POST、GET、PATCH、DELETE `/v0/management/openai-compatibility` | 新增、读取、编辑和删除 API 上游。PATCH 支持稳定 ID `{"provider_id":"openai-compatible-ark","value":{...}}`，也兼容按原名称定位。模型编辑提交读取时的 `expected_models` 和 `value.models`，模型列表变动时返回 409。DELETE 可用 `provider_id` 查询参数定位。上游写入保留现存 AFP 分配。 |
 | GET `/v0/management/ark-upstreams/:provider` | 读取观测、快照状态、最近刷新结果、分配和当前有效费率。`:provider` 使用提供商概览返回的 ID。 |
 | PATCH `/v0/management/ark-upstreams/:provider/allocations/:client` | 提交 `{"expected_allocation":null,"allocation":"120.000000001"}` 保存精确到九位小数的 AFP 分配。两个字段都必填，可用 `null` 表示未分配。当前值与期望值不同时返回 409。 |
-| POST `/v0/management/ark-upstreams/:provider/catalog` | 提交 `{"key_index":0}` 测试上游目录，分别返回上游 HTTP 状态和测试状态。 |
-| POST `/v0/management/ark-upstreams/:provider/image-generation` | 提交 `model`（上游名）、`prompt` 和 `key_index` 测试上游实际生图。管理测试直接消耗套餐 AFP，客户历史记录来自公开生图接口。 |
+| POST `/v0/management/ark-upstreams/:provider/catalog` | 提交 `{"key_index":0}` 测试上游目录，分别返回上游 HTTP 状态和测试状态。目录可读时返回 `models`。 |
+| POST `/v0/management/ark-upstreams/:provider/image-generation` | 提交 `model`（上游名）、`prompt` 和 `key_index` 测试上游实际生图。成功时返回 `image_url`。管理测试直接消耗套餐 AFP，客户历史记录来自公开生图接口。 |
 | POST `/v0/management/ark-upstreams/:provider/refresh-quota` | 用绑定的管理凭据更新个人套餐和 AFP 窗口。响应的 `refresh.state` 表示本次尝试结果，顶层 `state` 表示当前快照状态。 |
 | POST `/v0/management/ark-upstreams/:provider/sync-official-rates` | 手动核验并发布当前官方费率，和启动及每 24 小时检查共用同一流程。 |
 

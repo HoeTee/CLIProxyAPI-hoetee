@@ -16,7 +16,7 @@ Open Ark quotas by stable provider ID. Give the quota page a dedicated authentic
 
 Compatibility provider writes and the raw management YAML editor carry forward the current allocation map for matching provider IDs. New providers start with no allocation through these management routes. An existing YAML installation still loads its allocation map at startup. User removal also deletes the user's allocations.
 
-Use API upstream configuration for the account binding, credentials, model names, and public aliases. Existing Ark records retain their ID and use the same editor from the Image generation section. A regular compatibility record needs a separate Ark provider to use the dedicated protocol and credentials.
+Use API Upstreams for the account binding, credentials, model names, and public aliases. Existing Ark records retain their ID and appear under Volcengine Ark. A regular compatibility record needs a separate Ark provider to use the dedicated protocol and credentials. [Ark workbench](0018-manage-ark-models-in-the-provider-workbench.md)
 
 Present the last successful quota observation and the last refresh result separately. The daily and monthly upstream windows apply to image admission. Weekly and five-hour windows are reference values. Local allocations use calendar months in Asia/Shanghai. Manual reads and background renewal use the same per-account refresh and the same expiry policy.
 

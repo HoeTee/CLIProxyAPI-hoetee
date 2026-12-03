@@ -20,5 +20,6 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0015](0015-meter-ark-seedream-afp.md) | Meter Ark Seedream image generation in AFP | Accepted | 2026-12-02 |
 | [0016](0016-render-console-branding-with-the-document.md) | Render console branding with the document | Accepted | 2026-12-03 |
 | [0017](0017-edit-ark-allocations-in-quota-console.md) | Edit Ark allocations in Quotas and allocations | Accepted | 2026-12-03 |
+| [0018](0018-manage-ark-models-in-the-provider-workbench.md) | Manage Ark models in the provider workbench | Accepted | 2026-12-03 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

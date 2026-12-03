@@ -10,7 +10,7 @@ Ark Agent Plan uses a dedicated inference API key and base URL. The personal Lar
 
 ## Decision
 
-Add an explicit `ark-agent-plan` protocol to API upstreams. Operators bind the inference keys and management environment variables to one stable account ID and configure the upstream Seedream model and its public alias. Both management APIs must identify a consistent personal Large plan. The operator supplies the association between the inference keys and that same account's read-only AK/SK. Store catalog and generation test results independently in the provider details view.
+Add an explicit `ark-agent-plan` protocol to API upstreams. Operators bind the inference keys and management environment variables to one stable account ID and configure the upstream Seedream model and its public alias. Both management APIs must identify a consistent personal Large plan. The operator supplies the association between the inference keys and that same account's read-only AK/SK. Report catalog and generation tests independently in the model Sheet.
 
 Filter compatible model candidates by public model and operation before selecting a credential. Check the actual upstream model again for each attempt. Legacy entries without operations default to chat and `image: true` enables generation and editing. Ark accepts synchronous text-to-image requests for one URL image, with sequential generation disabled.
 

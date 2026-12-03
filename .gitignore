@@ -34,6 +34,7 @@ docs/*
 !docs/tenant-usage.md
 !docs/api-reference_CN.md
 !docs/deepseek-extractor_CN.md
+!docs/ark-adapter-development.md
 !docs/adr/
 AGENTS.md
 CLAUDE.md

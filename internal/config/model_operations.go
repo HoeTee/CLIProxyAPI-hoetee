@@ -14,10 +14,32 @@ type ModelOperation string
 type ArkPlanSettings = arkplan.Settings
 
 const (
-	OperationChat            ModelOperation = "chat"
-	OperationImageGeneration ModelOperation = "image-generation"
-	OperationImageEdit       ModelOperation = "image-edit"
+	OperationChat                 ModelOperation = "chat"
+	OperationImageGeneration      ModelOperation = "image-generation"
+	OperationImageEdit            ModelOperation = "image-edit"
+	OperationEmbeddings           ModelOperation = "embeddings"
+	OperationMultimodalEmbeddings ModelOperation = "multimodal-embeddings"
+	OperationVideoGeneration      ModelOperation = "video-generation"
+	OperationSpeech               ModelOperation = "speech"
+	OperationTranscription        ModelOperation = "transcription"
+	OperationRealtimeAudio        ModelOperation = "realtime-audio"
 )
+
+// CompatibilityRequestOperation maps gateway-owned source formats to model operations.
+func CompatibilityRequestOperation(source, path string) ModelOperation {
+	switch source {
+	case "openai-image":
+		if strings.HasSuffix(path, "/edits") {
+			return OperationImageEdit
+		}
+		return OperationImageGeneration
+	case string(OperationEmbeddings), string(OperationMultimodalEmbeddings), string(OperationVideoGeneration),
+		string(OperationSpeech), string(OperationTranscription), string(OperationRealtimeAudio):
+		return ModelOperation(source)
+	default:
+		return OperationChat
+	}
+}
 
 func (m OpenAICompatibilityModel) SupportsOperation(operation ModelOperation) bool {
 	if len(m.Operations) > 0 {
@@ -63,9 +85,6 @@ func (p OpenAICompatibility) validateOperations() error {
 	} else if p.ArkPlan != nil {
 		return fmt.Errorf("ark-plan requires the ark-agent-plan protocol")
 	}
-	if p.Protocol == arkplan.Protocol && len(p.Models) == 0 {
-		return fmt.Errorf("Ark requires a manually configured Seedream model")
-	}
 	for _, model := range p.Models {
 		for _, op := range model.Operations {
 			switch op {
@@ -74,9 +93,11 @@ func (p OpenAICompatibility) validateOperations() error {
 				return fmt.Errorf("model %q has unsupported operation %q", model.Name, op)
 			}
 		}
-		if p.Protocol == arkplan.Protocol && (model.Name != arkplan.Model ||
-			!model.SupportsOperation(OperationImageGeneration) || model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat)) {
-			return fmt.Errorf("Ark requires %s with image-generation only", arkplan.Model)
+		if p.Protocol == arkplan.Protocol {
+			if model.Name != arkplan.Model || !model.SupportsOperation(OperationImageGeneration) ||
+				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) {
+				return fmt.Errorf("Ark requires %s with image-generation only", arkplan.Model)
+			}
 		}
 	}
 	return nil

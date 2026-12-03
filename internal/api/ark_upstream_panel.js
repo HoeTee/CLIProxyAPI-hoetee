@@ -36,26 +36,31 @@ function CompatibilityOperationSelect({model, disabled, onChange}) {
       " ", arkText(en, zh))));
 }
 
-function UpstreamImageEntry({groups, onCreate, onEdit, disabled}) {
-  useConsoleLocale();
-  const create = y.createElement;
-  const compatible = groups.find(group => group.id === "openaiCompatibility")?.resources || [];
-  const imageResources = compatible.filter(resource => resource.raw?.protocol === arkProtocol ||
-    resource.raw?.models?.some(model => modelOperations(model).some(operation => operation !== "chat")));
-  return create(PanelSection, {title: arkText("Image generation", "图片生成"),
-    action: create("button", {type: "button", className: "console-button", disabled, onClick: onCreate},
-      arkText("Add Ark Seedream", "添加 Ark Seedream"))},
-    imageResources.length > 0 && create("ul", null, imageResources.map(resource =>
-      create("li", {key: resource.id},
-        create("button", {type: "button", className: "console-button", disabled, onClick: () => onEdit(resource)},
-          arkText("Edit models", "编辑模型") + " · " + resource.raw.name),
-        resource.raw.models?.map((model, index) => modelOperations(model).some(operation => operation !== "chat") &&
-          create("p", {key: index, className: "console-help"},
-            [modelPublicName(resource.raw.prefix, model), model.name].filter((value, i, all) => value && all.indexOf(value) === i).join(" · "),
-            " · ", create(CompatibilityOperationLabel, {model})))))),
-    create(PanelNote, null, arkText(
-      "Image editing is available on compatible upstreams that support it. Embeddings, video, and speech have no configuration entry here.",
-      "图片编辑适用于支持该接口的兼容上游。向量、视频和语音暂未开放配置入口。")));
+function arkFamilyName() {
+  return arkText("Volcengine Ark", "火山方舟 Ark");
+}
+
+function providerFamilyName(id, translate) {
+  return id === arkProtocol ? arkFamilyName() : translate("providersPage.providerNames." + id);
+}
+
+function arkSheetTitle({mode, modelIndex}) {
+  if (modelIndex === -1) return arkText("Add Ark model", "添加 Ark 模型");
+  if (modelIndex !== undefined) return mode === "detail" ? arkText("Test Ark model", "测试 Ark 模型") :
+    arkText("Edit Ark model", "编辑 Ark 模型");
+  return mode === "create" ? arkText("Add Ark connection", "添加 Ark 连接") : arkText("Edit Ark connection", "编辑 Ark 连接");
+}
+
+function upstreamWorkbenchGroups(groups) {
+  return groups.flatMap(group => {
+    if (group.id !== "openaiCompatibility") return [group];
+    const ark = group.resources.filter(resource => resource.raw.protocol === arkProtocol)
+      .map(resource => ({...resource, id: resource.raw.providerID || resource.id}));
+    return [
+      {...group, resources: group.resources.filter(resource => resource.raw.protocol !== arkProtocol)},
+      {id: arkProtocol, resources: ark},
+    ];
+  });
 }
 
 function modelPublicName(prefix, model) {
@@ -66,14 +71,70 @@ function arkQuotaLink(id) {
   return "/quota?" + new URLSearchParams({provider: id});
 }
 
-function ArkUpstreamEditor({resource, formId, mutating, onSubmit, onDirtyChange}) {
+const arkOperations = [{
+  id: "image-generation", family: "image", label: () => arkText("Image generation", "图片生成"),
+  familyLabel: () => arkText("Image", "图片"), model: arkModel,
+  Probe: ArkImageProbe,
+}];
+
+function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDelete, onToggle}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  const [family, setFamily] = y.useState("");
+  const families = new Map(arkOperations.map(item => [item.family, item.familyLabel()]));
+  return create("div", {className: "console-form ark-resources", "data-ark-resources": true},
+    create("div", {className: "console-toolbar"},
+      create("button", {type: "button", className: "btn", disabled, onClick: onCreate},
+        arkText("Add Ark connection", "添加 Ark 连接")),
+      resources.length > 0 && create("label", {className: "console-field"}, arkText("Capability", "能力"),
+        create("select", {className: "input", value: family, onChange: event => setFamily(event.target.value)},
+          create("option", {value: ""}, arkText("All capabilities", "全部能力")),
+          [...families].map(([id, label]) => create("option", {key: id, value: id}, label))))),
+    resources.length === 0 && create(PanelNote, null, arkText("No Ark connections to display.", "没有可显示的 Ark 连接。")),
+    resources.map(resource => create(ArkConnectionResources, {key: resource.id, resource, family, disabled, onEdit, onModel, onDelete, onToggle})));
+}
+
+function ArkConnectionResources({resource, family, disabled, onEdit, onModel, onDelete, onToggle}) {
+  const create = y.createElement;
+  const {raw: entry} = resource;
+  const {data} = usePanelRead("/ark-upstreams/" + encodeURIComponent(resource.id), !!entry.providerID && !entry.disabled);
+  const action = (label, run, blocked = false) => create("button", {type: "button", className: "btn",
+    disabled: disabled || blocked, onClick: run}, label);
+  return create(PanelSection, {title: entry.name,
+    action: create("div", {className: "console-toolbar"},
+      action(arkText("Edit connection", "编辑连接"), () => onEdit(resource)),
+      action(arkText("Add model", "添加模型"), () => onModel(resource, -1, "edit")),
+      action(entry.disabled ? arkText("Enable", "启用") : arkText("Disable", "停用"), () => onToggle(resource, !entry.disabled)),
+      action(arkText("Delete connection", "删除连接"), () => onDelete(resource)))},
+    create("div", {className: "console-toolbar"},
+      create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") : arkText("Enabled", "已启用")),
+      entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, arkText("Manage AFP allocations", "管理 AFP 分配"))),
+    !entry.arkModels?.length && create(PanelNote, null, arkText("No models configured.", "尚未配置模型。")),
+    entry.arkModels?.map((model, index) => {
+      const operations = arkOperations.filter(operation => (!family || operation.family === family) &&
+        modelOperations(model).includes(operation.id));
+      if (!operations.length) return null;
+      const image = operations.some(operation => operation.id === "image-generation");
+      return create("div", {key: index, className: "ark-model-row", "data-ark-model": modelPublicName(entry.prefix, model)},
+        create("div", null,
+          create("strong", null, modelPublicName(entry.prefix, model)),
+          create("div", {className: "console-help"}, consoleText("providers.rawModel") + " " + model.name),
+          create("div", {className: "console-help"}, operations.map(operation => operation.label()).join(" · "))),
+        create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") :
+          image && data ? arkRateText(data.rate) : arkText("Configured", "已配置")),
+        create("div", {className: "console-toolbar"},
+          action(arkText("Edit model", "编辑模型"), () => onModel(resource, index, "edit")),
+          action(arkText("Test model", "测试模型"), () => onModel(resource, index, "detail"), entry.disabled)));
+    }));
+}
+
+function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChange}) {
   useConsoleLocale();
   const create = y.createElement;
   const saved = resource?.raw;
   const plan = saved?.arkPlan;
   const [initial] = y.useState(() => ({
     name: saved?.name || "", base: saved?.baseUrl || arkBaseURL, prefix: saved?.prefix || "",
-    models: saved?.models?.length ? saved.models : [{name: arkModel, alias: ""}],
     disabled: saved?.disabled || false, account: plan?.["account-id"] || "",
     accessEnv: plan?.["access-key-env"] || "", secretEnv: plan?.["secret-key-env"] || "",
     unknown: plan?.["unknown-quota"] || "deny", ttl: plan?.["snapshot-ttl-seconds"] || "",
@@ -84,8 +145,6 @@ function ArkUpstreamEditor({resource, formId, mutating, onSubmit, onDirtyChange}
   const dirty = draft !== initial;
   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   const set = (key, value) => setDraft(old => ({...old, [key]: value}));
-  const setModel = (index, field, value) => setDraft(old => ({...old,
-    models: old.models.map((model, i) => i === index ? {...model, [field]: value} : model)}));
   const input = (key, title, props = {}) => create("label", {className: "console-field"},
     title, create("input", {className: "input", value: draft[key], disabled: mutating,
       onChange: event => set(key, event.target.value), ...props}));
@@ -97,89 +156,114 @@ function ArkUpstreamEditor({resource, formId, mutating, onSubmit, onDirtyChange}
         protocol: arkProtocol, name: draft.name, prefix: draft.prefix, disabled: draft.disabled,
         "base-url": draft.base,
         "api-key-entries": draft.keys.map(key => ({"api-key": key.apiKey, "proxy-url": key.proxyUrl, weight: key.weight})),
-        models: draft.models.map(({testModel, ...model}) => ({...model, "test-model": testModel,
-          name: model.name.trim(), alias: model.alias?.trim(), operations: ["image-generation"]})),
         "ark-plan": {
           "account-id": draft.account, "access-key-env": draft.accessEnv, "secret-key-env": draft.secretEnv,
           "unknown-quota": draft.unknown, "snapshot-ttl-seconds": Number(draft.ttl),
         },
       });
     } catch (error) {
-      setError(error.message || arkText("Could not save provider", "保存提供商失败"));
+      setError(error.message || arkText("Could not save connection", "保存连接失败"));
     }
   };
   return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit},
-    create("div", {className: "console-toolbar"}, "Ark Agent Plan · Personal Large"),
-    input("name", arkText("Provider name", "提供商名称"), {required: true}),
+    input("name", arkText("Connection name", "连接名称"), {required: true}),
     input("base", "Base URL", {required: true, type: "url"}),
     input("prefix", consoleText("providers.prefix")),
-    ...draft.keys.map((key, index) => create("label", {className: "console-field", key: index},
-      arkText("Agent Plan API key", "Agent Plan 专属 API Key") + " " + (index + 1),
-      create("input", {className: "input", type: "password", value: key.apiKey, required: true, disabled: mutating,
-        autoComplete: "new-password", onChange: event => {
-          const value = event.target.value;
-          setDraft(old => ({...old, keys: old.keys.map((key, i) => i === index ? {...key, apiKey: value} : key)}));
-        }}),
+    ...draft.keys.map((key, index) => create("div", {className: "console-form", key: index},
+      create("label", {className: "console-field"}, arkText("Agent Plan API key", "Agent Plan 专属 API Key") + " " + (index + 1),
+        create("input", {className: "input", type: "password", value: key.apiKey, required: true, disabled: mutating,
+          autoComplete: "new-password", onChange: event => {
+            const value = event.target.value;
+            setDraft(old => ({...old, keys: old.keys.map((key, i) => i === index ? {...key, apiKey: value} : key)}));
+          }})),
       draft.keys.length > 1 && create("button", {type: "button", className: "btn", disabled: mutating,
         onClick: () => set("keys", draft.keys.filter((_, i) => i !== index))}, arkText("Remove key", "移除凭据")))),
     create("button", {type: "button", className: "btn", disabled: mutating,
       onClick: () => set("keys", [...draft.keys, {apiKey: ""}])}, arkText("Add key", "添加凭据")),
     create("fieldset", {className: "console-form"},
-      create("legend", null, arkText("Image generation", "图片生成")),
-      draft.models.map((model, index) => create("div", {className: "console-form", key: index},
-        ...[["name", consoleText("providers.rawModel")], ["alias", arkText("Model alias", "模型别名")]].map(([key, title]) =>
-          create("label", {key, className: "console-field"}, title,
-            create("input", {className: "input", value: model[key] || "", disabled: mutating, required: key === "name",
-              onChange: event => setModel(index, key, event.target.value)}))),
-        create("p", {className: "console-help"}, consoleText("providers.publicModel") + " " + modelPublicName(draft.prefix, model)),
-        draft.models.length > 1 && create("button", {type: "button", className: "btn", disabled: mutating,
-          onClick: () => set("models", draft.models.filter((_, i) => i !== index))}, arkText("Remove model", "移除模型")))),
-      create("button", {type: "button", className: "btn", disabled: mutating,
-        onClick: () => set("models", [...draft.models, {name: arkModel, alias: ""}])}, arkText("Add model alias", "添加模型别名")),
-      saved ? create(ArkUpstreamStatus, {resource, showRate: false, disableTest: dirty || mutating}) :
-        create(PanelNote, null, arkText("Save the model and credential to run a test.", "保存模型及凭据后即可测试。"))),
-    input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true}),
-    input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
-    input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
-    input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
-    create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
-      create("select", {className: "input", disabled: mutating, value: draft.unknown, onChange: event => set("unknown", event.target.value)},
-        create("option", {value: "deny"}, arkText("Block generation", "阻止生图")),
-        create("option", {value: "allow"}, arkText("Allow generation with local allocation", "按本地分配允许生图")))),
-    saved?.providerID && create(Yi, {to: arkQuotaLink(saved.providerID)}, arkText("Manage AFP allocations and upstream quota", "管理 AFP 分配和上游额度")),
+      create("legend", null, "Ark Agent Plan · Personal Large"),
+      input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true}),
+      input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
+      input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
+      input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
+      create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
+        create("select", {className: "input", disabled: mutating, value: draft.unknown, onChange: event => set("unknown", event.target.value)},
+          create("option", {value: "deny"}, arkText("Block generation", "阻止生图")),
+          create("option", {value: "allow"}, arkText("Allow generation with local allocation", "按本地分配允许生图"))))),
     create("label", null, create("input", {type: "checkbox", checked: draft.disabled, disabled: mutating,
       onChange: event => set("disabled", event.target.checked)}), " ", arkText("Disabled", "停用")),
     error && create("p", {role: "alert"}, error));
 }
 
-function ArkUpstreamStatus({resource, showRate = true, disableTest = false}) {
+function ArkModelEditor({resource, modelIndex, formId, mutating, onSubmit, onDirtyChange}) {
   useConsoleLocale();
   const create = y.createElement;
   const entry = resource.raw;
-  const directory = usePanelRead("/openai-compatibility", !entry.providerID);
-  const providerID = entry.providerID || directory.data?.["openai-compatibility"]?.find(row => row.name === entry.name)?.["provider-id"];
-  const path = "/ark-upstreams/" + encodeURIComponent(providerID || "");
-  const {data, refresh} = usePanelRead(path, !!providerID && showRate);
-  const [probe, setProbe] = y.useState({});
-  const [keyIndex, setKeyIndex] = y.useState(0);
-  const [prompt, setPrompt] = y.useState("");
-  const [busy, setBusy] = y.useState("");
-  const run = async (operation, body = {}) => {
-    setBusy(operation);
+  const models = entry.arkModels || [];
+  const saved = models[modelIndex];
+  const [operationID, setOperation] = y.useState(() => saved ? modelOperations(saved)[0] : arkOperations[0].id);
+  const operation = arkOperations.find(item => item.id === operationID);
+  const [name, setName] = y.useState(saved?.name || operation?.model || "");
+  const [alias, setAlias] = y.useState(saved?.alias || "");
+  const [remove, setRemove] = y.useState(false);
+  const [error, setError] = y.useState("");
+  const dirty = !saved ? Boolean(alias || name !== arkOperations[0].model || operationID !== arkOperations[0].id) :
+    remove || name !== saved.name || alias !== saved.alias || operationID !== modelOperations(saved)[0];
+  y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  const submit = async event => {
+    event.preventDefault();
+    setError("");
+    const model = {...saved, name: name.trim(), alias: alias.trim(), operations: [operationID]};
+    const next = saved ? (remove ? models.filter((_, index) => index !== modelIndex) :
+      models.map((old, index) => index === modelIndex ? model : old)) : [...models, model];
     try {
-      const result = await op.post(path + "/" + operation, body);
-      setProbe(old => ({...old, [operation]: result}));
-      if (operation === "sync-official-rates") await refresh();
+      await onSubmit({models: next}, models);
     } catch (error) {
-      setProbe(old => ({...old, [operation]: {error: error.message}}));
+      setError(error.message || arkText("Could not save model", "保存模型失败"));
+    }
+  };
+  return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit, "data-ark-model-editor": true},
+    create("strong", null, entry.name),
+    create("label", {className: "console-field"}, arkText("Operation", "操作"),
+      create("select", {className: "input", value: operationID, disabled: mutating || remove, onChange: event => {
+        setOperation(event.target.value);
+        setName(arkOperations.find(item => item.id === event.target.value)?.model || "");
+      }}, arkOperations.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
+    create("label", {className: "console-field"}, consoleText("providers.rawModel"),
+      create("input", {className: "input", value: name, disabled: mutating || remove, required: true, onChange: event => setName(event.target.value)})),
+    create("label", {className: "console-field"}, arkText("Model alias", "模型别名"),
+      create("input", {className: "input", value: alias, disabled: mutating || remove, onChange: event => setAlias(event.target.value)})),
+    create("p", {className: "console-help"}, consoleText("providers.publicModel") + " " + modelPublicName(entry.prefix, {name, alias})),
+    !remove && operation && create(ArkModelProbe, {key: operationID, resource, operation,
+      disabled: mutating, onDiscovered: setName}),
+    saved && create("label", null, create("input", {type: "checkbox", checked: remove, disabled: mutating,
+      onChange: event => setRemove(event.target.checked)}), " ", arkText("Remove model on save", "保存时移除模型")),
+    error && create("p", {role: "alert"}, error));
+}
+
+function ArkModelProbe({resource, model, operation, disabled, onDiscovered}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  const [results, setResults] = y.useState({});
+  const [keyIndex, setKeyIndex] = y.useState(0);
+  const [busy, setBusy] = y.useState("");
+  const entry = resource.raw;
+  if (!operation) return null;
+  const blocked = disabled || !!busy || entry.disabled || !entry.providerID || !entry.apiKeyEntries.length;
+  const run = async (id, body = {}) => {
+    setBusy(id);
+    try {
+      const result = await op.post("/ark-upstreams/" + encodeURIComponent(entry.providerID) + "/" + id,
+        {...body, key_index: keyIndex, ...(id === "catalog" ? {} : {model: model.name})});
+      setResults(old => ({...old, [id]: result}));
+    } catch (error) {
+      setResults(old => ({...old, [id]: {error: error.message}}));
     } finally {
       setBusy("");
     }
   };
-  const button = (operation, label, body, disabled = false) => create("button", {className: "btn", type: "button",
-    disabled: !providerID || !!busy || entry.disabled || disableTest || disabled, onClick: () => run(operation, body)}, label);
-  const result = operation => {
-    const row = probe[operation];
+  const result = id => {
+    const row = results[id];
     if (!row) return arkText("Untested", "未测试");
     if (row.error) return row.error;
     const labels = {
@@ -189,25 +273,38 @@ function ArkUpstreamStatus({resource, showRate = true, disableTest = false}) {
     };
     return (labels[row.state] || row.state) + (row.status ? " · HTTP " + row.status : "");
   };
-  return create("section", {className: "console-form"},
-    showRate && entry.models?.map((model, index) => create("p", {key: index},
-      modelPublicName(entry.prefix, model) + " · " + model.name + " · " + arkText("Image generation", "图片生成"))),
-    showRate && providerID && create(Yi, {to: arkQuotaLink(providerID)}, arkText("Manage AFP allocations and upstream quota", "管理 AFP 分配和上游额度")),
+  return create("section", {className: "console-form", "data-ark-model-probe": true},
     create("label", {className: "console-field"}, arkText("Test credential", "测试凭据"),
-      create("select", {className: "input", value: keyIndex, onChange: event => {
-        setKeyIndex(Number(event.target.value)); setProbe({});
+      create("select", {className: "input", value: keyIndex, disabled: blocked, onChange: event => {
+        setKeyIndex(Number(event.target.value)); setResults({});
       }}, entry.apiKeyEntries.map((_, index) => create("option", {key: index, value: index}, "#" + (index + 1))))),
     create("p", {role: "status"}, arkText("Catalog", "目录") + " · " + result("catalog")),
-    button("catalog", arkText("Check catalog", "查询目录"), {key_index: keyIndex}, !entry.apiKeyEntries.length),
-    create("p", {role: "status"}, arkText("Image generation", "图片生成") + " · " + result("image-generation")),
+    create("button", {className: "btn", type: "button", disabled: blocked, onClick: () => run("catalog")},
+      arkText("Check catalog", "查询目录")),
+    onDiscovered && results.catalog?.models?.includes(operation.model) && create("button", {className: "btn", type: "button",
+      disabled: blocked, onClick: () => onDiscovered(operation.model)}, operation.model),
+    model && create(y.Fragment, null,
+      create("p", null, modelPublicName(entry.prefix, model)),
+      create("p", {role: "status"}, operation.label() + " · " + result(operation.id)),
+      create(operation.Probe, {disabled: blocked, result: results[operation.id], run: body => run(operation.id, body)})));
+}
+
+function ArkImageProbe({disabled, result, run}) {
+  const create = y.createElement;
+  const [prompt, setPrompt] = y.useState("");
+  return create(y.Fragment, null,
     create("label", {className: "console-field"}, arkText("Test prompt", "测试提示词"),
-      create("input", {className: "input", value: prompt, onChange: event => setPrompt(event.target.value)})),
-    button("image-generation", arkText("Generate test image (uses AFP)", "测试生图（消耗 AFP）"),
-      {model: entry.models?.[0]?.name, key_index: keyIndex, prompt}, !entry.apiKeyEntries.length || !prompt.trim()),
-    showRate && create(y.Fragment, null,
-      create("p", {role: "status"}, arkRateText(data?.rate)),
-      probe["sync-official-rates"]?.error && create(PanelNote, {error: true}, probe["sync-official-rates"].error),
-      button("sync-official-rates", consoleText("rates.sync"))));
+      create("input", {className: "input", value: prompt, disabled, onChange: event => setPrompt(event.target.value)})),
+    create("button", {className: "btn", type: "button", disabled: disabled || !prompt.trim(), onClick: () => run({prompt})},
+      arkText("Generate test image (uses AFP)", "测试生图（消耗 AFP）")),
+    result?.image_url && create("a", {href: result.image_url, target: "_blank", rel: "noreferrer"},
+      arkText("Open generated image", "查看生成图片")));
+}
+
+function ArkModelDetails({resource, modelIndex}) {
+  const model = resource.raw.arkModels?.[modelIndex];
+  const operation = arkOperations.find(item => model && modelOperations(model).includes(item.id));
+  return y.createElement(ArkModelProbe, {resource, model, operation});
 }
 
 function arkRateText(rate) {
@@ -328,6 +425,8 @@ function ArkQuotaPage({provider, connected, selection, select}) {
   const [editing, setEditing] = y.useState(null);
   const [checking, setChecking] = y.useState(false);
   const [refreshResult, setRefreshResult] = y.useState(null);
+  const [syncingRate, setSyncingRate] = y.useState(false);
+  const [rateResult, setRateResult] = y.useState("");
   const data = state.data;
   const allocations = data?.allocations || {};
   const clients = directory.data?.clients || [];
@@ -361,13 +460,29 @@ function ArkQuotaPage({provider, connected, selection, select}) {
       setChecking(false);
     }
   }
+  async function syncRate() {
+    setSyncingRate(true);
+    setRateResult("");
+    try {
+      const result = await op.post(path + "/sync-official-rates", {});
+      setRateResult(result?.synced ? "rates.synced" : "rates.syncFailed");
+    } catch {
+      setRateResult("rates.syncFailed");
+    } finally {
+      await state.refresh();
+      setSyncingRate(false);
+    }
+  }
   return create(y.Fragment, null,
     create(PanelSection, {title: provider.name + " · " + arkText("Upstream AFP quota", "上游 AFP 额度"),
       action: create("div", {className: "console-toolbar"},
         create(Yi, {to: "/usage-history?" + new URLSearchParams({provider: provider.id})}, consoleText("nav.usageHistory")),
         create("button", {type: "button", className: "console-button", disabled: checking || !connected || !data || data.disabled,
-          onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")))},
+          onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")),
+        create("button", {type: "button", className: "console-button", disabled: syncingRate || !connected || !data || data.disabled,
+          onClick: syncRate}, consoleText(syncingRate ? "rates.syncing" : "rates.sync")))},
       checking && create(PanelNote, null, arkText("Refreshing Ark quota…", "正在刷新 Ark 额度…")),
+      rateResult && create(PanelNote, {error: rateResult === "rates.syncFailed"}, consoleText(rateResult)),
       refreshResult && create(PanelNote, {error: refreshResult.state === "failed"},
         refreshResult.state === "succeeded" ? arkText("This refresh succeeded", "本次刷新成功") :
           arkText("This refresh failed", "本次刷新失败") + " · " + refreshResult.error),

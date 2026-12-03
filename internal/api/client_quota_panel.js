@@ -131,8 +131,7 @@ function ProviderCreatePicker({groups, onChoose, text}) {
     }},
     create("option", {value: ""}, consoleText("providers.chooseNewType")),
     create("option", {value: "glm-coding-plan"}, "GLM Coding Plan"),
-    create("option", {value: arkProtocol}, "Ark Agent Plan · Personal Large · " + arkText("Image generation", "图片生成")),
-    groups.map(group => create("option", {key: group.id, value: group.id}, text("providersPage.providerNames." + group.id)))));
+    groups.map(group => create("option", {key: group.id, value: group.id}, providerFamilyName(group.id, text)))));
 }
 
 function usePanelRead(path, enabled, interval) {
