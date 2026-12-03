@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
@@ -33,6 +35,7 @@ openai-compatibility:
     api-key-entries:
       - {api-key: workbench-primary, weight: 3, proxy-url: direct}
       - {api-key: workbench-extra, weight: 0, proxy-url: direct}
+      - {api-key: workbench-last, weight: 1}
     ark-plan:
       account-id: established-account
       access-key-env: WORKBENCH_TEST_AK
@@ -54,16 +57,18 @@ openai-compatibility:
 	}
 	cfg := load()
 	previous := cfg.OpenAICompatibility[0]
-	server := NewServer(cfg, coreauth.NewManager(nil, nil, nil), sdkaccess.NewManager(), path,
-		WithLocalManagementPassword("workbench-admin"))
+	var server *Server
+	server = NewServer(cfg, coreauth.NewManager(nil, nil, nil), sdkaccess.NewManager(), path,
+		WithLocalManagementPassword("workbench-admin"),
+		WithConfigReloadHook(func(_ context.Context, cfg *config.Config) { server.UpdateClients(cfg) }))
 	t.Cleanup(func() { _ = server.Stop(context.Background()) })
-	write := func(method string, status int, body any) {
+	write := func(method, route string, status int, body any) {
 		t.Helper()
 		data, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal("marshal test request")
 		}
-		r := httptest.NewRequest(method, "/v0/management/openai-compatibility", bytes.NewReader(data))
+		r := httptest.NewRequest(method, "/v0/management"+route, bytes.NewReader(data))
 		r.RemoteAddr = "127.0.0.1:12345"
 		r.Header.Set("Authorization", "Bearer workbench-admin")
 		r.Header.Set("Content-Type", "application/json")
@@ -75,12 +80,12 @@ openai-compatibility:
 	}
 	patch := func(id string, value map[string]any) {
 		t.Helper()
-		write(http.MethodPatch, http.StatusOK, map[string]any{"provider_id": id, "value": value})
+		write(http.MethodPatch, "/openai-compatibility", http.StatusOK, map[string]any{"provider_id": id, "value": value})
 	}
 	patch(previous.ProviderKey(), map[string]any{"name": "renamed"})
 	models := []config.OpenAICompatibilityModel{{Name: arkplan.Model, Alias: "workbench-image",
 		Operations: []config.ModelOperation{config.OperationImageGeneration}}}
-	write(http.MethodPatch, http.StatusOK, map[string]any{
+	write(http.MethodPatch, "/openai-compatibility", http.StatusOK, map[string]any{
 		"provider_id": previous.ProviderKey(), "expected_models": []config.OpenAICompatibilityModel{},
 		"value": map[string]any{"models": models},
 	})
@@ -93,7 +98,7 @@ openai-compatibility:
 	patch(previous.ProviderKey(), map[string]any{"primary-api-key": "workbench-replacement"})
 	restarted := load()
 	current = restarted.OpenAICompatibility[0]
-	wantKeys := previous.APIKeyEntries
+	wantKeys := slices.Clone(previous.APIKeyEntries)
 	wantKeys[0].APIKey = "workbench-replacement"
 	if current.ProviderKey() != previous.ProviderKey() || !reflect.DeepEqual(current.APIKeyEntries, wantKeys) ||
 		!reflect.DeepEqual(current.ArkPlan, previous.ArkPlan) || !restarted.UsageBoard.Providers[previous.ProviderKey()] {
@@ -102,17 +107,32 @@ openai-compatibility:
 
 	create := config.OpenAICompatibility{Name: "vector", Protocol: arkplan.EmbeddingProtocol,
 		BaseURL: "http://127.0.0.1:1/api/v3", APIKeyEntries: []config.OpenAICompatibilityAPIKey{{APIKey: "workbench-vector"}}}
-	write(http.MethodPost, http.StatusOK, create)
+	write(http.MethodPost, "/openai-compatibility", http.StatusOK, create)
 	payg := load().OpenAICompatibility[1]
 	if payg.ArkPAYG == nil || payg.ArkPAYG.AccountID == "" || payg.ArkPlan != nil {
 		t.Fatal("new PAYG connection lacks a stable billing binding")
 	}
 	create.Name = "duplicate-vector"
-	write(http.MethodPost, http.StatusConflict, create)
+	write(http.MethodPost, "/openai-compatibility", http.StatusConflict, create)
 	create.Name, create.Protocol, create.BaseURL = "cross-plan", arkplan.Protocol, "http://127.0.0.1:1/api/plan/v3"
-	write(http.MethodPost, http.StatusBadRequest, create)
+	write(http.MethodPost, "/openai-compatibility", http.StatusBadRequest, create)
 	patch(payg.ProviderKey(), map[string]any{"primary-api-key": "workbench-vector-replacement"})
 	if after := load().OpenAICompatibility[1]; after.ArkPAYG.AccountID != payg.ArkPAYG.AccountID {
 		t.Fatal("PAYG key replacement changed the account binding")
+	}
+	allocationRoute := "/ark-upstreams/" + payg.ProviderKey() + "/allocations/studio"
+	write(http.MethodPatch, allocationRoute, http.StatusOK, map[string]any{"expected_allocation": nil, "allocation": "2"})
+	var saves sync.WaitGroup
+	saves.Go(func() {
+		write(http.MethodPatch, allocationRoute, http.StatusOK, map[string]any{"expected_allocation": "2", "allocation": "3"})
+	})
+	saves.Go(func() {
+		patch(payg.ProviderKey(), map[string]any{"name": "vector-renamed"})
+	})
+	saves.Wait()
+	after := load().OpenAICompatibility[1]
+	if after.Name != "vector-renamed" || after.ProviderKey() != payg.ProviderKey() ||
+		after.ArkPAYG.AccountID != payg.ArkPAYG.AccountID || after.ArkPAYG.Allocations["studio"].String() != "3" {
+		t.Fatal("concurrent saves lost the rename, changed the binding, or lost the new PAYG allocation")
 	}
 }

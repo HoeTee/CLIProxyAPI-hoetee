@@ -186,6 +186,18 @@ function arkConnectionDraft(protocol, entry) {
   };
 }
 
+function arkConnectionFields(draft) {
+  return {name: draft.name.trim(), "base-url": draft.base.trim(), prefix: draft.prefix.trim(), disabled: draft.disabled};
+}
+
+function arkConnectionPatch(original, draft) {
+  const previous = arkConnectionFields(original);
+  const patch = Object.fromEntries(Object.entries(arkConnectionFields(draft)).filter(([key, value]) => previous[key] !== value));
+  const key = draft.key.trim();
+  if (key) patch["primary-api-key"] = key;
+  return patch;
+}
+
 function ArkUpstreamEditor({resource, resources = [], family: initialFamily, modelIndex, formId, mutating, onSubmit, onDirtyChange}) {
   useConsoleLocale();
   const create = y.createElement;
@@ -212,24 +224,26 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
   const defaultSource = modelIndex === -1 ? (resource && matching.includes(resource) ? resource.id : matching[0]?.id) : "";
   const source = picked[protocol] ?? defaultSource ?? "";
   const reused = editing ? resource : matching.find(item => item.id === source);
-  const draft = drafts[protocol] || arkConnectionDraft(protocol, settings ? entry : undefined);
+  const original = arkConnectionDraft(protocol, settings ? entry : undefined);
+  const draft = drafts[protocol] || original;
+  const connectionPatch = settings && arkConnectionPatch(original, draft);
   const model = modelDrafts[operation?.id] || {
     name: operation?.id === savedOperation?.id ? saved?.name || "" : operation?.model || "",
     alias: saved?.alias || "",
   };
-  const dirty = Object.keys(drafts).length > 0 || Object.keys(modelDrafts).length > 0 || remove ||
+  const dirty = Object.keys(settings ? connectionPatch : drafts).length > 0 || Object.keys(modelDrafts).length > 0 || remove ||
     (editing && operation?.id !== savedOperation?.id);
   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const field = (title, value, onChange, props = {}) => create("label", {className: "console-field"},
     title, create("input", {className: "input", value, disabled: mutating,
       onChange: event => onChange(event.target.value), ...props}));
-  const set = (key, value) => setDrafts(old => ({...old, [protocol]: {...draft, [key]: value}}));
+  const set = (key, value) => setDrafts(old => ({...old, [protocol]: {...(old[protocol] || original), [key]: value}}));
   const setModel = (key, value) => setModelDrafts(old => ({...old, [operation.id]: {...model, [key]: value}}));
   const billingChoice = create("label", {className: "console-field"}, arkText("Billing mode", "计费方式"),
     create("select", {className: "input", value: mode, disabled: mutating, onChange: event => setMode(event.target.value)},
       [arkProtocol, arkPAYG].map(id => create("option", {key: id, value: id}, arkBillingLabel(id)))));
-  const keySaved = settings && !!entry.apiKeyEntries?.[0]?.apiKey;
+  const keySaved = settings && entry.arkPrimaryKeySaved;
   const submit = async event => {
     event.preventDefault();
     setError("");
@@ -242,14 +256,17 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
           editing ? models.map((old, index) => index === modelIndex ? row : old) : [...models, row];
         await onSubmit({models: next}, models, reused);
       } else {
-        const fields = {name: draft.name.trim(), "base-url": draft.base.trim(), prefix: draft.prefix.trim(), disabled: draft.disabled};
-        if (!fields.name || !fields["base-url"] || ((!keySaved || replaceKey) && !draft.key.trim())) {
-          setError(arkText("Enter a name, base URL, and API key.", "请填写名称、服务地址和 API Key。"));
+        const fields = arkConnectionFields(draft);
+        if (!fields.name || !fields["base-url"]) {
+          setError(arkText("Enter a name and service URL.", "请填写名称和服务地址。"));
+          return;
+        }
+        if ((!settings || replaceKey) && !draft.key.trim()) {
+          setError(arkText("Enter an API key.", "请填写 API Key。"));
           return;
         }
         if (settings) {
-          if (draft.key.trim()) fields["primary-api-key"] = draft.key.trim();
-          await onSubmit(fields);
+          await onSubmit(connectionPatch);
         } else {
           await onSubmit({...fields, protocol, "api-key-entries": [{"api-key": draft.key.trim()}],
             ...(operation ? {models: [row]} : {})});
@@ -278,14 +295,17 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
     !reused && create("div", {className: "console-form", "data-ark-connection-fields": true},
       field(arkText("Name", "名称"), draft.name, value => set("name", value), {required: true}),
       field(arkText("Base URL", "服务地址"), draft.base, value => set("base", value), {required: true, type: "url"}),
-      keySaved && !replaceKey ? create("div", {className: "console-form"},
+      keySaved && !replaceKey ?
         create("label", {className: "console-field"}, "API Key",
-          create("input", {className: "input", type: "password", value: "••••••••", readOnly: true})),
-        create("button", {type: "button", className: "btn", disabled: mutating, onClick: () => setReplaceKey(true)},
-          arkText("Replace API key", "替换 API Key"))) :
+          create("input", {className: "input", type: "password", value: "••••••••", readOnly: true, disabled: mutating})) :
         field("API Key", draft.key, value => set("key", value), {
-          type: "password", required: true, autoComplete: "new-password", autoFocus: replaceKey,
+          key: replaceKey ? "replacement" : "new-key", type: "password", required: !settings || replaceKey,
+          autoComplete: "new-password", autoFocus: replaceKey,
         }),
+      keySaved && create("button", {type: "button", className: "btn", disabled: mutating, onClick: () => {
+        setReplaceKey(!replaceKey);
+        if (replaceKey) set("key", "");
+      }}, replaceKey ? arkText("Keep saved API key", "保留已保存的 API Key") : arkText("Replace API key", "替换 API Key")),
       field(consoleText("providers.prefix"), draft.prefix, value => set("prefix", value)),
       create("label", null, create("input", {type: "checkbox", checked: draft.disabled, disabled: mutating,
         onChange: event => set("disabled", event.target.checked)}), " ", arkText("Disabled", "停用"))),
