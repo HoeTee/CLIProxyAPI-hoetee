@@ -213,6 +213,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/ark-upstreams/:provider", s.mgmt.GetArkUpstreamStatus)
 		mgmt.PATCH("/ark-upstreams/:provider/allocations/:client", s.mgmt.PatchArkAllocation)
 		mgmt.POST("/ark-upstreams/:provider/:operation", s.mgmt.PostArkUpstreamOperation)
+		mgmt.POST("/ark-video/tasks/:id/reconcile", s.reconcileArkVideo)
 
 		mgmt.GET("/vertex-api-key", s.mgmt.GetVertexCompatKeys)
 		mgmt.PUT("/vertex-api-key", s.mgmt.PutVertexCompatKeys)

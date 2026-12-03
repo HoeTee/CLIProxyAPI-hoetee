@@ -91,6 +91,7 @@ type Server struct {
 	glmRateStore      *glmrates.Store
 	officialRateStore *providerrates.Store
 	arkRuntime        *arkplan.Runtime
+	arkAudio          *arkAudioSessions
 
 	// pluginHost owns dynamic plugin Management API route dispatch.
 	pluginHost *pluginhost.Host
@@ -234,6 +235,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 	if s.officialRateStore != nil {
 		s.arkRuntime.RateAt = s.officialRateStore.ArkRateAt
+		s.arkRuntime.EmbeddingRateAt = s.officialRateStore.ArkEmbeddingRateAt
+		s.arkRuntime.VideoRateAt = s.officialRateStore.ArkVideoRateAt
+		s.arkRuntime.AudioRateAt = s.officialRateStore.ArkAudioRateAt
 	}
 	cfg.ArkRuntime = func() *arkplan.Runtime { return s.arkRuntime }
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
@@ -376,6 +380,9 @@ func (s *Server) Start() error {
 	s.muxBaseListener = listener
 	s.muxHTTPListener = httpListener
 
+	stopArkVideo := s.startArkVideoPolling()
+	defer stopArkVideo()
+
 	httpErrCh := make(chan error, 1)
 	acceptErrCh := make(chan error, 1)
 
@@ -455,6 +462,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		}
 	}
 
+	errAudio := s.arkAudio.close(ctx)
 	// Shutdown the HTTP server.
 	errShutdown := s.server.Shutdown(ctx)
 	if s.codexLiveHandler != nil {
@@ -462,6 +470,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	if errShutdown != nil {
 		return fmt.Errorf("failed to shutdown HTTP server: %v", errShutdown)
+	}
+	if errAudio != nil {
+		return fmt.Errorf("failed to drain Ark audio sessions: %w", errAudio)
 	}
 	errQuotaClose := helps.CloseManagedQuotaLedgers()
 	helps.SetManagedBillingRecorder(nil)

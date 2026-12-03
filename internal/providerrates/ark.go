@@ -103,6 +103,10 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
 		}
 	}
 	version := arkRateVersion(source, digest, price)
+	audio, err := arkAudioRates(body, source, digest, previous, at)
+	if err != nil {
+		return catalog{}, err
+	}
 	validFrom := at
 	if previous.Ark != nil && previous.Version == version && at.Before(previous.Ark.ValidUntil) {
 		validFrom = previous.Ark.ValidFrom
@@ -110,7 +114,9 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
 	return catalog{
 		Snapshot:       Snapshot{Profile: arkplan.Protocol, Source: source, Version: version, UpdatedAt: validFrom},
 		DocumentSHA256: digest,
+		ArkVideo:       buildArkVideoCatalog(source, digest, body, previous.ArkVideo, at),
 		Ark:            &arkplan.Rate{Version: version, Source: source, PerOutput: price, ValidFrom: validFrom, ValidUntil: at.Add(arkVerificationTTL)},
+		ArkAudio:       audio,
 	}, nil
 }
 
@@ -119,13 +125,16 @@ func arkRateVersion(source, digest string, price quotameter.Amount) string {
 }
 
 func validateArkCatalog(record catalog) error {
+	if record.ArkVideo != nil && !record.ArkVideo.valid() {
+		return errors.New("stored official Ark video rate provenance is invalid")
+	}
 	r := record.Ark
 	if r == nil || record.Profile != arkplan.Protocol || r.Source != officialURLs[arkplan.Protocol] || record.Source != r.Source ||
 		!sha256Hex.MatchString(record.DocumentSHA256) || r.Version != arkRateVersion(r.Source, record.DocumentSHA256, r.PerOutput) ||
 		record.Version != r.Version || r.PerOutput < 0 || r.ValidFrom.IsZero() || !record.UpdatedAt.Equal(r.ValidFrom) || !r.ValidUntil.After(r.ValidFrom) {
 		return errors.New("stored official Ark rate provenance is invalid")
 	}
-	return nil
+	return validateArkAudioRates(record)
 }
 
 func (s *Store) ArkRateAt(at time.Time) (arkplan.Rate, bool) {
@@ -136,4 +145,14 @@ func (s *Store) ArkRateAt(at time.Time) (arkplan.Rate, bool) {
 		return arkplan.Rate{}, false
 	}
 	return *r, true
+}
+
+func (s *Store) ArkVideoRateAt(at time.Time) (arkplan.VideoRates, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r := s.rates[arkplan.Protocol].ArkVideo
+	if r == nil || at.Before(r.ValidFrom) || !at.Before(r.ValidUntil) {
+		return arkplan.VideoRates{}, false
+	}
+	return r.VideoRates, true
 }

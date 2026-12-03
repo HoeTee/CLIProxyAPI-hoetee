@@ -56,7 +56,7 @@ type usageBoardCompatibility struct {
 
 func usageBoardCompatibilityID(entry config.OpenAICompatibility) string {
 	id := entry.ProviderKey()
-	if protocol := entry.BillingProvider(); entry.ArkPlan == nil && id == "openai-compatible-"+protocol {
+	if protocol := entry.BillingProvider(); entry.ArkPlan == nil && entry.ArkPAYG == nil && id == "openai-compatible-"+protocol {
 		return protocol
 	}
 	return id

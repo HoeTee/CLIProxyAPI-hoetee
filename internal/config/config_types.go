@@ -808,8 +808,9 @@ type OpenAICompatibility struct {
 	// BaseURL is the base URL for the external OpenAI-compatible API endpoint.
 	BaseURL string `yaml:"base-url" json:"base-url"`
 
-	Protocol string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
-	ArkPlan  *arkplan.Settings `yaml:"ark-plan,omitempty" json:"ark-plan,omitempty"`
+	Protocol string                         `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+	ArkPAYG  *arkplan.EmbeddingPAYGSettings `yaml:"ark-payg,omitempty" json:"ark-payg,omitempty"`
+	ArkPlan  *arkplan.Settings              `yaml:"ark-plan,omitempty" json:"ark-plan,omitempty"`
 
 	// APIKeyEntries defines API keys with optional per-key proxy configuration.
 	APIKeyEntries []OpenAICompatibilityAPIKey `yaml:"api-key-entries,omitempty" json:"api-key-entries,omitempty"`

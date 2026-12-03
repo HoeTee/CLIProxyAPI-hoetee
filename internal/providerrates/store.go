@@ -29,10 +29,11 @@ const (
 )
 
 var officialURLs = map[string]string{
-	CodexPersonal:    "https://learn.chatgpt.com/docs/pricing.md",
-	CodexBusiness:    "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing",
-	DeepSeek:         "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
-	arkplan.Protocol: "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md",
+	CodexPersonal:             "https://learn.chatgpt.com/docs/pricing.md",
+	CodexBusiness:             "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing",
+	DeepSeek:                  "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+	arkplan.EmbeddingProtocol: "https://ark.volcengine.com/region:cn-beijing/docs/model-pricing.md",
+	arkplan.Protocol:          "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md",
 }
 
 type Snapshot struct {
@@ -47,10 +48,13 @@ type Snapshot struct {
 
 type catalog struct {
 	Snapshot
-	DocumentSHA256 string                      `json:"document_sha256"`
-	Standard       map[string]quotameter.Price `json:"standard"`
-	Peak           map[string]quotameter.Price `json:"peak,omitempty"`
-	Ark            *arkplan.Rate               `json:"ark,omitempty"`
+	DocumentSHA256 string                       `json:"document_sha256"`
+	Standard       map[string]quotameter.Price  `json:"standard"`
+	Peak           map[string]quotameter.Price  `json:"peak,omitempty"`
+	ArkEmbedding   *arkplan.EmbeddingRate       `json:"ark_embedding,omitempty"`
+	Ark            *arkplan.Rate                `json:"ark,omitempty"`
+	ArkVideo       *arkVideoCatalog             `json:"ark_video,omitempty"`
+	ArkAudio       map[string]arkplan.AudioRate `json:"ark_audio,omitempty"`
 }
 
 type Store struct {
@@ -201,8 +205,15 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
 	s.mu.RLock()
 	previous := s.rates[profile]
 	s.mu.RUnlock()
-	if previous.DocumentSHA256 == digest && profile != arkplan.Protocol {
+	if previous.DocumentSHA256 == digest && profile != arkplan.Protocol && profile != arkplan.EmbeddingProtocol {
 		return ctx.Err()
+	}
+	if profile == arkplan.EmbeddingProtocol {
+		record, err := buildArkEmbeddingCatalog(source, digest, body, previous, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return s.publish(ctx, profile, record)
 	}
 	if profile == arkplan.Protocol {
 		record, err := buildArkCatalog(ctx, client, source, digest, body, previous, time.Now().UTC())

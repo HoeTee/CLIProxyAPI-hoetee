@@ -20,8 +20,17 @@ import (
 //go:embed client_quota_panel.js
 var clientQuotaPanelJS []byte
 
+//go:embed ark_embeddings_panel.js
+var arkEmbeddingsPanelJS []byte
+
 //go:embed ark_upstream_panel.js
 var arkUpstreamPanelJS []byte
+
+//go:embed ark_video_panel.js
+var arkVideoPanelJS []byte
+
+//go:embed ark_audio_panel.js
+var arkAudioPanelJS []byte
 
 //go:embed provider_catalog.js
 var providerCatalogJS []byte
@@ -107,15 +116,15 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, b
 		{"{id:`observe`,labelKey:`nav_groups.observe`,items:[{path:`/quota`,labelKey:`nav.quota_management`,metaKey:`nav_meta.quota_management`,icon:K9.quota},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs}]},{id:`control`,labelKey:`nav_groups.control`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},...o?[{path:`/plugins`,labelKey:`nav.plugins`,metaKey:`nav_meta.plugins`,icon:K9.plugins},{path:`/plugin-store`,labelKey:`nav.plugin_store`,metaKey:`nav_meta.plugin_store`,icon:K9.pluginStore}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}", "{id:`observe`,labelKey:`console:nav.usageGroup`,items:[{path:`/usage-history`,labelKey:`console:nav.usageHistory`,icon:K9.quota},{path:`/quota`,labelKey:`console:nav.quota`,metaKey:`nav_meta.quota_management`,icon:K9.quota}]},{id:`identity`,labelKey:`console:nav.identityGroup`,items:[{path:`/clients`,labelKey:`console:nav.users`,icon:K9.authFiles}]},{id:`control`,labelKey:`console:nav.settingsGroup`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs},...o?[{path:`/plugins`,labelKey:`console:nav.extensions`,metaKey:`nav_meta.plugins`,icon:K9.plugins}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}"},
 		{"</head>", "<style data-tenant-management>" + string(managementControlsCSS) + "</style></head>"},
 		{"{id:s,type:c,message:l,duration:u=Gc,isExiting:d}=e,f=Im[c];", "{id:s,type:c,message:hostMessage,duration:u=Gc,isExiting:d}=e,l=e.consoleMessage?consoleText(e.consoleMessage.key,e.consoleMessage.params):hostMessage,f=Im[c];"},
-		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
+		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkEmbeddingsPanelJS) + "\n" + string(arkVideoPanelJS) + "\n" + string(arkAudioPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
 		{"className:JA.tabIconWrap,style:KD(e)?", "className:JA.tabIconWrap,\"aria-hidden\":!0,style:KD(e)?"},
 		{"WM(t,x,S,!!s,b)&&de(z))}},[b,s,S,a,de,z,x])", "WM(t,x,S,!!s,b)&&de(F.filter(entry=>!entry.file.disabled)))}},[b,s,S,a,de,F,x])"},
 		{"s(`quota_management.refresh_all_credentials`)]})", "consoleText(`quota.refreshAll`)]})"},
 		{"l(`auth_files.quota_refresh_single`)]})", "(t.type===`codex`?consoleText(`quota.refreshOne`):l(`auth_files.quota_refresh_single`))]})"},
 		{"z=(0,y.useCallback)(()=>{f({open:!0,brand:w,mode:`create`,resource:null})},[w])", "z=(0,y.useCallback)(brand=>{f({open:!0,brand:brand===`glm-coding-plan`?`openaiCompatibility`:typeof brand===`string`?brand:w,mode:`create`,resource:null,preset:brand===`glm-coding-plan`})},[w])"},
 		{"eyebrow:e.mode===`detail`?l(`providersPage.detail.title`):e.mode===`create`?l(`providersPage.form.createEyebrow`):l(`providersPage.form.editEyebrow`),title:w,description:l(`providersPage.table.description`,{route:e.brand===`openaiCompatibility`?`/ai-providers/openai`:e.brand===`apikeyFun`?`/quick-start`:e.brand===`fennoAI`?`/ai-providers/fennoai`:e.brand===`qiniuCloud`?`/ai-providers/qiniu`:e.brand===`kimi`?`/ai-providers/kimi`:`/ai-providers/${e.brand}`}),", "title:e.brand===arkProtocol?arkSheetTitle(e):e.preset?l(`providersPage.form.createEyebrow`)+` GLM Coding Plan`:w,"},
-		{"l={name:String(n),baseUrl:String(r),apiKeyEntries:i}", "l={name:String(n),baseUrl:String(r),apiKeyEntries:i,protocol:e.protocol,providerID:e[`provider-id`],arkPlan:e[`ark-plan`],arkModels:e.protocol===arkProtocol?e.models:void 0}"},
-		{"await r.createProvider(e.brand,t),i()", "t.protocol===arkProtocol?await op.post(`/openai-compatibility`,t):await r.createProvider(e.brand,t),i()"},
+		{"l={name:String(n),baseUrl:String(r),apiKeyEntries:i}", "l={name:String(n),baseUrl:String(r),apiKeyEntries:i,protocol:e.protocol,providerID:e[`provider-id`],arkPlan:e[`ark-plan`],arkPAYG:e[`ark-payg`],arkModels:isArkProtocol(e.protocol)?e.models:void 0}"},
+		{"await r.createProvider(e.brand,t),i()", "isArkProtocol(t.protocol)?await op.post(`/openai-compatibility`,t):await r.createProvider(e.brand,t),i()"},
 		{"await r.updateProvider(e.resource,t),a()", "e.brand===arkProtocol?await op.patch(`/openai-compatibility`,{provider_id:e.resource.raw.providerID,expected_models:expectedModels,value:t}):await r.updateProvider(e.resource,t),a()"},
 		{"a!==void 0&&(s.image=a)", "a!==void 0&&(s.image=a),Array.isArray(e.operations)&&(s.operations=e.operations)"},
 		{"image:e.image===!0,thinkingJson:lE(e.thinking)", "image:e.image===!0,operations:e.operations,thinkingJson:lE(e.thinking)"},
@@ -146,10 +155,10 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, b
 		{"onToggleDisabled:d,onCreate:f}){let{t:p,i18n:m}=V()", "onToggleDisabled:d,onCreate:f,onArkModel}){let{t:p,i18n:m}=V()"},
 		{"r.length===0?(0,H.jsxs)(`div`,{className:jw.empty", "e.id===arkProtocol?(0,H.jsx)(ArkResourceList,{resources:r,disabled:a,onCreate:f,onEdit:l,onModel:onArkModel,onDelete:u,onToggle:d}):r.length===0?(0,H.jsxs)(`div`,{className:jw.empty"},
 		{"onToggleDisabled:ce,onCreate:z", "onToggleDisabled:ce,onCreate:z,onArkModel:(resource,modelIndex,mode)=>f({open:!0,brand:arkProtocol,resource,modelIndex,mode})"},
-		{"f({open:!0,brand:e.brand,mode:`edit`,resource:e})", "f({open:!0,brand:e.raw?.protocol===arkProtocol?arkProtocol:e.brand,mode:`edit`,resource:e})"},
-		{"await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)", "e.raw?.protocol===arkProtocol?(await op.delete(`/openai-compatibility`,{params:{provider_id:e.raw.providerID}}),await g()):await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)"},
+		{"f({open:!0,brand:e.brand,mode:`edit`,resource:e})", "f({open:!0,brand:isArkProtocol(e.raw?.protocol)?arkProtocol:e.brand,mode:`edit`,resource:e})"},
+		{"await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)", "isArkProtocol(e.raw?.protocol)?(await op.delete(`/openai-compatibility`,{params:{provider_id:e.raw.providerID}}),await g()):await c.deleteProvider(e),i(t(`providersPage.toast.deleted`)"},
 		{"[a,i,t,c]),ce=", "[a,i,t,c,g]),ce="},
-		{"await c.toggleDisabled(e,n),i(t(n?", "e.raw?.protocol===arkProtocol?(await op.patch(`/openai-compatibility`,{provider_id:e.raw.providerID,value:{disabled:n}}),await g()):await c.toggleDisabled(e,n),i(t(n?"},
+		{"await c.toggleDisabled(e,n),i(t(n?", "isArkProtocol(e.raw?.protocol)?(await op.patch(`/openai-compatibility`,{provider_id:e.raw.providerID,value:{disabled:n}}),await g()):await c.toggleDisabled(e,n),i(t(n?"},
 		{"[i,t,c]),le=", "[i,t,c,g]),le="},
 		{"_=bT[e.brand],v=e.mode", "_=bT[e.brand===arkProtocol?`openaiCompatibility`:e.brand],v=e.mode"},
 		{"x=b||e.mode===`edit`&&!m", "x=b||e.mode===`edit`&&e.modelIndex!==-1&&!m"},

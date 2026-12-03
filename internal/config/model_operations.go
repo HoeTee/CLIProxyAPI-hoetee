@@ -12,6 +12,7 @@ import (
 
 type ModelOperation string
 type ArkPlanSettings = arkplan.Settings
+type ArkPAYGSettings = arkplan.EmbeddingPAYGSettings
 
 const (
 	OperationChat                 ModelOperation = "chat"
@@ -41,6 +42,10 @@ func CompatibilityRequestOperation(source, path string) ModelOperation {
 	}
 }
 
+func (o ModelOperation) IsArkAudio() bool {
+	return o == OperationSpeech || o == OperationTranscription || o == OperationRealtimeAudio
+}
+
 func (m OpenAICompatibilityModel) SupportsOperation(operation ModelOperation) bool {
 	if len(m.Operations) > 0 {
 		return slices.Contains(m.Operations, operation)
@@ -57,9 +62,36 @@ func (m OpenAICompatibilityModel) SupportsImages() bool {
 
 func (cfg *Config) ValidateCompatibilityOperations() error {
 	accounts := map[string]bool{}
+	keyProtocol := map[string]string{}
+	paygKeyAccount := map[string]string{}
 	for _, entry := range cfg.OpenAICompatibility {
 		if err := entry.validateOperations(); err != nil {
 			return fmt.Errorf("provider %q: %w", entry.Name, err)
+		}
+		if entry.ArkPAYG != nil && !entry.Disabled {
+			id := arkplan.EmbeddingProtocol + ":" + entry.ArkPAYG.AccountID
+			if accounts[id] {
+				return fmt.Errorf("Ark PAYG account %q has more than one active provider binding", entry.ArkPAYG.AccountID)
+			}
+			accounts[id] = true
+		}
+		if entry.ArkPAYG != nil || entry.ArkPlan != nil {
+			for _, credential := range entry.APIKeyEntries {
+				key := strings.TrimSpace(credential.APIKey)
+				if previous := keyProtocol[key]; key != "" && previous != "" && previous != entry.Protocol {
+					return fmt.Errorf("provider %q shares a credential across Ark billing modes", entry.Name)
+				}
+				if key != "" {
+					keyProtocol[key] = entry.Protocol
+					if entry.ArkPAYG != nil {
+						account := entry.ArkPAYG.AccountID
+						if other := paygKeyAccount[key]; other != "" && other != account {
+							return fmt.Errorf("provider %q shares an Ark PAYG credential across account bindings", entry.Name)
+						}
+						paygKeyAccount[key] = account
+					}
+				}
+			}
 		}
 		if entry.ArkPlan != nil && !entry.Disabled {
 			if accounts[entry.ArkPlan.AccountID] {
@@ -72,6 +104,24 @@ func (cfg *Config) ValidateCompatibilityOperations() error {
 }
 
 func (p OpenAICompatibility) validateOperations() error {
+	if p.Protocol == arkplan.EmbeddingProtocol {
+		if p.ArkPAYG == nil || p.ArkPlan != nil || !arkplan.ValidEmbeddingBaseURL(p.BaseURL) {
+			return fmt.Errorf("Ark PAYG requires an ark-payg binding and its dedicated /api/v3 base URL")
+		}
+		if err := p.ArkPAYG.Validate(); err != nil {
+			return err
+		}
+		for _, model := range p.Models {
+			if model.Name != arkplan.EmbeddingModel || model.Image || len(model.Operations) != 1 ||
+				!arkplan.IsEmbeddingOperation(string(model.Operations[0])) {
+				return fmt.Errorf("Ark PAYG requires %s with one embedding operation per row", arkplan.EmbeddingModel)
+			}
+		}
+		return nil
+	}
+	if p.ArkPAYG != nil {
+		return fmt.Errorf("ark-payg settings require the ark-payg protocol")
+	}
 	if p.Protocol != "" && p.Protocol != "openai-compatibility" && p.Protocol != arkplan.Protocol {
 		return fmt.Errorf("unknown protocol %q", p.Protocol)
 	}
@@ -86,17 +136,29 @@ func (p OpenAICompatibility) validateOperations() error {
 		return fmt.Errorf("ark-plan requires the ark-agent-plan protocol")
 	}
 	for _, model := range p.Models {
+		if p.Protocol == arkplan.Protocol && len(model.Operations) == 1 &&
+			arkplan.SupportsAudioModel(model.Name, string(model.Operations[0])) {
+			continue
+		}
 		for _, op := range model.Operations {
 			switch op {
 			case OperationChat, OperationImageGeneration, OperationImageEdit:
+			case OperationVideoGeneration:
+				if p.Protocol != arkplan.Protocol {
+					return fmt.Errorf("video-generation requires the Ark protocol")
+				}
 			default:
 				return fmt.Errorf("model %q has unsupported operation %q", model.Name, op)
 			}
 		}
 		if p.Protocol == arkplan.Protocol {
+			if len(model.Operations) == 1 && model.Operations[0] == OperationVideoGeneration && arkplan.SupportsVideoModel(model.Name) {
+				continue
+			}
 			if model.Name != arkplan.Model || !model.SupportsOperation(OperationImageGeneration) ||
-				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) {
-				return fmt.Errorf("Ark requires %s with image-generation only", arkplan.Model)
+				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) ||
+				model.SupportsOperation(OperationVideoGeneration) {
+				return fmt.Errorf("Ark model %q requires a supported upstream model and operation", model.Name)
 			}
 		}
 	}

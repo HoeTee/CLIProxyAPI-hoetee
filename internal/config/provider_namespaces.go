@@ -209,7 +209,7 @@ func (cfg *Config) PreserveProviderIdentities(previous *Config) {
 
 // BillingProvider uses trusted connection configuration, never public prefixes.
 func (p OpenAICompatibility) BillingProvider() string {
-	if p.Protocol == "ark-agent-plan" {
+	if p.Protocol == "ark-agent-plan" || p.Protocol == "ark-payg" {
 		return p.Protocol
 	}
 	u, err := url.Parse(strings.TrimSpace(p.BaseURL))

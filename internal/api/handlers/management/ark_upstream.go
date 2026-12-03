@@ -21,13 +21,25 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func isArkProtocol(protocol string) bool {
+	return protocol == arkplan.Protocol || protocol == arkplan.EmbeddingProtocol
+}
+
+func arkAllocations(entry *config.OpenAICompatibility) *map[string]quotameter.Amount {
+	if entry.ArkPAYG != nil {
+		return &entry.ArkPAYG.Allocations
+	}
+	return &entry.ArkPlan.Allocations
+}
+
 func arkProvider(cfg *config.Config, id string) *config.OpenAICompatibility {
 	if cfg == nil || cfg.Home.Enabled {
 		return nil
 	}
 	for i := range cfg.OpenAICompatibility {
 		entry := &cfg.OpenAICompatibility[i]
-		if entry.ProviderKey() == id && entry.Protocol == arkplan.Protocol && entry.ArkPlan != nil {
+		if entry.ProviderKey() == id && (entry.Protocol == arkplan.Protocol && entry.ArkPlan != nil ||
+			entry.Protocol == arkplan.EmbeddingProtocol && entry.ArkPAYG != nil) {
 			return entry
 		}
 	}
@@ -55,6 +67,10 @@ func (h *Handler) GetArkUpstreamStatus(c *gin.Context) {
 }
 
 func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility, refresh *arkplan.RefreshResult) {
+	if entry.ArkPAYG != nil {
+		h.arkEmbeddingStatus(c, entry)
+		return
+	}
 	if cfg.ArkRuntime == nil || cfg.ArkRuntime() == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark status unavailable"})
 		return
@@ -77,6 +93,12 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 			status["rate"] = rate
 		}
 	}
+	if runtime.VideoRateAt != nil {
+		if rates, available := runtime.VideoRateAt(now); available {
+			status["video_rate"] = rates
+		}
+	}
+	status["audio_rates"] = arkAudioRateStatus(runtime, now)
 	h.mu.Lock()
 	store := h.officialRateStore
 	h.mu.Unlock()
@@ -99,6 +121,10 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
 	ctx := c.Request.Context()
 	switch c.Param("operation") {
 	case "refresh-quota":
+		if entry.ArkPlan == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Ark PAYG uses local CNY allocations"})
+			return
+		}
 		if cfg.ArkRuntime == nil || cfg.ArkRuntime() == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark quota service unavailable"})
 			return
@@ -113,10 +139,16 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Ark rate catalog unavailable"})
 			return
 		}
-		snapshot, err := store.Sync(ctx, arkplan.Protocol, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
+		snapshot, err := store.Sync(ctx, entry.Protocol, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
 		respondOfficialRateSync(c, snapshot, err)
+	case arkplan.EmbeddingText, arkplan.EmbeddingMultimodal:
+		h.probeArkEmbedding(c, cfg, entry)
+	case arkplan.VideoOperation:
+		h.probeArkVideo(c, cfg, entry)
 	case "catalog", "image-generation":
 		h.probeArkUpstream(c, cfg, entry)
+	case string(config.OperationSpeech), string(config.OperationTranscription), string(config.OperationRealtimeAudio):
+		h.probeArkAudio(c, cfg, entry, config.ModelOperation(c.Param("operation")))
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported Ark upstream operation"})
 	}
@@ -133,8 +165,19 @@ func preserveArkAllocations(next, previous *config.Config) error {
 	for i := range next.OpenAICompatibility {
 		entry := &next.OpenAICompatibility[i]
 		old, exists := previousEntries[entry.ProviderKey()]
-		if exists && ((old.Protocol == arkplan.Protocol) != (entry.Protocol == arkplan.Protocol)) {
-			return fmt.Errorf("provider %q cannot switch to or from the Ark protocol", entry.Name)
+		if exists && old.Protocol != entry.Protocol && (isArkProtocol(old.Protocol) || isArkProtocol(entry.Protocol)) {
+			return fmt.Errorf("provider %q cannot switch Ark billing modes or protocols", entry.Name)
+		}
+		if entry.ArkPAYG != nil {
+			settings := *entry.ArkPAYG
+			settings.Allocations = nil
+			if old.ArkPAYG != nil {
+				if old.ArkPAYG.AccountID != settings.AccountID {
+					return fmt.Errorf("provider %q cannot change its Ark PAYG account ID", entry.Name)
+				}
+				settings.Allocations = maps.Clone(old.ArkPAYG.Allocations)
+			}
+			entry.ArkPAYG = &settings
 		}
 		if entry.ArkPlan == nil {
 			continue
@@ -161,7 +204,7 @@ func (h *Handler) PatchArkAllocation(c *gin.Context) {
 	var expected, amount *quotameter.Amount
 	if json.Unmarshal(change.Expected, &expected) != nil || json.Unmarshal(change.Amount, &amount) != nil ||
 		(expected != nil && *expected < 0) || (amount != nil && *amount < 0) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "allocation must be null or a non-negative AFP decimal with up to nine fractional digits"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "allocation must be null or a non-negative decimal with up to nine fractional digits"})
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -173,7 +216,7 @@ func (h *Handler) PatchArkAllocation(c *gin.Context) {
 	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
 	h.mu.Lock()
 	entry := arkProvider(h.runtimeConfig, providerID)
-	applied := entry != nil && arkAllocationMatches(entry.ArkPlan.Allocations, clientID, amount)
+	applied := entry != nil && arkAllocationMatches(*arkAllocations(entry), clientID, amount)
 	h.mu.Unlock()
 	if !applied {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "saved to config.yaml but the allocation is not active in the running service"})
@@ -204,24 +247,24 @@ func (h *Handler) saveArkAllocation(c *gin.Context, providerID, clientID string,
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration reload is not ready; retry shortly"})
 		return configReloadSnapshot{}, false
 	}
-	plan := entry.ArkPlan
-	_, allocated := plan.Allocations[clientID]
+	allocations := arkAllocations(entry)
+	_, allocated := (*allocations)[clientID]
 	clientExists := slices.ContainsFunc(next.Clients, func(client config.ClientConfig) bool { return client.ID == clientID })
 	if !clientExists && (amount != nil || !allocated) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Ark allocation client not found"})
 		return configReloadSnapshot{}, false
 	}
-	if !arkAllocationMatches(plan.Allocations, clientID, expected) {
+	if !arkAllocationMatches(*allocations, clientID, expected) {
 		c.JSON(http.StatusConflict, gin.H{"error": "allocation changed, reload the current value before editing"})
 		return configReloadSnapshot{}, false
 	}
 	if amount == nil {
-		delete(plan.Allocations, clientID)
+		delete(*allocations, clientID)
 	} else {
-		if plan.Allocations == nil {
-			plan.Allocations = make(map[string]quotameter.Amount)
+		if *allocations == nil {
+			*allocations = make(map[string]quotameter.Amount)
 		}
-		plan.Allocations[clientID] = *amount
+		(*allocations)[clientID] = *amount
 	}
 	h.cfg = next
 	snapshot, saved := h.saveConfigAndSnapshotLocked(c)

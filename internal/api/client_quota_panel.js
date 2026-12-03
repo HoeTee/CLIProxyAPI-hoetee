@@ -1,4 +1,9 @@
 const arkProtocol = "ark-agent-plan";
+const arkPAYG = "ark-payg";
+
+function isArkProtocol(protocol) {
+  return protocol === arkProtocol || protocol === arkPAYG;
+}
 const quotaProviders = [
   {id: "codex", tab: "codex", name: "Codex", icon: "C", unit: "Credits", fields: [["weekly-credits", "weekly-credits", "quota.weekly_limit_credits"]]},
   {id: "deepseek", tab: "DeepSeek", name: "DeepSeek", icon: "D", unit: "CNY", fields: [["limit-cny", "limit-cny", "quota.lifetime_limit_cny"]]},
@@ -442,7 +447,7 @@ function PanelManagedQuotaPage() {
     navigate("/quota?" + new URLSearchParams({...selection, provider: providerID, ...next}));
   }
   const provider = item ? localizedQuotaProvider(item) : null;
-  const ark = provider?.kind === arkProtocol;
+  const ark = isArkProtocol(provider?.kind);
   const managed = Boolean(provider?.fields.length);
   const result = usePanelRead(managed ? "/provider-quota-policies/" + encodeURIComponent(provider.id) : "", connected && managed, 10000);
   const state = {...result, data: managed && result.data?.provider === provider.id ? result.data : null};

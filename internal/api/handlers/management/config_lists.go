@@ -904,6 +904,7 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	type openAICompatPatch struct {
 		Protocol              *string                             `json:"protocol"`
+		ArkPAYG               json.RawMessage                     `json:"ark-payg"`
 		ArkPlan               json.RawMessage                     `json:"ark-plan"`
 		Name                  *string                             `json:"name"`
 		Prefix                *string                             `json:"prefix"`
@@ -964,6 +965,14 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	if body.Value.Protocol != nil {
 		entry.Protocol = *body.Value.Protocol
 	}
+	if body.Value.ArkPAYG != nil {
+		var settings *arkplan.EmbeddingPAYGSettings
+		if err := json.Unmarshal(body.Value.ArkPAYG, &settings); err != nil {
+			c.JSON(400, gin.H{"error": "invalid ark-payg settings"})
+			return
+		}
+		entry.ArkPAYG = settings
+	}
 	if body.Value.ArkPlan != nil {
 		var plan *arkplan.Settings
 		if err := json.Unmarshal(body.Value.ArkPlan, &plan); err != nil {
@@ -992,7 +1001,7 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	if body.Value.BaseURL != nil {
 		trimmed := strings.TrimSpace(*body.Value.BaseURL)
 		if trimmed == "" {
-			if h.cfg.OpenAICompatibility[targetIndex].Protocol == arkplan.Protocol || entry.Protocol == arkplan.Protocol {
+			if isArkProtocol(h.cfg.OpenAICompatibility[targetIndex].Protocol) || isArkProtocol(entry.Protocol) {
 				c.JSON(400, gin.H{"error": "Ark requires a base URL"})
 				return
 			}

@@ -11,7 +11,15 @@
 | GET `/v1/models` | 列出可用模型。示例中的模型 ID 要换成当前客户端可调用的 ID。 |
 | POST `/v1/chat/completions` | 提交 `model` 和 `messages`。非流式响应从 `choices` 读取回复；上游返回用量时可读取 `usage`。 |
 | POST `/v1/responses` | 提交 `model` 和 `input`，按 Responses 格式读取输出。使用前确认所选模型支持该路径。 |
+| POST `/v1/video/tasks` | 使用已配置的 Ark Seedance 公开模型名创建任务。提交 `Idempotency-Key`。 |
+| GET `/v1/video/tasks` | 列出当前客户端和租户的任务，用 `limit` 和 `before` 分页。 |
+| GET、DELETE `/v1/video/tasks/:id` | 查询网关任务，或向方舟请求取消排队任务、删除已结算的终态记录。 |
 | POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 首批支持文本生成一张 URL 图片。 |
+| POST `/v1/embeddings` | 使用已配置的 Ark 按量公开别名，为一个字符串或一批字符串分别返回文本向量。 |
+| POST `/v1/embeddings/multimodal` | 使用已配置的 Ark 按量公开别名，为带类型的文本和图片输入返回一个联合向量。 |
+| POST `/v1/audio/speech` | 使用 Ark 合成模型生成音频，返回 MP3、WAV、PCM 或 Ogg Opus。 |
+| POST `/v1/audio/transcriptions` | 使用 Ark 转写模型识别上传的 WAV，返回 JSON 或纯文本。 |
+| GET `/v1/audio/realtime` | WebSocket 实时转写，输入 PCM16 帧，返回中间及最终文本。 |
 
 请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
 
@@ -45,6 +53,20 @@ curl -NsS -X POST "$BASE_URL/v1/responses" \
 | `managed quota policy is unavailable` | 查看「额度与分配」的策略、启用状态和绑定凭据。 |
 | `unverified Codex model rate` | 查看同一提供商的官方费率和同步结果，确认实际模型的费率已通过核验。 |
 
+### 火山方舟按量向量
+
+在「API 上游配置 → 火山方舟 Ark」新增连接时选择「按量 / CNY」。填写开通 `doubao-embedding-vision-251215` 的 Ark 标准 API Key 和稳定账号 ID。Base URL 为 `https://ark.cn-beijing.volces.com/api/v3`。在同一连接下可用两个公开别名分别发布 `embeddings` 和 `multimodal-embeddings`。在「额度与分配」为获准用户设置月度 CNY 分配，按北京时间自然月计算。
+
+| 范围 | 契约 |
+| --- | --- |
+| 文本 `input` | 一个非空字符串或最多 64 个非空字符串。响应 `data` 为数组，`index` 从 0 开始，顺序与输入一致。 |
+| 图文 `input` | 最多 64 个带类型的 `text` 或 `image_url` 项。图片使用 HTTP(S) URL 或 `data:image/...;base64,...`。`data.embedding` 为一个联合向量。可选 `instructions` 为字符串。 |
+| 密集向量 | `dimensions` 支持 1024 和 2048，默认 2048。`encoding_format` 支持 `float` 和 `base64`，默认 `float`。Base64 解码后为小端 float32。 |
+| 计费 | 使用实际文本和图片 Token 按核验的分项费率结算。管理台和用量历史按 CNY 展示。多项文本分别发上游请求，入账时合计观测用量。 |
+| 错误 | 无权限或无分配返回 403，月度预算不足返回 429，缺少有效费率返回 503。缺失可信计量或结果不明确时返回 502 并保留待结算。 |
+
+管理台在保存的模型行提供凭据和操作测试。管理员直接测试可产生上游费用。使用公开别名调用会生成归属客户端和租户的用量记录。
+
 ### 火山方舟 Agent Plan
 
 在「API 上游配置 → 火山方舟 Ark」添加或编辑 Ark 连接。填写个人版 Large 的专属 Base URL `https://ark.cn-beijing.volces.com/api/plan/v3` 和套餐 API Key。在连接下添加上游模型 `doubao-seedream-5.0-flash`，操作为 `image-generation`。例如前缀 `design` 和别名 `seedream` 发布 `design-seedream`。在模型行可编辑别名或测试生图。其他兼容供应商可在 `operations` 配置 `chat`、`image-generation` 和 `image-edit`。省略操作时，`image: true` 启用生成与编辑，其余模型启用聊天。
@@ -69,8 +91,55 @@ curl -sS "$BASE_URL/v1/images/generations" \
 | PATCH `/v0/management/ark-upstreams/:provider/allocations/:client` | 提交 `{"expected_allocation":null,"allocation":"120.000000001"}` 保存精确到九位小数的 AFP 分配。两个字段都必填，可用 `null` 表示未分配。当前值与期望值不同时返回 409。 |
 | POST `/v0/management/ark-upstreams/:provider/catalog` | 提交 `{"key_index":0}` 测试上游目录，分别返回上游 HTTP 状态和测试状态。目录可读时返回 `models`。 |
 | POST `/v0/management/ark-upstreams/:provider/image-generation` | 提交 `model`（上游名）、`prompt` 和 `key_index` 测试上游实际生图。成功时返回 `image_url`。管理测试直接消耗套餐 AFP，客户历史记录来自公开生图接口。 |
+| POST `/v0/management/ark-upstreams/:provider/speech` | 提交上游 `model`、`input`、`voice`、可选 `response_format` 和 `key_index`。成功时返回 Base64 `audio`、`content_type` 和上游 `text_words`。 |
+| POST `/v0/management/ark-upstreams/:provider/transcription`、`/realtime-audio` | 提交上游 `model`、Base64 `wav` 和 `key_index`。调用对应的上游识别路径，返回 `text` 和 `duration_ms`。 |
 | POST `/v0/management/ark-upstreams/:provider/refresh-quota` | 用绑定的管理凭据更新个人套餐和 AFP 窗口。响应的 `refresh.state` 表示本次尝试结果，顶层 `state` 表示当前快照状态。 |
 | POST `/v0/management/ark-upstreams/:provider/sync-official-rates` | 手动核验并发布当前官方费率，和启动及每 24 小时检查共用同一流程。 |
+
+### 方舟视频任务
+
+在 Ark 连接下添加 Seedance 模型并选择 `video-generation`。网关根据公开别名、客户端授权、配额和个人版官方费率决定是否受理。请求正文包含 `model` 和 `content`，可设置 `resolution`、`duration` 等模型参数。视频结果从 `content.video_url` 读取，原地址的有效期由方舟决定。
+
+```bash
+curl -sS "$BASE_URL/v1/video/tasks" \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H "Idempotency-Key: render-001" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"design-render","resolution":"480p","duration":4,"content":[{"type":"text","text":"树影在墙面上移动"}]}'
+```
+
+202 响应的 `id` 和 `Location` 指向网关任务。同一用户在同一租户内用相同键和正文重试时仍返回原任务。正文不同返回 409。`creation_unknown` 表示网关已保存任务和预留，尚未确认方舟是否创建。继续用同一个键查询，避免重复生成。列表返回 `items` 和 `next_before`。将后者传给下一次请求的 `before`。任务查询会刷新可查询状态。后台也会追踪已知的方舟任务。
+
+DELETE 排队任务成功且方舟确认取消时返回 200 和 `cancelled`。删除已结算的成功、失败或过期任务返回 204。运行中、创建结果未知或终态计量不足的任务返回 409。已删除任务保留历史和幂等记录。成功任务使用实际 `usage.completion_tokens`、实际分辨率和输入条件结算。`settlement_status` 显示本地结算状态。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| POST `/v0/management/ark-upstreams/:provider/video-generation` | 使用上游模型名、`key_index` 和 `prompt` 创建测试任务，或提交 `task_id` 读取该凭据的任务状态。创建测试可能消耗 AFP。 |
+| POST `/v0/management/ark-video/tasks/:id/reconcile` | 管理员根据原提交的上游证据，提交 `{"upstream_id":"cgt-..."}`。网关使用原凭据核对后认领任务。无法证明对应关系时保留预留。 |
+
+### 方舟语音
+
+在 Ark 连接下添加语音模型。为 `doubao-seed-tts-2.0` 选择 `speech`，为 `doubao-seed-asr-2.0` 选择 `transcription` 或 `realtime-audio`。可为两种转写操作配置不同的公开别名。连接仍填写 Agent Plan 专属 Base URL 和套餐 API Key，语音请求自动使用 `openspeech.bytedance.com`。模型行提供语音试跑及费率状态，管理测试可消耗上游 AFP。
+
+下面的示例使用公开别名 `lab-tts` 和 `lab-asr`。合成的 `voice` 填 Ark 音色 ID，`response_format` 默认为 `mp3`，也支持 `wav`、`pcm` 和 `opus`。PCM 为 24 kHz 单声道有符号 16 位小端 samples，Opus 放在 Ogg 容器中。可通过 `speed` 指定 0.5 至 2 倍语速。
+
+```bash
+curl -fsS "$BASE_URL/v1/audio/speech" \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"lab-tts","input":"你好，语音验收。","voice":"zh_female_vv_uranus_bigtts","response_format":"wav"}' \
+  -o speech.wav
+
+curl -fsS "$BASE_URL/v1/audio/transcriptions" \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -F model=lab-asr -F file=@sample.wav -F response_format=json
+```
+
+文件需为 16 kHz 单声道 PCM16 WAV，最长 60 秒。JSON 返回 `{"text":"..."}`，`response_format=text` 返回纯文本。
+
+实时客户端在 `/v1/audio/realtime?model=lab-live&max_duration_ms=6000` 发送 WebSocket 握手，并带普通 Bearer Key。连接成功后先读取 `session.ready`，再发送 16 kHz 单声道 PCM16 小端二进制帧。每帧最多 200 ms，建议按实际音频的节奏上传 100 至 200 ms。发送 `{"type":"finish"}` 结束上传。服务端发送 `transcript.partial` 更新当前文本，并在终态结算后发送带 `text` 和 `duration_ms` 的 `transcript.done`，然后以 1000 关闭。异常会话可能收到 `error` 事件并以 1011 关闭。断线后可重新发起会话，新连接重新检查权限与额度。
+
+语音与生图共用每用户月度分配和有效的上游日、月窗口。当前官方费率为 1350 AFP／万计费字符和 450 AFP／小时；准入时固定费率版本，结算采用上游报告的字符数或毫秒。无法确认终态的请求会保留待结算，明确拒绝的调用会释放预留。
 
 ## 用量历史
 

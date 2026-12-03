@@ -123,8 +123,11 @@ type Ledger interface {
 }
 
 type Runtime struct {
-	Ledger Ledger
-	RateAt func(time.Time) (Rate, bool)
+	Ledger          Ledger
+	RateAt          func(time.Time) (Rate, bool)
+	EmbeddingRateAt func(time.Time) (EmbeddingRate, bool)
+	VideoRateAt     func(time.Time) (VideoRates, bool)
+	AudioRateAt     func(string, time.Time) (AudioRate, bool)
 
 	mu           sync.RWMutex
 	observations map[[32]byte]*quotaObservation
@@ -187,55 +190,43 @@ func (w *Window) expired(at time.Time) bool {
 }
 
 func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSnapshot) (Reservation, error) {
+	return r.AdmitQuoted(ctx, s, b, func() (quotameter.Amount, quotameter.Rates, error) {
+		if r.RateAt != nil {
+			if rate, ok := r.RateAt(b.DispatchAt); ok {
+				return rate.PerOutput, quotameter.Rates{Provider: Protocol, Version: rate.Version, Source: rate.Source, DispatchAt: b.DispatchAt,
+					ToolRates: map[string]string{"output_image": rate.PerOutput.String()}}, nil
+			}
+		}
+		return 0, quotameter.Rates{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
+	})
+}
+
+// AdmitQuoted applies daily and monthly account protections to a verified media quote.
+func (r *Runtime) AdmitQuoted(ctx context.Context, s Settings, b quotameter.AttemptSnapshot,
+	quote func() (quotameter.Amount, quotameter.Rates, error)) (Reservation, error) {
 	if r == nil || r.Ledger == nil || b.ExecutionID == "" || b.ClientID == "" {
 		return Reservation{}, unavailable("ark_history_unavailable", "Ark requires an identified client and available SQLite usage history")
 	}
-	allocation, allocated := s.Allocations[b.ClientID]
+	_, allocated := s.Allocations[b.ClientID]
 	if !allocated {
 		return Reservation{}, &clienterror.GatewayError{Status: http.StatusForbidden, Code: "ark_allocation_missing", Message: "No monthly AFP allocation is configured for this client"}
 	}
 	at := b.DispatchAt
-	if r.RateAt == nil {
-		return Reservation{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
+	amount, rates, err := quote()
+	if err != nil {
+		return Reservation{}, err
 	}
-	rate, ok := r.RateAt(at)
-	if !ok {
-		return Reservation{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
-	}
-	o := r.Observation(s)
-	verified := o.identityVerified(at, s.ttl())
-	if o.PlanStatus != "" && !verified && at.Before(o.CollectedAt.Add(s.ttl())) {
-		return Reservation{}, unavailable("ark_plan_inactive", "Ark management did not verify an active personal Large plan")
-	}
-	reservation := Reservation{ObservedAt: o.CollectedAt, MonthlyAllocation: &allocation}
-	shanghai := time.FixedZone("Asia/Shanghai", 8*60*60)
-	local := at.In(shanghai)
-	reservation.MonthStart = time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, shanghai)
-	reservation.MonthReset = reservation.MonthStart.AddDate(0, 1, 0)
-	for _, item := range []struct {
-		name   string
-		window *Window
-	}{{"daily", o.Daily}, {"monthly", o.Monthly}} {
-		w := item.window
-		if !verified || !w.valid(at) {
-			if s.UnknownQuota != "allow" {
-				return Reservation{}, unavailable("ark_quota_unknown", "Ark daily or monthly AFP quota is missing or stale")
-			}
-			continue
-		}
-		reservation.Limits = append(reservation.Limits, Limit{
-			Window: item.name, Since: time.UnixMilli(w.SubscribeTime), Reset: time.UnixMilli(w.ResetTime),
-			Remaining: max(0, *w.Quota-*w.Used),
-		})
+	reservation, verified, err := r.visualQuotaReservation(s, b.ClientID, at)
+	if err != nil {
+		return Reservation{}, err
 	}
 	b.ContractVersion, b.Unit, b.AccountID = quotameter.ContractVersion, Unit, s.AccountID
 	b.AttemptID = rand.Text()
-	b.State, b.Reason, b.Reserved = "pending", "ark_output_unobserved", rate.PerOutput
+	b.State, b.Reason, b.Reserved = "pending", "ark_output_unobserved", amount
 	if !verified {
 		b.Reason = "ark_plan_unverified"
 	}
-	b.Policy.Rates = quotameter.Rates{Provider: Protocol, Version: rate.Version, Source: rate.Source, DispatchAt: at,
-		ToolRates: map[string]string{"output_image": rate.PerOutput.String()}}
+	b.Policy.Rates = rates
 	reservation.Billing = b
 	return reservation, r.Ledger.ReserveArk(ctx, reservation)
 }

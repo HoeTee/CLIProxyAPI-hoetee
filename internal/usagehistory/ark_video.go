@@ -315,7 +315,7 @@ WHERE account_id=? AND client_id=? AND dispatched_at>=? AND execution_id<>?`,
 		}
 		if used > int64(*r.MonthlyAllocation)-current {
 			return &clienterror.GatewayError{Status: http.StatusTooManyRequests, Code: "ark_allocation_exhausted",
-				Message: "Client monthly AFP allocation is exhausted", RetryAt: r.MonthReset}
+				Message: "Client monthly " + b.Unit + " allocation is exhausted", RetryAt: r.MonthReset}
 		}
 	}
 	for _, limit := range r.Limits {

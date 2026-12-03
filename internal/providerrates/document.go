@@ -437,6 +437,9 @@ func deepSeekPrices(models []string, rows map[string][]string) (map[string]quota
 }
 
 func validateCatalog(profile string, record catalog) error {
+	if profile == arkplan.EmbeddingProtocol {
+		return validateArkEmbeddingCatalog(record)
+	}
 	if profile == arkplan.Protocol {
 		return validateArkCatalog(record)
 	}

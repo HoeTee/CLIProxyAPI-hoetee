@@ -29,7 +29,7 @@ func (m *Manager) withModelOperation(ctx context.Context, req cliproxyexecutor.R
 			return legacy && auth.AuthSourceKind() != AuthSourceConfig
 		}
 		if len(entry.Models) == 0 {
-			return entry.ArkPlan == nil && operation == config.OperationChat
+			return entry.ArkPlan == nil && entry.ArkPAYG == nil && operation == config.OperationChat
 		}
 		model := rewriteModelForAuth(route, auth)
 		_, keys := modelAliasLookupCandidates(model)

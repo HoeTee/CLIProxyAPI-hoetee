@@ -56,7 +56,8 @@ func (s *Server) StartOfficialRateChecks(ctx context.Context, currentConfig func
 		go s.refreshArkPlan(ctx, currentConfig)
 	}
 	if s.officialRateStore != nil {
-		go s.checkArkRates(ctx, currentConfig)
+		go s.checkArkRates(ctx, currentConfig, arkplan.Protocol)
+		go s.checkArkRates(ctx, currentConfig, arkplan.EmbeddingProtocol)
 	}
 }
 
@@ -87,21 +88,21 @@ func (s *Server) refreshArkPlan(ctx context.Context, currentConfig func() *confi
 	}
 }
 
-func (s *Server) checkArkRates(ctx context.Context, currentConfig func() *config.Config) {
+func (s *Server) checkArkRates(ctx context.Context, currentConfig func() *config.Config, profile string) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	runOfficialRateCheck(ctx, ticker.C, func(ctx context.Context) {
 		cfg := currentConfig()
-		if cfg == nil || cfg.Home.Enabled || time.Since(s.officialRateStore.Snapshot(arkplan.Protocol).LastCheckedAt) < officialRateCheckInterval {
+		if cfg == nil || cfg.Home.Enabled || time.Since(s.officialRateStore.Snapshot(profile).LastCheckedAt) < officialRateCheckInterval {
 			return
 		}
 		for _, entry := range cfg.OpenAICompatibility {
-			if entry.Disabled || entry.ArkPlan == nil {
+			if entry.Disabled || entry.BillingProvider() != profile {
 				continue
 			}
 			client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
-			if _, err := s.officialRateStore.Sync(ctx, arkplan.Protocol, client); err != nil && ctx.Err() == nil {
-				log.WithError(err).WithField("profile", arkplan.Protocol).Warn("official rate check failed; retaining verified rates")
+			if _, err := s.officialRateStore.Sync(ctx, profile, client); err != nil && ctx.Err() == nil {
+				log.WithError(err).WithField("profile", profile).Warn("official rate check failed; retaining verified rates")
 			}
 			return
 		}

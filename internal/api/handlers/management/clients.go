@@ -257,6 +257,9 @@ func (h *Handler) saveClientChange(c *gin.Context, id string, body clientChange,
 			if entry.ArkPlan != nil {
 				delete(entry.ArkPlan.Allocations, id)
 			}
+			if entry.ArkPAYG != nil {
+				delete(entry.ArkPAYG.Allocations, id)
+			}
 		}
 		next.RequireAPIKey = true
 	}

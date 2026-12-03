@@ -47,6 +47,7 @@ type openAICompatibilityAPIKeyWithAuthIndex struct {
 type openAICompatibilityWithAuthIndex struct {
 	ProviderID            string                                   `json:"provider-id"`
 	Protocol              string                                   `json:"protocol,omitempty"`
+	ArkPAYG               *arkplan.EmbeddingPAYGSettings           `json:"ark-payg,omitempty"`
 	ArkPlan               *arkplan.Settings                        `json:"ark-plan,omitempty"`
 	Name                  string                                   `json:"name"`
 	Priority              int                                      `json:"priority,omitempty"`
@@ -346,6 +347,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			ProviderID:            entry.ProviderKey(),
 			Protocol:              entry.Protocol,
 			ArkPlan:               entry.ArkPlan,
+			ArkPAYG:               entry.ArkPAYG,
 			Name:                  entry.Name,
 			Priority:              entry.Priority,
 			Disabled:              entry.Disabled,

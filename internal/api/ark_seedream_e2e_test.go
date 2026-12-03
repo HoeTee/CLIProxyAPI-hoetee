@@ -237,10 +237,10 @@ usage-board:
 		403, "provider_not_allowed")
 	has(post("/v1/chat/completions", "fixture-ordinary", `{"model":"ordinary-chat","messages":[{"role":"user","content":"hello"}]}`),
 		200, "fixture chat")
-	has(post(probe+"/speech", localPassword, `{}`), 400, "unsupported Ark upstream operation")
-	has(post("/v1/embeddings", "fixture-designer", `{}`), 404, "")
-	has(post("/v1/video/tasks", "fixture-designer", `{}`), 404, "")
-	has(post("/v1/audio/speech", "fixture-designer", `{}`), 404, "")
+	has(post(probe+"/speech", localPassword, `{}`), 400, "select a saved Ark credential")
+	has(post("/v1/embeddings", "fixture-designer", `{}`), 400, "ark_embedding_request_invalid")
+	has(post("/v1/video/tasks", "fixture-designer", `{}`), 400, "ark_video_idempotency_key_required")
+	has(post("/v1/audio/speech", "fixture-designer", `{}`), 400, "ark_audio_request_invalid")
 	has(post(probe+"/catalog", localPassword, `{"key_index":1}`), 200, `"status":401`)
 	has(post(probe+"/image-generation", localPassword, fmt.Sprintf(`{"model":%q,"prompt":"probe","key_index":1}`, arkplan.Model)), 200, `"status":200`)
 	if catalogs.Load() != 1 || calls.Load() != 1 {

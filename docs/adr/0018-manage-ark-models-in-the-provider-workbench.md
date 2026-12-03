@@ -19,3 +19,9 @@ Validate model operations on config load and save. Dispatch and retry select a c
 ## Consequences
 
 Stock OpenAI Compatible still uses its own Workbench group and its existing chat and image contracts. Ark initially exposes single URL image generation with the Seedream settlement defined in [ADR 0015](0015-meter-ark-seedream-afp.md). Model operation identifiers provide the common contract for subsequent adapters. See the [adapter development reference](../ark-adapter-development.md) for their route, configuration, and accounting integration points.
+
+The Ark group also includes the distinct PAYG connection for embedding operations. The connection Sheet records the billing mode on creation and displays its unit with the associated allocations. [ADR 0019](0019-meter-ark-payg-embeddings-in-cny.md)
+
+[ADR 0020](0020-persist-ark-video-tasks-and-settlement.md) adds durable Agent Plan video tasks.
+
+[ADR 0021](0021-meter-ark-voice-at-terminal-results.md) adds synthesis, file transcription, and realtime transcription to the same Ark model Sheet.

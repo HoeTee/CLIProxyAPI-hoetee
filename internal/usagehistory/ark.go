@@ -5,10 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
@@ -34,40 +32,8 @@ func (s *Store) ReserveArk(ctx context.Context, r arkplan.Reservation) error {
 		return err
 	}
 	defer rollbackQuery(tx)
-	row, err := tx.ExecContext(ctx, `INSERT INTO history_ark VALUES (?, ?, ?, ?, ?, 0, ?, 'in_flight') ON CONFLICT DO NOTHING`,
-		b.ExecutionID, b.AttemptID, b.AccountID, b.ClientID, b.DispatchAt.UnixMilli(), int64(b.Reserved))
-	if err != nil {
+	if err = reserveArkTx(ctx, tx, r); err != nil {
 		return err
-	}
-	if n, err := row.RowsAffected(); err != nil || n != 1 {
-		return &clienterror.GatewayError{Status: http.StatusConflict, Code: "ark_execution_exists", Message: "Ark execution already has a reservation"}
-	}
-	current := int64(b.Reserved)
-	if r.MonthlyAllocation != nil {
-		var used int64
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(held),0) FROM history_ark
-WHERE account_id=? AND client_id=? AND dispatched_at>=? AND execution_id<>?`,
-			b.AccountID, b.ClientID, r.MonthStart.UnixMilli(), b.ExecutionID).Scan(&used)
-		if err != nil {
-			return err
-		}
-		if used > int64(*r.MonthlyAllocation)-current {
-			return &clienterror.GatewayError{Status: http.StatusTooManyRequests, Code: "ark_allocation_exhausted",
-				Message: "Client monthly AFP allocation is exhausted", RetryAt: r.MonthReset}
-		}
-	}
-	for _, limit := range r.Limits {
-		var used int64
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(held),0) FROM history_ark
-WHERE account_id=? AND dispatched_at>=? AND execution_id<>? AND (state!='settled' OR settled_at>=?)`,
-			b.AccountID, limit.Since.UnixMilli(), b.ExecutionID, r.ObservedAt.UnixMilli()).Scan(&used)
-		if err != nil {
-			return err
-		}
-		if used > int64(limit.Remaining)-current {
-			return &clienterror.GatewayError{Status: http.StatusTooManyRequests, Code: "ark_upstream_quota_exhausted",
-				Message: "Ark " + limit.Window + " AFP quota is exhausted", RetryAt: limit.Reset}
-		}
 	}
 	return s.commitArkBilling(ctx, tx, b)
 }

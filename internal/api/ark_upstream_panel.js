@@ -54,10 +54,10 @@ function arkSheetTitle({mode, modelIndex}) {
 function upstreamWorkbenchGroups(groups) {
   return groups.flatMap(group => {
     if (group.id !== "openaiCompatibility") return [group];
-    const ark = group.resources.filter(resource => resource.raw.protocol === arkProtocol)
+    const ark = group.resources.filter(resource => isArkProtocol(resource.raw.protocol))
       .map(resource => ({...resource, id: resource.raw.providerID || resource.id}));
     return [
-      {...group, resources: group.resources.filter(resource => resource.raw.protocol !== arkProtocol)},
+      {...group, resources: group.resources.filter(resource => !isArkProtocol(resource.raw.protocol))},
       {id: arkProtocol, resources: ark},
     ];
   });
@@ -75,7 +75,7 @@ const arkOperations = [{
   id: "image-generation", family: "image", label: () => arkText("Image generation", "图片生成"),
   familyLabel: () => arkText("Image", "图片"), model: arkModel,
   Probe: ArkImageProbe,
-}];
+}, ...arkEmbeddingOperations, arkVideoOperation, ...arkAudioOperations];
 
 function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDelete, onToggle}) {
   useConsoleLocale();
@@ -97,6 +97,7 @@ function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDele
 function ArkConnectionResources({resource, family, disabled, onEdit, onModel, onDelete, onToggle}) {
   const create = y.createElement;
   const {raw: entry} = resource;
+  const payg = entry.protocol === arkPAYG;
   const {data} = usePanelRead("/ark-upstreams/" + encodeURIComponent(resource.id), !!entry.providerID && !entry.disabled);
   const action = (label, run, blocked = false) => create("button", {type: "button", className: "btn",
     disabled: disabled || blocked, onClick: run}, label);
@@ -108,20 +109,24 @@ function ArkConnectionResources({resource, family, disabled, onEdit, onModel, on
       action(arkText("Delete connection", "删除连接"), () => onDelete(resource)))},
     create("div", {className: "console-toolbar"},
       create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") : arkText("Enabled", "已启用")),
-      entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, arkText("Manage AFP allocations", "管理 AFP 分配"))),
+      payg && create("span", {className: "console-help"}, arkText("PAYG / CNY", "按量 / CNY")),
+      entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, payg ?
+        arkText("Manage CNY allocations", "管理 CNY 分配") : arkText("Manage AFP allocations", "管理 AFP 分配"))),
     !entry.arkModels?.length && create(PanelNote, null, arkText("No models configured.", "尚未配置模型。")),
     entry.arkModels?.map((model, index) => {
       const operations = arkOperations.filter(operation => (!family || operation.family === family) &&
         modelOperations(model).includes(operation.id));
       if (!operations.length) return null;
       const image = operations.some(operation => operation.id === "image-generation");
+      const audio = operations.some(operation => operation.family === "audio");
+      const video = operations.some(operation => operation.id === "video-generation");
       return create("div", {key: index, className: "ark-model-row", "data-ark-model": modelPublicName(entry.prefix, model)},
         create("div", null,
           create("strong", null, modelPublicName(entry.prefix, model)),
           create("div", {className: "console-help"}, consoleText("providers.rawModel") + " " + model.name),
           create("div", {className: "console-help"}, operations.map(operation => operation.label()).join(" · "))),
         create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") :
-          image && data ? arkRateText(data.rate) : arkText("Configured", "已配置")),
+          payg && data ? arkEmbeddingRateText(data.rate) : image && data ? arkRateText(data.rate) : video && data ? arkVideoRateText(data.video_rate, model.name) : audio && data ? arkAudioRateText(data.audio_rates?.[model.name], model.name) : arkText("Configured", "已配置")),
         create("div", {className: "console-toolbar"},
           action(arkText("Edit model", "编辑模型"), () => onModel(resource, index, "edit")),
           action(arkText("Test model", "测试模型"), () => onModel(resource, index, "detail"), entry.disabled)));
@@ -133,14 +138,17 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
   const create = y.createElement;
   const saved = resource?.raw;
   const plan = saved?.arkPlan;
+  const billing = saved?.arkPAYG;
   const [initial] = y.useState(() => ({
     name: saved?.name || "", base: saved?.baseUrl || arkBaseURL, prefix: saved?.prefix || "",
-    disabled: saved?.disabled || false, account: plan?.["account-id"] || "",
+    disabled: saved?.disabled || false, protocol: saved?.protocol || arkProtocol,
+    account: billing?.["account-id"] || plan?.["account-id"] || "",
     accessEnv: plan?.["access-key-env"] || "", secretEnv: plan?.["secret-key-env"] || "",
     unknown: plan?.["unknown-quota"] || "deny", ttl: plan?.["snapshot-ttl-seconds"] || "",
     keys: saved?.apiKeyEntries?.length ? saved.apiKeyEntries : [{apiKey: ""}],
   }));
   const [draft, setDraft] = y.useState(initial);
+  const payg = draft.protocol === arkPAYG;
   const [error, setError] = y.useState("");
   const dirty = draft !== initial;
   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -153,13 +161,13 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
     setError("");
     try {
       await onSubmit({
-        protocol: arkProtocol, name: draft.name, prefix: draft.prefix, disabled: draft.disabled,
+        protocol: draft.protocol, name: draft.name, prefix: draft.prefix, disabled: draft.disabled,
         "base-url": draft.base,
         "api-key-entries": draft.keys.map(key => ({"api-key": key.apiKey, "proxy-url": key.proxyUrl, weight: key.weight})),
-        "ark-plan": {
+        ...(payg ? {"ark-payg": {"account-id": draft.account}} : {"ark-plan": {
           "account-id": draft.account, "access-key-env": draft.accessEnv, "secret-key-env": draft.secretEnv,
           "unknown-quota": draft.unknown, "snapshot-ttl-seconds": Number(draft.ttl),
-        },
+        }}),
       });
     } catch (error) {
       setError(error.message || arkText("Could not save connection", "保存连接失败"));
@@ -167,10 +175,22 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
   };
   return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit},
     input("name", arkText("Connection name", "连接名称"), {required: true}),
+    create("label", {className: "console-field"}, arkText("Billing mode", "计费方式"),
+      create("select", {className: "input", value: draft.protocol, disabled: mutating || !!saved,
+        onChange: event => {
+          const protocol = event.target.value;
+          setDraft(old => ({...old, protocol, base: protocol === arkPAYG ? arkEmbeddingBase : arkBaseURL,
+            account: "", keys: [{apiKey: ""}]}));
+        }},
+        create("option", {value: arkProtocol}, "Agent Plan / AFP"),
+        create("option", {value: arkPAYG}, arkText("PAYG / CNY", "按量 / CNY")))),
     input("base", "Base URL", {required: true, type: "url"}),
+    create("p", {className: "console-help"}, arkText(
+      "Voice requests use openspeech.bytedance.com with the same Agent Plan API key.",
+      "语音请求使用 openspeech.bytedance.com 和同一 Agent Plan 专属 API Key。")),
     input("prefix", consoleText("providers.prefix")),
     ...draft.keys.map((key, index) => create("div", {className: "console-form", key: index},
-      create("label", {className: "console-field"}, arkText("Agent Plan API key", "Agent Plan 专属 API Key") + " " + (index + 1),
+      create("label", {className: "console-field"}, (payg ? arkText("Standard Ark API key", "Ark 标准 API Key") : arkText("Agent Plan API key", "Agent Plan 专属 API Key")) + " " + (index + 1),
         create("input", {className: "input", type: "password", value: key.apiKey, required: true, disabled: mutating,
           autoComplete: "new-password", onChange: event => {
             const value = event.target.value;
@@ -181,15 +201,15 @@ function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChang
     create("button", {type: "button", className: "btn", disabled: mutating,
       onClick: () => set("keys", [...draft.keys, {apiKey: ""}])}, arkText("Add key", "添加凭据")),
     create("fieldset", {className: "console-form"},
-      create("legend", null, "Ark Agent Plan · Personal Large"),
-      input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true}),
-      input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
-      input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
-      input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
-      create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
+      create("legend", null, payg ? arkText("Ark PAYG / CNY", "Ark 按量 / CNY") : "Ark Agent Plan · Personal Large"),
+      input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true, disabled: mutating || (payg && !!saved)}),
+      !payg && input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
+      !payg && input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
+      !payg && input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
+      !payg && create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
         create("select", {className: "input", disabled: mutating, value: draft.unknown, onChange: event => set("unknown", event.target.value)},
-          create("option", {value: "deny"}, arkText("Block generation", "阻止生图")),
-          create("option", {value: "allow"}, arkText("Allow generation with local allocation", "按本地分配允许生图"))))),
+          create("option", {value: "deny"}, arkText("Block requests", "阻止调用")),
+          create("option", {value: "allow"}, arkText("Allow requests within local allocation", "按本地分配允许调用"))))),
     create("label", null, create("input", {type: "checkbox", checked: draft.disabled, disabled: mutating,
       onChange: event => set("disabled", event.target.checked)}), " ", arkText("Disabled", "停用")),
     error && create("p", {role: "alert"}, error));
@@ -201,13 +221,14 @@ function ArkModelEditor({resource, modelIndex, formId, mutating, onSubmit, onDir
   const entry = resource.raw;
   const models = entry.arkModels || [];
   const saved = models[modelIndex];
-  const [operationID, setOperation] = y.useState(() => saved ? modelOperations(saved)[0] : arkOperations[0].id);
-  const operation = arkOperations.find(item => item.id === operationID);
+  const choices = arkOperationsFor(entry.protocol);
+  const [operationID, setOperation] = y.useState(() => saved ? modelOperations(saved)[0] : choices[0].id);
+  const operation = choices.find(item => item.id === operationID);
   const [name, setName] = y.useState(saved?.name || operation?.model || "");
   const [alias, setAlias] = y.useState(saved?.alias || "");
   const [remove, setRemove] = y.useState(false);
   const [error, setError] = y.useState("");
-  const dirty = !saved ? Boolean(alias || name !== arkOperations[0].model || operationID !== arkOperations[0].id) :
+  const dirty = !saved ? Boolean(alias || name !== choices[0].model || operationID !== choices[0].id) :
     remove || name !== saved.name || alias !== saved.alias || operationID !== modelOperations(saved)[0];
   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   const submit = async event => {
@@ -227,8 +248,8 @@ function ArkModelEditor({resource, modelIndex, formId, mutating, onSubmit, onDir
     create("label", {className: "console-field"}, arkText("Operation", "操作"),
       create("select", {className: "input", value: operationID, disabled: mutating || remove, onChange: event => {
         setOperation(event.target.value);
-        setName(arkOperations.find(item => item.id === event.target.value)?.model || "");
-      }}, arkOperations.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
+        setName(choices.find(item => item.id === event.target.value)?.model || "");
+      }}, choices.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
     create("label", {className: "console-field"}, consoleText("providers.rawModel"),
       create("input", {className: "input", value: name, disabled: mutating || remove, required: true, onChange: event => setName(event.target.value)})),
     create("label", {className: "console-field"}, arkText("Model alias", "模型别名"),
@@ -317,8 +338,8 @@ function arkStamp(value) {
     hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Shanghai"}) : arkText("Unknown", "未知");
 }
 
-function arkAFP(value) {
-  return value == null ? arkText("Unknown", "未知") : quotaPretty(value) + " AFP";
+function arkAFP(value, unit = "AFP") {
+  return value == null ? arkText("Unknown", "未知") : quotaPretty(value) + " " + unit;
 }
 
 function ArkQuotaWindows({data}) {
@@ -381,12 +402,13 @@ function ArkAllocationEditor({provider, client, current, refresh, onClose}) {
   const [error, setError] = y.useState("");
   const [busy, setBusy] = y.useState(false);
   const orphan = client.missing;
+  const unit = provider.billingUnit || "AFP";
   async function save(event) {
     event.preventDefault();
     const input = value.trim();
     const amount = quotaNano(input);
     if (input && amount == null) {
-      setError(arkText("Enter a non-negative AFP decimal with at most nine fractional digits.", "请输入最多九位小数的非负 AFP 额度。"));
+      setError(arkText("Enter a non-negative decimal with at most nine fractional digits.", "请输入最多九位小数的非负额度。"));
       return;
     }
     setBusy(true);
@@ -404,7 +426,8 @@ function ArkAllocationEditor({provider, client, current, refresh, onClose}) {
     }
   }
   return create("form", {className: "console-form", onSubmit: save, "data-ark-allocation-editor": client.id},
-    create("label", {className: "console-field"}, (client.display_name || client.id) + " · " + arkText("Monthly AFP allocation", "月度 AFP 分配"),
+    create("label", {className: "console-field"}, (client.display_name || client.id) + " · " +
+      (unit === "CNY" ? arkText("Monthly CNY allocation", "月度 CNY 分配") : arkText("Monthly AFP allocation", "月度 AFP 分配")),
       create("input", {className: "input", inputMode: "decimal", value: value === "" || orphan ? "" : value,
         autoFocus: true, disabled: busy || orphan, onChange: event => setValue(event.target.value)})),
     create("p", {className: "console-help"}, arkText("Leave empty to unset. A saved zero blocks paid requests.",
@@ -428,6 +451,8 @@ function ArkQuotaPage({provider, connected, selection, select}) {
   const [syncingRate, setSyncingRate] = y.useState(false);
   const [rateResult, setRateResult] = y.useState("");
   const data = state.data;
+  const payg = provider.kind === arkPAYG;
+  const unit = provider.billingUnit || (payg ? "CNY" : "AFP");
   const allocations = data?.allocations || {};
   const clients = directory.data?.clients || [];
   const clientIDs = new Set(clients.map(client => client.id));
@@ -474,10 +499,10 @@ function ArkQuotaPage({provider, connected, selection, select}) {
     }
   }
   return create(y.Fragment, null,
-    create(PanelSection, {title: provider.name + " · " + arkText("Upstream AFP quota", "上游 AFP 额度"),
+    create(PanelSection, {title: provider.name + " · " + (payg ? arkText("PAYG / CNY", "按量 / CNY") : arkText("Upstream AFP quota", "上游 AFP 额度")),
       action: create("div", {className: "console-toolbar"},
         create(Yi, {to: "/usage-history?" + new URLSearchParams({provider: provider.id})}, consoleText("nav.usageHistory")),
-        create("button", {type: "button", className: "console-button", disabled: checking || !connected || !data || data.disabled,
+        !payg && create("button", {type: "button", className: "console-button", disabled: checking || !connected || !data || data.disabled,
           onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")),
         create("button", {type: "button", className: "console-button", disabled: syncingRate || !connected || !data || data.disabled,
           onClick: syncRate}, consoleText(syncingRate ? "rates.syncing" : "rates.sync")))},
@@ -488,8 +513,8 @@ function ArkQuotaPage({provider, connected, selection, select}) {
           arkText("This refresh failed", "本次刷新失败") + " · " + refreshResult.error),
       state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
       !data && state.pending && create(PanelNote, null, consoleText("quota.loading_quota_status")),
-      data && create(ArkQuotaWindows, {data})),
-    create(PanelSection, {title: arkText("Monthly AFP allocations", "月度 AFP 分配"),
+      data && (payg ? create(PanelNote, null, arkEmbeddingRateText(data.rate)) : create(ArkQuotaWindows, {data}))),
+    create(PanelSection, {title: payg ? arkText("Monthly CNY allocations", "月度 CNY 分配") : arkText("Monthly AFP allocations", "月度 AFP 分配"),
       action: create(Yi, {to: "/clients"}, consoleText("quota.manage_tenants_and_users"))},
       create("p", {className: "console-help"}, arkText("Local user allocations reset on the first day of each calendar month (Beijing time).",
         "本地用户额度按北京时间自然月计算，每月 1 日重置。")),
@@ -517,7 +542,7 @@ function ArkQuotaPage({provider, connected, selection, select}) {
                 client.allowed_providers?.length > 0 && !client.allowed_providers.includes(provider.id) &&
                   create("small", null, arkText("Provider access denied", "无此供应商调用权限"))),
               create("td", {"data-label": columns[1]}, client.tenant_name || client.tenant_id),
-              create("td", {"data-label": columns[2]}, Object.hasOwn(allocations, client.id) ? arkAFP(allocations[client.id]) : arkText("Unallocated", "未分配")),
+              create("td", {"data-label": columns[2]}, Object.hasOwn(allocations, client.id) ? arkAFP(allocations[client.id], unit) : arkText("Unallocated", "未分配")),
               create("td", {"data-label": columns[3]}, create("button", {type: "button", className: "console-button", disabled: !connected || state.error,
                 onClick: () => edit(client)}, arkText("Edit allocation", "编辑分配")))))))),
         create(ConsolePagination, {page: currentPage, total: filtered.length, onChange: setPage}))));

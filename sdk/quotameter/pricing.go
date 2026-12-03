@@ -34,7 +34,7 @@ func BillingUnit(provider string) string {
 		return "points"
 	case "codex":
 		return "credits"
-	case "deepseek":
+	case "deepseek", "ark-payg":
 		return "CNY"
 	case "ark-agent-plan":
 		return "AFP"

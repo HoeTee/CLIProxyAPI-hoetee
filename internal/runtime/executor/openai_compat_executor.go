@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
@@ -110,7 +111,24 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
 }
 
 func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
-	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+	if operation := config.ModelOperation(opts.SourceFormat.String()); operation.IsArkAudio() {
+		return e.executeArkAudio(ctx, auth, req, e.resolveCompatConfig(auth), operation)
+	}
+	if opts.SourceFormat.String() == arkplan.VideoOperation {
+		var rateAt func(time.Time) (arkplan.VideoRates, bool)
+		if runtime := e.arkVideoRuntime(); runtime != nil {
+			rateAt = runtime.VideoRateAt
+		}
+		return e.executeArkVideo(ctx, auth, req, opts, rateAt)
+	}
+	entry := e.resolveCompatConfig(auth)
+	if arkplan.IsEmbeddingOperation(opts.SourceFormat.String()) {
+		return e.executeArkEmbedding(ctx, auth, req, opts, entry)
+	}
+	if entry != nil && entry.ArkPAYG != nil {
+		return resp, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "Ark PAYG supports embedding operations only")
+	}
+	if entry != nil && entry.ArkPlan != nil {
 		if opts.Stream || openAICompatImageEndpointPath(opts) != openAICompatImagesGenerationsPath {
 			return resp, arkOperationError()
 		}
@@ -359,7 +377,12 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
 }
 
 func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
-	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+	if config.ModelOperation(opts.SourceFormat.String()).IsArkAudio() {
+		return nil, arkStop{arkAudioGatewayError(http.StatusBadRequest, "model_operation_not_supported", "Use the dedicated Ark voice route")}
+	}
+	if entry := e.resolveCompatConfig(auth); arkplan.IsEmbeddingOperation(opts.SourceFormat.String()) || (entry != nil && entry.ArkPAYG != nil) {
+		return nil, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "Ark PAYG embeddings are synchronous")
+	} else if entry != nil && entry.ArkPlan != nil {
 		return nil, arkOperationError()
 	}
 	if e.nativeChatProvider() {

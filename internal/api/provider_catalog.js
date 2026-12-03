@@ -37,8 +37,8 @@ function buildProviderCatalog(compatibility, planConnections = [], oauthProvider
   for (const entry of compatibility ?? []) {
     if (!entry["base-url"]?.trim()) continue;
     const base = entry["base-url"].trim().replace(/\/+$/, "");
-    const isArk = entry.protocol === arkProtocol;
-    const kind = isArk ? arkProtocol : panelGLMCodingPlan(base) ? "glm-coding-plan" : /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(base) ? "deepseek" : null;
+    const isArk = isArkProtocol(entry.protocol);
+    const kind = isArk ? entry.protocol : panelGLMCodingPlan(base) ? "glm-coding-plan" : /^https:\/\/api\.deepseek\.com(?:\/v1)?$/.test(base) ? "deepseek" : null;
     const id = (isArk && entry["provider-id"]) || runtime.find(provider => (provider.id.startsWith("openai-compatible-") || provider.id === kind) &&
       normalizedProviderID(provider.name || "") === normalizedProviderID(entry.name || ""))?.id || compatAccessProviderID(entry.name ?? "");
     if (!providers.has(id)) {
@@ -59,7 +59,7 @@ function buildProviderCatalog(compatibility, planConnections = [], oauthProvider
     const saved = providers.get(provider.id);
     const defaults = quotaProviders.find(item => item.id === provider.protocol);
     return {...defaults, ...saved, id: provider.id, name: provider.name || saved?.name || provider.id,
-      kind: provider.protocol || saved?.kind, historyId: provider.protocol === arkProtocol ? provider.id : saved?.historyId ?? historyProviderID(provider.id),
+      kind: provider.protocol || saved?.kind, historyId: isArkProtocol(provider.protocol) ? provider.id : saved?.historyId ?? historyProviderID(provider.id),
       billingUnit: provider.unit || "", fields: saved?.fields ?? defaults?.fields ?? [], entries: saved?.entries ?? []};
   });
 }

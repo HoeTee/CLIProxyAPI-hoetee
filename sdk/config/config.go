@@ -41,6 +41,7 @@ type OpenAICompatibilityAPIKey = internalconfig.OpenAICompatibilityAPIKey
 type OpenAICompatibilityModel = internalconfig.OpenAICompatibilityModel
 type ModelOperation = internalconfig.ModelOperation
 type ArkPlanSettings = internalconfig.ArkPlanSettings
+type ArkPAYGSettings = internalconfig.ArkPAYGSettings
 
 type TLS = internalconfig.TLSConfig
 
@@ -49,6 +50,9 @@ const (
 	OperationChat                = internalconfig.OperationChat
 	OperationImageGeneration     = internalconfig.OperationImageGeneration
 	OperationImageEdit           = internalconfig.OperationImageEdit
+	OperationSpeech              = internalconfig.OperationSpeech
+	OperationTranscription       = internalconfig.OperationTranscription
+	OperationRealtimeAudio       = internalconfig.OperationRealtimeAudio
 )
 
 func LoadConfig(configFile string) (*Config, error) { return internalconfig.LoadConfig(configFile) }

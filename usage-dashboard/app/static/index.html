@@ -1633,7 +1633,7 @@
   }
   function formatInt(n) { return L.formatInt(n); }
   function metricValue(u, key) { return L.metricValue(u, key); }
-  function chartNumber(key, value, billingPrecision = 2) {
+  function chartNumber(key, value, billingPrecision = data.billing_unit === "CNY" ? 9 : 2) {
     return Number(value).toLocaleString("en-US", {maximumFractionDigits: key === "points" ? billingPrecision : 0});
   }
   function chartValue(key, value) {
@@ -1656,7 +1656,7 @@
   }
   function metricText(key, value, text) {
     if (value == null) return text === "无调用" ? tr("无调用", "No requests") : "—";
-    if (key === "points") return chartNumber(key, value, 8) + " " + billingUnit();
+    if (key === "points") return chartNumber(key, value, data.billing_unit === "CNY" ? 9 : 8) + " " + billingUnit();
     if (language === "zh") return text;
     if (key === "tokens") return formatInt(value) + " tokens";
     return formatInt(value) + (Number(value) === 1 ? " request" : " requests");
