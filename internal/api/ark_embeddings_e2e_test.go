@@ -187,6 +187,7 @@ openai-compatibility:
 	manager := coreauth.NewManager(nil, &coreauth.FillFirstSelector{}, nil)
 	var server *Server
 	registered := map[string]bool{}
+	modelsPublished := make(chan struct{}, 1)
 	apply := func(current *config.Config) {
 		manager.SetConfig(current)
 		credentials, synthErr := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{
@@ -229,6 +230,14 @@ openai-compatibility:
 		WithConfigReloadHook(func(_ context.Context, next *config.Config) {
 			server.UpdateClients(next)
 			apply(next)
+			for _, entry := range next.OpenAICompatibility {
+				if entry.ProviderKey() == provider && len(entry.Models) == 2 {
+					select {
+					case modelsPublished <- struct{}{}:
+					default:
+					}
+				}
+			}
 		}))
 	t.Cleanup(func() {
 		if err := server.Stop(context.Background()); err != nil {
@@ -275,6 +284,13 @@ openai-compatibility:
 	patch := func(path, body string) *httptest.ResponseRecorder { return do(http.MethodPatch, path, admin, body) }
 	models := fmt.Sprintf(`[{"name":%q,"alias":"text","operations":["embeddings"]},{"name":%q,"alias":"joint","operations":["multimodal-embeddings"]}]`, arkplan.EmbeddingModel, arkplan.EmbeddingModel)
 	has(patch(management+"/openai-compatibility", fmt.Sprintf(`{"provider_id":%q,"expected_models":[],"value":{"models":%s}}`, provider, models)), 200, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-modelsPublished:
+	case <-ctx.Done():
+		t.Fatal("saved embedding models were not published")
+	}
 	has(patch(management+"/openai-compatibility", fmt.Sprintf(`{"provider_id":%q,"value":{"protocol":"ark-agent-plan","ark-payg":null}}`, provider)), 409, "cannot switch Ark billing modes")
 	has(patch(management+"/openai-compatibility", fmt.Sprintf(`{"provider_id":%q,"value":{"api-key-entries":[{"api-key":"fixture-plan-key"}]}}`, provider)), 400, "shares a credential")
 	has(get(management+"/openai-compatibility", admin), 200, `"operations":["multimodal-embeddings"]`)
