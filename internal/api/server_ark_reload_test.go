@@ -15,7 +15,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
-func TestArkModelSaveDuringPublicRequests(t *testing.T) {
+func TestArkModelSaveDuringRequests(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -84,6 +84,10 @@ openai-compatibility:
 			for range 16 {
 				if out := request(http.MethodGet, "/v1/models", ""); out.Code != http.StatusOK {
 					t.Errorf("model catalog returned %d", out.Code)
+					return
+				}
+				if out := request(http.MethodGet, "/v0/management/openai-compatibility", ""); out.Code != http.StatusOK {
+					t.Errorf("management read returned %d", out.Code)
 					return
 				}
 			}
