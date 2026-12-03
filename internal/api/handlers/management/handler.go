@@ -4,6 +4,7 @@ package management
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
 	"net/http"
@@ -43,6 +44,7 @@ const attemptMaxIdleTime = 2 * time.Hour
 type Handler struct {
 	cfg                     *config.Config
 	persistedConfig         *config.Config
+	persistedFileHash       [sha256.Size]byte
 	runtimeClients          []config.ClientConfig
 	runtimeConfig           *config.Config
 	quotaPolicyState        func(context.Context, string, *config.Config) (QuotaRuntimeState, error)
@@ -149,15 +151,22 @@ func (h *Handler) SetConfig(cfg *config.Config) {
 		return
 	}
 	h.mu.Lock()
-	h.cfg = cfg
+	defer h.mu.Unlock()
 	h.runtimeClients = nil
 	h.runtimeConfig = nil
 	if cfg != nil {
 		h.runtimeClients = cfg.Clients
 		h.runtimeConfig = cfg.CloneForRuntime()
-		h.persistedConfig = cfg.CloneForRuntime()
 	}
-	h.mu.Unlock()
+	// The watcher can finish applying an older file while a management save has
+	// already replaced it. Keep subsequent edits based on the saved copy.
+	if h.reloadGeneration > h.appliedReloadGeneration && quotaConfigRevision(cfg) != quotaConfigRevision(h.persistedConfig) {
+		if raw, err := os.ReadFile(h.configFilePath); err == nil && sha256.Sum256(raw) == h.persistedFileHash {
+			return
+		}
+	}
+	h.cfg = cfg
+	h.persistedConfig = cfg.CloneForRuntime()
 }
 
 // SetAuthManager updates the auth manager reference used by management endpoints.
@@ -202,6 +211,10 @@ func (h *Handler) reloadSnapshotConfigLocked() configReloadSnapshot {
 	}
 	h.reloadGeneration++
 	h.persistedConfig = h.cfg.CloneForRuntime()
+	h.persistedFileHash = [sha256.Size]byte{}
+	if raw, err := os.ReadFile(h.configFilePath); err == nil {
+		h.persistedFileHash = sha256.Sum256(raw)
+	}
 	return configReloadSnapshot{
 		cfg:        h.cfg.CloneForRuntime(),
 		generation: h.reloadGeneration,
@@ -236,7 +249,6 @@ func (h *Handler) saveConfigAndSnapshotLocked(c *gin.Context) (snapshot configRe
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", errSave)})
 		return configReloadSnapshot{}, false
 	}
-	h.persistedConfig = h.cfg.CloneForRuntime()
 	return h.reloadSnapshotConfigLocked(), true
 }
 
