@@ -1,0 +1,438 @@
+diff --git a/DESIGN.md b/DESIGN.md
+index e1db50973..7789b3e92 100644
+--- a/DESIGN.md
++++ b/DESIGN.md
+@@ -34,6 +34,7 @@ Use these project preferences when proposing, implementing, or reviewing a chang
+ - **Keep the last verified rates when a refresh fails.** Existing models use their verified rates. New models with no verified rate stay unavailable. An extractor can help read the official source, and the service verifies the result before using it for billing. [Rate publication](docs/adr/0003-publish-verified-provider-rate-snapshots.md)
+ - **Check official rates at startup and every 24 hours in standalone mode.** Load existing snapshots first and use the same validation and publication path for scheduled and manual refreshes. Check DeepSeek holiday calendar coverage at startup and at dispatch. [Rate publication](docs/adr/0003-publish-verified-provider-rate-snapshots.md)
+ - **Protect Ark Personal Large image calls with the daily and monthly upstream AFP windows.** Schedule quota renewal before the configured snapshot TTL expires and apply the configured policy when an applicable window is unknown or stale. Enforce per-user monthly allocations in SQLite. Settle successful images against the rate version captured at dispatch. [Ark Agent Plan](docs/adr/0015-meter-ark-seedream-afp.md)
++- **Persist Ark video ownership and AFP reservation before dispatch.** Reuse the original credential for follow-up. Keep an uncertain create pending until an operator can verify its upstream ID. Settle each terminal task once against the actual billing tokens, resolution, input type, and frozen rate. [Ark video tasks](docs/adr/0020-persist-ark-video-tasks-and-settlement.md)
+ - **Edit Ark monthly AFP in Quotas and Allocations.** Open by stable provider ID and revision-check the saved allocation for the edited user. Distinguish zero AFP from an unset allocation. Preserve current allocations when saving upstream configuration. Show the last successful observation and the most recent refresh result separately. [Ark console](docs/adr/0017-edit-ark-allocations-in-quota-console.md)
+ - **Show public model IDs in the dashboard provider inventory.** Use a single Model column from the gateway's registered catalog, including any prefix. Keep upstream names in configuration and model selection. Show official rate status and manual refresh in Quotas and Allocations. Model discovery reads existing verified rates when needed. [Rate publication](docs/adr/0003-publish-verified-provider-rate-snapshots.md)
+ - **Populate provider selectors from current registrations.** AI Providers, Usage History, Quotas and Allocations, and user permissions use the current provider overview. A saved quota policy and an old link retain an identity for history and reconnection. The inventory follows the current connection or API-key registration. [Codex quota isolation](docs/adr/0001-isolate-codex-oauth-quota-pools.md)
+diff --git a/docs/api-reference_CN.md b/docs/api-reference_CN.md
+index 79ae529c3..39a134e6f 100644
+--- a/docs/api-reference_CN.md
++++ b/docs/api-reference_CN.md
+@@ -11,6 +11,9 @@
+ | GET `/v1/models` | 列出可用模型。示例中的模型 ID 要换成当前客户端可调用的 ID。 |
+ | POST `/v1/chat/completions` | 提交 `model` 和 `messages`。非流式响应从 `choices` 读取回复；上游返回用量时可读取 `usage`。 |
+ | POST `/v1/responses` | 提交 `model` 和 `input`，按 Responses 格式读取输出。使用前确认所选模型支持该路径。 |
++| POST `/v1/video/tasks` | 使用已配置的 Ark Seedance 公开模型名创建任务。提交 `Idempotency-Key`。 |
++| GET `/v1/video/tasks` | 列出当前客户端和租户的任务，用 `limit` 和 `before` 分页。 |
++| GET、DELETE `/v1/video/tasks/:id` | 查询网关任务，或向方舟请求取消排队任务、删除已结算的终态记录。 |
+ | POST `/v1/images/generations` | 使用配置中的公开模型名发起生图。Ark Seedream 首批支持文本生成一张 URL 图片。 |
+ 
+ 请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
+@@ -72,6 +75,27 @@ curl -sS "$BASE_URL/v1/images/generations" \
+ | POST `/v0/management/ark-upstreams/:provider/refresh-quota` | 用绑定的管理凭据更新个人套餐和 AFP 窗口。响应的 `refresh.state` 表示本次尝试结果，顶层 `state` 表示当前快照状态。 |
+ | POST `/v0/management/ark-upstreams/:provider/sync-official-rates` | 手动核验并发布当前官方费率，和启动及每 24 小时检查共用同一流程。 |
+ 
++### 方舟视频任务
++
++在 Ark 连接下添加 Seedance 模型并选择 `video-generation`。网关根据公开别名、客户端授权、配额和个人版官方费率决定是否受理。请求正文包含 `model` 和 `content`，可设置 `resolution`、`duration` 等模型参数。视频结果从 `content.video_url` 读取，原地址的有效期由方舟决定。
++
++```bash
++curl -sS "$BASE_URL/v1/video/tasks" \
++  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
++  -H "Idempotency-Key: render-001" \
++  -H "Content-Type: application/json" \
++  -d '{"model":"design-render","resolution":"480p","duration":4,"content":[{"type":"text","text":"树影在墙面上移动"}]}'
++```
++
++202 响应的 `id` 和 `Location` 指向网关任务。同一用户在同一租户内用相同键和正文重试时仍返回原任务。正文不同返回 409。`creation_unknown` 表示网关已保存任务和预留，尚未确认方舟是否创建。继续用同一个键查询，避免重复生成。列表返回 `items` 和 `next_before`。将后者传给下一次请求的 `before`。任务查询会刷新可查询状态。后台也会追踪已知的方舟任务。
++
++DELETE 排队任务成功且方舟确认取消时返回 200 和 `cancelled`。删除已结算的成功、失败或过期任务返回 204。运行中、创建结果未知或终态计量不足的任务返回 409。已删除任务保留历史和幂等记录。成功任务使用实际 `usage.completion_tokens`、实际分辨率和输入条件结算。`settlement_status` 显示本地结算状态。
++
++| 方法与路径 | 用途 |
++| --- | --- |
++| POST `/v0/management/ark-upstreams/:provider/video-generation` | 使用上游模型名、`key_index` 和 `prompt` 创建测试任务，或提交 `task_id` 读取该凭据的任务状态。创建测试可能消耗 AFP。 |
++| POST `/v0/management/ark-video/tasks/:id/reconcile` | 管理员根据原提交的上游证据，提交 `{"upstream_id":"cgt-..."}`。网关使用原凭据核对后认领任务。无法证明对应关系时保留预留。 |
++
+ ## 用量历史
+ 
+ | 方法与路径 | 主要返回字段 |
+diff --git a/internal/api/ark_seedream_e2e_test.go b/internal/api/ark_seedream_e2e_test.go
+index 632d4e3d0..9b8c351fb 100644
+--- a/internal/api/ark_seedream_e2e_test.go
++++ b/internal/api/ark_seedream_e2e_test.go
+@@ -239,7 +239,7 @@ usage-board:
+ 		200, "fixture chat")
+ 	has(post(probe+"/speech", localPassword, `{}`), 400, "unsupported Ark upstream operation")
+ 	has(post("/v1/embeddings", "fixture-designer", `{}`), 404, "")
+-	has(post("/v1/video/tasks", "fixture-designer", `{}`), 404, "")
++	has(post("/v1/video/tasks", "fixture-designer", `{}`), 400, "ark_video_idempotency_key_required")
+ 	has(post("/v1/audio/speech", "fixture-designer", `{}`), 404, "")
+ 	has(post(probe+"/catalog", localPassword, `{"key_index":1}`), 200, `"status":401`)
+ 	has(post(probe+"/image-generation", localPassword, fmt.Sprintf(`{"model":%q,"prompt":"probe","key_index":1}`, arkplan.Model)), 200, `"status":200`)
+diff --git a/internal/api/ark_upstream_panel.js b/internal/api/ark_upstream_panel.js
+index aa74d1577..85d6c84dc 100644
+--- a/internal/api/ark_upstream_panel.js
++++ b/internal/api/ark_upstream_panel.js
+@@ -75,7 +75,7 @@ const arkOperations = [{
+   id: "image-generation", family: "image", label: () => arkText("Image generation", "图片生成"),
+   familyLabel: () => arkText("Image", "图片"), model: arkModel,
+   Probe: ArkImageProbe,
+-}];
++}, arkVideoOperation];
+ 
+ function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDelete, onToggle}) {
+   useConsoleLocale();
+@@ -115,13 +115,14 @@ function ArkConnectionResources({resource, family, disabled, onEdit, onModel, on
+         modelOperations(model).includes(operation.id));
+       if (!operations.length) return null;
+       const image = operations.some(operation => operation.id === "image-generation");
++      const video = operations.some(operation => operation.id === "video-generation");
+       return create("div", {key: index, className: "ark-model-row", "data-ark-model": modelPublicName(entry.prefix, model)},
+         create("div", null,
+           create("strong", null, modelPublicName(entry.prefix, model)),
+           create("div", {className: "console-help"}, consoleText("providers.rawModel") + " " + model.name),
+           create("div", {className: "console-help"}, operations.map(operation => operation.label()).join(" · "))),
+         create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") :
+-          image && data ? arkRateText(data.rate) : arkText("Configured", "已配置")),
++          image && data ? arkRateText(data.rate) : video && data ? arkVideoRateText(data.video_rate, model.name) : arkText("Configured", "已配置")),
+         create("div", {className: "console-toolbar"},
+           action(arkText("Edit model", "编辑模型"), () => onModel(resource, index, "edit")),
+           action(arkText("Test model", "测试模型"), () => onModel(resource, index, "detail"), entry.disabled)));
+diff --git a/internal/api/client_quota_panel.go b/internal/api/client_quota_panel.go
+index 22e11d14b..8e32a0445 100644
+--- a/internal/api/client_quota_panel.go
++++ b/internal/api/client_quota_panel.go
+@@ -23,6 +23,9 @@ var clientQuotaPanelJS []byte
+ //go:embed ark_upstream_panel.js
+ var arkUpstreamPanelJS []byte
+ 
++//go:embed ark_video_panel.js
++var arkVideoPanelJS []byte
++
+ //go:embed provider_catalog.js
+ var providerCatalogJS []byte
+ 
+@@ -107,7 +110,7 @@ func serveClientQuotaPanel(c *gin.Context, path string, routes gin.RoutesInfo, b
+ 		{"{id:`observe`,labelKey:`nav_groups.observe`,items:[{path:`/quota`,labelKey:`nav.quota_management`,metaKey:`nav_meta.quota_management`,icon:K9.quota},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs}]},{id:`control`,labelKey:`nav_groups.control`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},...o?[{path:`/plugins`,labelKey:`nav.plugins`,metaKey:`nav_meta.plugins`,icon:K9.plugins},{path:`/plugin-store`,labelKey:`nav.plugin_store`,metaKey:`nav_meta.plugin_store`,icon:K9.pluginStore}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}", "{id:`observe`,labelKey:`console:nav.usageGroup`,items:[{path:`/usage-history`,labelKey:`console:nav.usageHistory`,icon:K9.quota},{path:`/quota`,labelKey:`console:nav.quota`,metaKey:`nav_meta.quota_management`,icon:K9.quota}]},{id:`identity`,labelKey:`console:nav.identityGroup`,items:[{path:`/clients`,labelKey:`console:nav.users`,icon:K9.authFiles}]},{id:`control`,labelKey:`console:nav.settingsGroup`,items:[{path:`/config`,labelKey:`nav.config_management`,metaKey:`nav_meta.config_management`,icon:K9.config},{path:`/logs`,labelKey:`nav.logs`,metaKey:`nav_meta.logs`,icon:K9.logs},...o?[{path:`/plugins`,labelKey:`console:nav.extensions`,metaKey:`nav_meta.plugins`,icon:K9.plugins}]:[],{path:`/system`,labelKey:`nav.system_info`,metaKey:`nav_meta.system_info`,icon:K9.system}]}"},
+ 		{"</head>", "<style data-tenant-management>" + string(managementControlsCSS) + "</style></head>"},
+ 		{"{id:s,type:c,message:l,duration:u=Gc,isExiting:d}=e,f=Im[c];", "{id:s,type:c,message:hostMessage,duration:u=Gc,isExiting:d}=e,l=e.consoleMessage?consoleText(e.consoleMessage.key,e.consoleMessage.params):hostMessage,f=Im[c];"},
+-		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
++		{"function Dee(){", string(managementControlsJS) + "\n" + string(consoleI18nJS) + "\n" + string(codexOAuthPanelJS) + "\n" + string(consoleFeedbackJS) + "\n" + string(quotaLocaleJS) + "\n" + string(quotaBulkPanelJS) + "\n" + string(quickStartPanelJS) + "\n" + string(clientQuotaPanelJS) + "\n" + string(arkVideoPanelJS) + "\n" + string(arkUpstreamPanelJS) + "\n" + string(providerCatalogJS) + "\n" + string(tenantManagementPanelJS) + "\n" + string(usageHistoryPanelJS) + "\n" + string(clientManagementPanelJS) + "\n" + string(clientImportPanelJS) + "\n" + string(oauthOnboardingPanelJS) + "\n" + string(extensionsPanelJS) + "\n" + apiReferenceScript + "\nfunction Dee(){"},
+ 		{"className:JA.tabIconWrap,style:KD(e)?", "className:JA.tabIconWrap,\"aria-hidden\":!0,style:KD(e)?"},
+ 		{"WM(t,x,S,!!s,b)&&de(z))}},[b,s,S,a,de,z,x])", "WM(t,x,S,!!s,b)&&de(F.filter(entry=>!entry.file.disabled)))}},[b,s,S,a,de,F,x])"},
+ 		{"s(`quota_management.refresh_all_credentials`)]})", "consoleText(`quota.refreshAll`)]})"},
+diff --git a/internal/api/handlers/management/ark_upstream.go b/internal/api/handlers/management/ark_upstream.go
+index e4cdb6889..0a0329017 100644
+--- a/internal/api/handlers/management/ark_upstream.go
++++ b/internal/api/handlers/management/ark_upstream.go
+@@ -77,6 +77,11 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
+ 			status["rate"] = rate
+ 		}
+ 	}
++	if runtime.VideoRateAt != nil {
++		if rates, available := runtime.VideoRateAt(now); available {
++			status["video_rate"] = rates
++		}
++	}
+ 	h.mu.Lock()
+ 	store := h.officialRateStore
+ 	h.mu.Unlock()
+@@ -115,6 +120,8 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
+ 		}
+ 		snapshot, err := store.Sync(ctx, arkplan.Protocol, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
+ 		respondOfficialRateSync(c, snapshot, err)
++	case arkplan.VideoOperation:
++		h.probeArkVideo(c, cfg, entry)
+ 	case "catalog", "image-generation":
+ 		h.probeArkUpstream(c, cfg, entry)
+ 	default:
+diff --git a/internal/api/middleware/request_logging.go b/internal/api/middleware/request_logging.go
+index bf7eb1a5d..f2b63fda0 100644
+--- a/internal/api/middleware/request_logging.go
++++ b/internal/api/middleware/request_logging.go
+@@ -459,6 +459,9 @@ func decodeCapturedZstdRequestBodyWithLimit(raw []byte, limit int64) ([]byte, bo
+ // It skips management endpoints to avoid leaking secrets but allows
+ // all other routes, including module-provided ones, to honor request-log.
+ func shouldLogRequest(path string) bool {
++	if path == "/v1/video/tasks" || strings.HasPrefix(path, "/v1/video/tasks/") {
++		return false
++	}
+ 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/management") {
+ 		return false
+ 	}
+diff --git a/internal/api/server.go b/internal/api/server.go
+index 503814259..ec90e6baa 100644
+--- a/internal/api/server.go
++++ b/internal/api/server.go
+@@ -234,6 +234,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
+ 	}
+ 	if s.officialRateStore != nil {
+ 		s.arkRuntime.RateAt = s.officialRateStore.ArkRateAt
++		s.arkRuntime.VideoRateAt = s.officialRateStore.ArkVideoRateAt
+ 	}
+ 	cfg.ArkRuntime = func() *arkplan.Runtime { return s.arkRuntime }
+ 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
+@@ -376,6 +377,9 @@ func (s *Server) Start() error {
+ 	s.muxBaseListener = listener
+ 	s.muxHTTPListener = httpListener
+ 
++	stopArkVideo := s.startArkVideoPolling()
++	defer stopArkVideo()
++
+ 	httpErrCh := make(chan error, 1)
+ 	acceptErrCh := make(chan error, 1)
+ 
+diff --git a/internal/api/server_management.go b/internal/api/server_management.go
+index a8f1bfa9d..a45d481c9 100644
+--- a/internal/api/server_management.go
++++ b/internal/api/server_management.go
+@@ -213,6 +213,7 @@ func (s *Server) registerManagementRoutes() {
+ 		mgmt.GET("/ark-upstreams/:provider", s.mgmt.GetArkUpstreamStatus)
+ 		mgmt.PATCH("/ark-upstreams/:provider/allocations/:client", s.mgmt.PatchArkAllocation)
+ 		mgmt.POST("/ark-upstreams/:provider/:operation", s.mgmt.PostArkUpstreamOperation)
++		mgmt.POST("/ark-video/tasks/:id/reconcile", s.reconcileArkVideo)
+ 
+ 		mgmt.GET("/vertex-api-key", s.mgmt.GetVertexCompatKeys)
+ 		mgmt.PUT("/vertex-api-key", s.mgmt.PutVertexCompatKeys)
+diff --git a/internal/api/server_routes.go b/internal/api/server_routes.go
+index a65b4cdfe..368494c9b 100644
+--- a/internal/api/server_routes.go
++++ b/internal/api/server_routes.go
+@@ -69,6 +69,7 @@ func (s *Server) setupRoutes() {
+ 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
+ 		v1.POST("/completions", openaiHandlers.Completions)
+ 		registerModelResourceRoutes(v1, openaiHandlers)
++		s.registerArkVideoRoutes(v1, openaiHandlers)
+ 		v1.POST("/videos", openaiHandlers.XAIVideosGenerations)
+ 		v1.POST("/videos/generations", openaiHandlers.XAIVideosGenerations)
+ 		v1.POST("/videos/edits", openaiHandlers.XAIVideosEdits)
+diff --git a/internal/arkplan/plan.go b/internal/arkplan/plan.go
+index 76d3887c7..590112d25 100644
+--- a/internal/arkplan/plan.go
++++ b/internal/arkplan/plan.go
+@@ -123,8 +123,9 @@ type Ledger interface {
+ }
+ 
+ type Runtime struct {
+-	Ledger Ledger
+-	RateAt func(time.Time) (Rate, bool)
++	Ledger      Ledger
++	RateAt      func(time.Time) (Rate, bool)
++	VideoRateAt func(time.Time) (VideoRates, bool)
+ 
+ 	mu           sync.RWMutex
+ 	observations map[[32]byte]*quotaObservation
+@@ -190,7 +191,7 @@ func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSna
+ 	if r == nil || r.Ledger == nil || b.ExecutionID == "" || b.ClientID == "" {
+ 		return Reservation{}, unavailable("ark_history_unavailable", "Ark requires an identified client and available SQLite usage history")
+ 	}
+-	allocation, allocated := s.Allocations[b.ClientID]
++	_, allocated := s.Allocations[b.ClientID]
+ 	if !allocated {
+ 		return Reservation{}, &clienterror.GatewayError{Status: http.StatusForbidden, Code: "ark_allocation_missing", Message: "No monthly AFP allocation is configured for this client"}
+ 	}
+@@ -202,31 +203,9 @@ func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSna
+ 	if !ok {
+ 		return Reservation{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
+ 	}
+-	o := r.Observation(s)
+-	verified := o.identityVerified(at, s.ttl())
+-	if o.PlanStatus != "" && !verified && at.Before(o.CollectedAt.Add(s.ttl())) {
+-		return Reservation{}, unavailable("ark_plan_inactive", "Ark management did not verify an active personal Large plan")
+-	}
+-	reservation := Reservation{ObservedAt: o.CollectedAt, MonthlyAllocation: &allocation}
+-	shanghai := time.FixedZone("Asia/Shanghai", 8*60*60)
+-	local := at.In(shanghai)
+-	reservation.MonthStart = time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, shanghai)
+-	reservation.MonthReset = reservation.MonthStart.AddDate(0, 1, 0)
+-	for _, item := range []struct {
+-		name   string
+-		window *Window
+-	}{{"daily", o.Daily}, {"monthly", o.Monthly}} {
+-		w := item.window
+-		if !verified || !w.valid(at) {
+-			if s.UnknownQuota != "allow" {
+-				return Reservation{}, unavailable("ark_quota_unknown", "Ark daily or monthly AFP quota is missing or stale")
+-			}
+-			continue
+-		}
+-		reservation.Limits = append(reservation.Limits, Limit{
+-			Window: item.name, Since: time.UnixMilli(w.SubscribeTime), Reset: time.UnixMilli(w.ResetTime),
+-			Remaining: max(0, *w.Quota-*w.Used),
+-		})
++	reservation, verified, err := r.visualQuotaReservation(s, b.ClientID, at)
++	if err != nil {
++		return Reservation{}, err
+ 	}
+ 	b.ContractVersion, b.Unit, b.AccountID = quotameter.ContractVersion, Unit, s.AccountID
+ 	b.AttemptID = rand.Text()
+diff --git a/internal/config/model_operations.go b/internal/config/model_operations.go
+index 12bb630b4..a297d3e4b 100644
+--- a/internal/config/model_operations.go
++++ b/internal/config/model_operations.go
+@@ -89,14 +89,22 @@ func (p OpenAICompatibility) validateOperations() error {
+ 		for _, op := range model.Operations {
+ 			switch op {
+ 			case OperationChat, OperationImageGeneration, OperationImageEdit:
++			case OperationVideoGeneration:
++				if p.Protocol != arkplan.Protocol {
++					return fmt.Errorf("video-generation requires the Ark protocol")
++				}
+ 			default:
+ 				return fmt.Errorf("model %q has unsupported operation %q", model.Name, op)
+ 			}
+ 		}
+ 		if p.Protocol == arkplan.Protocol {
++			if len(model.Operations) == 1 && model.Operations[0] == OperationVideoGeneration && arkplan.SupportsVideoModel(model.Name) {
++				continue
++			}
+ 			if model.Name != arkplan.Model || !model.SupportsOperation(OperationImageGeneration) ||
+-				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) {
+-				return fmt.Errorf("Ark requires %s with image-generation only", arkplan.Model)
++				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) ||
++				model.SupportsOperation(OperationVideoGeneration) {
++				return fmt.Errorf("Ark requires %s with image-generation or a supported Seedance model with video-generation", arkplan.Model)
+ 			}
+ 		}
+ 	}
+diff --git a/internal/providerrates/ark.go b/internal/providerrates/ark.go
+index dfbbcb37e..20765d52e 100644
+--- a/internal/providerrates/ark.go
++++ b/internal/providerrates/ark.go
+@@ -110,6 +110,7 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
+ 	return catalog{
+ 		Snapshot:       Snapshot{Profile: arkplan.Protocol, Source: source, Version: version, UpdatedAt: validFrom},
+ 		DocumentSHA256: digest,
++		ArkVideo:       buildArkVideoCatalog(source, digest, body, previous.ArkVideo, at),
+ 		Ark:            &arkplan.Rate{Version: version, Source: source, PerOutput: price, ValidFrom: validFrom, ValidUntil: at.Add(arkVerificationTTL)},
+ 	}, nil
+ }
+@@ -119,6 +120,9 @@ func arkRateVersion(source, digest string, price quotameter.Amount) string {
+ }
+ 
+ func validateArkCatalog(record catalog) error {
++	if record.ArkVideo != nil && !record.ArkVideo.valid() {
++		return errors.New("stored official Ark video rate provenance is invalid")
++	}
+ 	r := record.Ark
+ 	if r == nil || record.Profile != arkplan.Protocol || r.Source != officialURLs[arkplan.Protocol] || record.Source != r.Source ||
+ 		!sha256Hex.MatchString(record.DocumentSHA256) || r.Version != arkRateVersion(r.Source, record.DocumentSHA256, r.PerOutput) ||
+@@ -137,3 +141,13 @@ func (s *Store) ArkRateAt(at time.Time) (arkplan.Rate, bool) {
+ 	}
+ 	return *r, true
+ }
++
++func (s *Store) ArkVideoRateAt(at time.Time) (arkplan.VideoRates, bool) {
++	s.mu.RLock()
++	defer s.mu.RUnlock()
++	r := s.rates[arkplan.Protocol].ArkVideo
++	if r == nil || at.Before(r.ValidFrom) || !at.Before(r.ValidUntil) {
++		return arkplan.VideoRates{}, false
++	}
++	return r.VideoRates, true
++}
+diff --git a/internal/providerrates/store.go b/internal/providerrates/store.go
+index 10ac3f676..b78a259f7 100644
+--- a/internal/providerrates/store.go
++++ b/internal/providerrates/store.go
+@@ -51,6 +51,7 @@ type catalog struct {
+ 	Standard       map[string]quotameter.Price `json:"standard"`
+ 	Peak           map[string]quotameter.Price `json:"peak,omitempty"`
+ 	Ark            *arkplan.Rate               `json:"ark,omitempty"`
++	ArkVideo       *arkVideoCatalog            `json:"ark_video,omitempty"`
+ }
+ 
+ type Store struct {
+diff --git a/internal/runtime/executor/openai_compat_executor.go b/internal/runtime/executor/openai_compat_executor.go
+index ec0859630..e1fa86249 100644
+--- a/internal/runtime/executor/openai_compat_executor.go
++++ b/internal/runtime/executor/openai_compat_executor.go
+@@ -16,6 +16,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/google/uuid"
++	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+@@ -110,6 +111,13 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
+ }
+ 
+ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
++	if opts.SourceFormat.String() == arkplan.VideoOperation {
++		var rateAt func(time.Time) (arkplan.VideoRates, bool)
++		if runtime := e.arkVideoRuntime(); runtime != nil {
++			rateAt = runtime.VideoRateAt
++		}
++		return e.executeArkVideo(ctx, auth, req, opts, rateAt)
++	}
+ 	if entry := e.resolveCompatConfig(auth); entry != nil && entry.ArkPlan != nil {
+ 		if opts.Stream || openAICompatImageEndpointPath(opts) != openAICompatImagesGenerationsPath {
+ 			return resp, arkOperationError()
+diff --git a/internal/usagehistory/ark.go b/internal/usagehistory/ark.go
+index 0b246287d..e1d25207c 100644
+--- a/internal/usagehistory/ark.go
++++ b/internal/usagehistory/ark.go
+@@ -5,10 +5,8 @@ import (
+ 	"database/sql"
+ 	"encoding/json"
+ 	"errors"
+-	"net/http"
+ 
+ 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+-	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
+ 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+ )
+ 
+@@ -34,41 +32,9 @@ func (s *Store) ReserveArk(ctx context.Context, r arkplan.Reservation) error {
+ 		return err
+ 	}
+ 	defer rollbackQuery(tx)
+-	row, err := tx.ExecContext(ctx, `INSERT INTO history_ark VALUES (?, ?, ?, ?, ?, 0, ?, 'in_flight') ON CONFLICT DO NOTHING`,
+-		b.ExecutionID, b.AttemptID, b.AccountID, b.ClientID, b.DispatchAt.UnixMilli(), int64(b.Reserved))
+-	if err != nil {
++	if err = reserveArkTx(ctx, tx, r); err != nil {
+ 		return err
+ 	}
+-	if n, err := row.RowsAffected(); err != nil || n != 1 {
+-		return &clienterror.GatewayError{Status: http.StatusConflict, Code: "ark_execution_exists", Message: "Ark execution already has a reservation"}
+-	}
+-	current := int64(b.Reserved)
+-	if r.MonthlyAllocation != nil {
+-		var used int64
+-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(held),0) FROM history_ark
+-WHERE account_id=? AND client_id=? AND dispatched_at>=? AND execution_id<>?`,
+-			b.AccountID, b.ClientID, r.MonthStart.UnixMilli(), b.ExecutionID).Scan(&used)
+-		if err != nil {
+-			return err
+-		}
+-		if used > int64(*r.MonthlyAllocation)-current {
+-			return &clienterror.GatewayError{Status: http.StatusTooManyRequests, Code: "ark_allocation_exhausted",
+-				Message: "Client monthly AFP allocation is exhausted", RetryAt: r.MonthReset}
+-		}
+-	}
+-	for _, limit := range r.Limits {
+-		var used int64
+-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(held),0) FROM history_ark
+-WHERE account_id=? AND dispatched_at>=? AND execution_id<>? AND (state!='settled' OR settled_at>=?)`,
+-			b.AccountID, limit.Since.UnixMilli(), b.ExecutionID, r.ObservedAt.UnixMilli()).Scan(&used)
+-		if err != nil {
+-			return err
+-		}
+-		if used > int64(limit.Remaining)-current {
+-			return &clienterror.GatewayError{Status: http.StatusTooManyRequests, Code: "ark_upstream_quota_exhausted",
+-				Message: "Ark " + limit.Window + " AFP quota is exhausted", RetryAt: limit.Reset}
+-		}
+-	}
+ 	return s.commitArkBilling(ctx, tx, b)
+ }
+ 
+diff --git a/internal/usagehistory/store.go b/internal/usagehistory/store.go
+index f6ea48fb0..eefe3b082 100644
+--- a/internal/usagehistory/store.go
++++ b/internal/usagehistory/store.go
+@@ -202,7 +202,7 @@ func (s *Store) readDB() *sql.DB {
+ }
+ 
+ func openStore(db *sql.DB) (*Store, error) {
+-	if _, err := db.Exec(schema + billingSchema + identitySchema + arkSchema); err != nil {
++	if _, err := db.Exec(schema + billingSchema + identitySchema + arkSchema + arkVideoSchema); err != nil {
+ 		return nil, fmt.Errorf("initialize usage history: %w", err)
+ 	}
+ 	if _, err := db.Exec(`INSERT OR IGNORE INTO history_meta VALUES ('coverage_start', ?)`, time.Now().UnixMilli()); err != nil {
