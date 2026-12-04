@@ -118,8 +118,8 @@ async function main() {
       {"api-key": keys.extra, weight: 0, "proxy-url": "direct"},
       {"api-key": keys.chat, weight: 1},
     ],
-    "ark-plan": {"account-id": "legacy-plan-binding", "access-key-env": "ARK_FIXTURE_AK",
-      "secret-key-env": "ARK_FIXTURE_SK", "unknown-quota": "allow", "snapshot-ttl-seconds": 777},
+    "ark-plan": {"account-id": "legacy-plan-binding", "access-key-env": "ARK_FIXTURE_ACCESS_KEY",
+      "secret-key-env": "ARK_FIXTURE_SECRET_KEY", "unknown-quota": "allow", "snapshot-ttl-seconds": 777},
     models: [{name: "doubao-seedream-5.0-flash", alias: "legacy-image", operations: ["image-generation"]}],
   });
   const {["provider-id"]: id} = await registration("legacy-plan");
@@ -168,6 +168,7 @@ async function main() {
       name: "legacy-empty-primary", protocol: "ark-agent-plan", "base-url": planURL,
       "ark-plan": {"account-id": "legacy-empty-primary-binding"},
       "api-key-entries": [{"api-key": "", weight: 3}, {"api-key": keys.extra}],
+      models: [{name: "doubao-seedream-5.0-flash", alias: "legacy-secondary-image", operations: ["image-generation"]}],
     });
     await reopenArk(desktop);
     const empty = await edit(desktop, "legacy-empty-primary", false);
@@ -176,6 +177,20 @@ async function main() {
     const legacy = await registration("legacy-empty-renamed");
     assert.ok(!legacy["api-key-entries"][0]["api-key"] && legacy["api-key-entries"][1]["api-key"] === keys.extra,
       "an empty first slot and a populated secondary slot survive a routine save");
+
+    await desktop.locator('[data-ark-model="legacy-secondary-image"]').getByRole("button", {name: "Test model"}).click();
+    assert.equal(await sheet.getByLabel("Test credential").inputValue(), "1");
+    await sheet.getByLabel("Test prompt").fill("controlled secondary credential probe");
+    const probe = desktop.waitForResponse(response => response.url().endsWith("/ark-upstreams/" + legacy["provider-id"] + "/image-generation"));
+    await sheet.getByRole("button", {name: "Generate test image (uses AFP)"}).click();
+    const result = await probe;
+    assert.deepEqual(result.request().postDataJSON(), {
+      key_index: 1, model: "doubao-seedream-5.0-flash", prompt: "controlled secondary credential probe",
+    });
+    assert.equal((await result.json()).state, "available");
+    await sheet.getByRole("link", {name: "Open generated image"}).waitFor();
+    await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    await sheet.waitFor({state: "hidden"});
 
     execFileSync("docker", ["compose", "--project-directory", root, "--env-file", path.join(root, "preview.env"),
       "-p", project, "-f", path.join(__dirname, "compose.yaml"), "restart", "gateway"], {stdio: "pipe"});

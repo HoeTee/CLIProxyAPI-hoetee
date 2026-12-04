@@ -25,13 +25,14 @@ def init(sha, gateway_port, board_port):
     source = Path(__file__).resolve().parents[3]
     shutil.copyfile(source / "static" / "management.html", runtime / "static" / "management.html")
     keys = {name: secrets.token_hex(24) for name in
-            ["admin", "client", "board", "plan", "plan-replacement", "payg", "chat", "extra"]}
+            ["admin", "client", "board", "plan", "plan-replacement", "payg", "chat", "extra", "quota-ak", "quota-sk"]}
     (root / "login.json").write_text(json.dumps(keys), encoding="utf-8")
     (runtime / "upstream.json").write_text(json.dumps({name: keys[name] for name in
-        ["plan", "plan-replacement", "payg", "chat"]}), encoding="utf-8")
+        ["plan", "plan-replacement", "payg", "chat", "extra", "quota-ak"]}), encoding="utf-8")
     (root / "preview.env").write_text(
         f'ARK_SOURCE="{source.as_posix()}"\nARK_SHA={sha}\n'
-        f"ARK_GATEWAY_PORT={gateway_port}\nARK_BOARD_PORT={board_port}\nARK_BOARD_KEY={keys['board']}\n",
+        f"ARK_GATEWAY_PORT={gateway_port}\nARK_BOARD_PORT={board_port}\nARK_BOARD_KEY={keys['board']}\n"
+        f"ARK_FIXTURE_ACCESS_KEY={keys['quota-ak']}\nARK_FIXTURE_SECRET_KEY={keys['quota-sk']}\n",
         encoding="utf-8",
     )
     (root / "ports.json").write_text(json.dumps({"gateway": gateway_port, "board": board_port}), encoding="utf-8")
@@ -89,13 +90,16 @@ def prepare(stage):
             api("PATCH", f"/ark-upstreams/{provider}/allocations/ark-reviewer",
                 {"expected_allocation": current.get("ark-reviewer"), "allocation": allocation})
         if is_plan:
-            settings = entry["ark-plan"] | {"unknown-quota": "allow", "snapshot-ttl-seconds": 777}
+            settings = entry["ark-plan"] | {
+                "unknown-quota": "allow", "snapshot-ttl-seconds": 777,
+                "access-key-env": "ARK_FIXTURE_ACCESS_KEY", "secret-key-env": "ARK_FIXTURE_SECRET_KEY",
+            }
             patch = {"ark-plan": settings}
             creds = entry["api-key-entries"]
             if len(creds) == 1:
                 patch["api-key-entries"] = [
                     creds[0] | {"weight": 3},
-                    {"api-key": keys["extra"], "weight": 0, "proxy-url": "direct"},
+                    {"api-key": keys["extra"], "weight": 1, "proxy-url": "direct"},
                 ]
             api("PATCH", "/openai-compatibility", {"provider_id": provider, "value": patch})
 

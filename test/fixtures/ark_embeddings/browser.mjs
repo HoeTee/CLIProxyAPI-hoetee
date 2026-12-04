@@ -104,8 +104,7 @@ try {
   await until("PAYG and Plan share the Ark provider group", () => evaluate(`
     document.querySelector(${JSON.stringify(payg)}) &&
     !!document.querySelector('[data-ark-model="plan-image"]')`));
-  await click("[data-ark-toolbar] button", /All models|全部模型/i);
-  await click("[role=option]", /Embeddings|向量/i);
+  await click("[data-ark-toolbar] button", /^(Embeddings|向量)$/i);
   await until("embedding capability filter", () => evaluate(`
     !!document.querySelector(${JSON.stringify(text)}) &&
     !!document.querySelector(${JSON.stringify(joint)}) &&

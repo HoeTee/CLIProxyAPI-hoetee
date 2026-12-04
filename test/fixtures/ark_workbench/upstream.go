@@ -66,6 +66,10 @@ type upstream struct {
 	tasks map[string]string
 }
 
+func (u *upstream) acceptsPlan(key string) bool {
+	return key == u.keys["plan"] || key == u.keys["plan-replacement"] || key == u.keys["extra"]
+}
+
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if path == "/health" {
@@ -73,7 +77,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(path, "/api/v3/plan/") {
-		if r.Header.Get("X-Api-Key") != u.keys["plan"] && r.Header.Get("X-Api-Key") != u.keys["plan-replacement"] {
+		if !u.acceptsPlan(r.Header.Get("X-Api-Key")) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -87,7 +91,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		protocol = "chat"
 	}
 	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if key != u.keys[protocol] && !(protocol == "plan" && key == u.keys["plan-replacement"]) {
+	if key != u.keys[protocol] && !(protocol == "plan" && u.acceptsPlan(key)) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -95,7 +99,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	switch path {
 	case "/api/plan/v3/models", "/api/v3/models":
-		models := []string{arkplan.Model, "doubao-seedance-2-0-260128", arkplan.SpeechModel, arkplan.ASRModel}
+		models := []string{arkplan.Model, "doubao-seedance-2.0", arkplan.SpeechModel, arkplan.ASRModel}
 		if protocol == "payg" {
 			models = []string{arkplan.EmbeddingModel}
 		}
@@ -138,8 +142,8 @@ func embedding(w http.ResponseWriter, raw []byte) {
 	if len(parts) == 2 && first == "joint" && parts[1].Get("image_url.url").String() == "https://fixture.invalid/image.png" {
 		text, image = 4, 100
 	}
-	fmt.Fprintf(w, `{"data":{"object":"embedding","embedding":[%s]},"usage":{"prompt_tokens":%d,"total_tokens":%d,"prompt_tokens_details":{"text_tokens":%d,"image_tokens":%d}}}`,
-		value+strings.Repeat(",0", dim-1), text+image, text+image, text, image)
+	fmt.Fprintf(w, `{"model":%q,"data":{"object":"embedding","embedding":[%s]},"usage":{"prompt_tokens":%d,"total_tokens":%d,"prompt_tokens_details":{"text_tokens":%d,"image_tokens":%d}}}`,
+		arkplan.EmbeddingModel, value+strings.Repeat(",0", dim-1), text+image, text+image, text, image)
 }
 
 func (u *upstream) video(w http.ResponseWriter, r *http.Request, raw []byte, key string) {
@@ -147,7 +151,7 @@ func (u *upstream) video(w http.ResponseWriter, r *http.Request, raw []byte, key
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if r.URL.Path == base && r.Method == http.MethodPost {
-		if gjson.GetBytes(raw, "model").String() != "doubao-seedance-2-0-260128" || gjson.GetBytes(raw, "resolution").String() != "480p" {
+		if gjson.GetBytes(raw, "model").String() != "doubao-seedance-2.0" || gjson.GetBytes(raw, "resolution").String() != "480p" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -238,11 +242,16 @@ func run() error {
 	if err := json.Unmarshal(data, &keys); err != nil {
 		return err
 	}
-	for _, name := range []string{"plan", "plan-replacement", "payg", "chat"} {
+	for _, name := range []string{"plan", "plan-replacement", "payg", "chat", "extra", "quota-ak"} {
 		if keys[name] == "" {
 			return fmt.Errorf("missing controlled credential for %s", name)
 		}
 	}
+	quota, err := startQuotaFixture(keys["quota-ak"])
+	if err != nil {
+		return fmt.Errorf("start controlled Ark management: %w", err)
+	}
+	defer func() { _ = quota.Close() }()
 	return http.ListenAndServe(address, &upstream{keys: keys, wav: wav, tasks: make(map[string]string)})
 }
 

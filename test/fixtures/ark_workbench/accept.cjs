@@ -8,6 +8,7 @@ const root = path.resolve(process.argv[2]);
 const compose = path.join(__dirname, "compose.yaml");
 const project = process.argv[3];
 const {gateway, board} = JSON.parse(readFileSync(path.join(root, "ports.json")));
+const candidate = readFileSync(path.join(root, "preview.env"), "utf8").match(/^ARK_SHA=(\S+)$/m)[1];
 const keys = JSON.parse(readFileSync(path.join(root, "login.json")));
 const evidence = path.join(root, "evidence");
 const base = "http://127.0.0.1:" + gateway;
@@ -15,6 +16,15 @@ const boardBase = "http://127.0.0.1:" + board;
 const mgmt = "/v0/management";
 const wav = readFileSync(path.join(__dirname, "../ark_audio/sample.wav"));
 const transcript = "语音验收通过";
+const models = {
+  "design-seedream": {operation: "image-generation", upstream: "doubao-seedream-5.0-flash", charge: "60"},
+  "vector-text": {operation: "embeddings", upstream: "doubao-embedding-vision-251215", charge: "0.0000126"},
+  "vector-joint": {operation: "multimodal-embeddings", upstream: "doubao-embedding-vision-251215", charge: "0.0001828"},
+  "studio-render": {operation: "video-generation", upstream: "doubao-seedance-2.0", charge: "4600"},
+  "lab-tts": {operation: "speech", upstream: "doubao-seed-tts-2.0", charge: "0.945"},
+  "lab-asr": {operation: "transcription", upstream: "doubao-seed-asr-2.0", charge: "0.009125"},
+  "lab-live": {operation: "realtime-audio", upstream: "doubao-seed-asr-2.0", charge: "0.009125"},
+};
 mkdirSync(evidence, {recursive: true});
 
 function composeRun(...args) {
@@ -38,7 +48,8 @@ async function ready() {
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
       await request("/management/branding", {key: ""});
-      await request(mgmt + "/build-info", {key: keys.admin});
+      const build = await (await request(mgmt + "/build-info", {key: keys.admin})).json();
+      assert.equal(build.commit, candidate, "the fixture is calling the candidate checkout");
       return;
     } catch (error) {
       if (attempt === 39) throw error;
@@ -58,10 +69,13 @@ function prepare(stage) {
 
 async function open(browser, width) {
   const page = await browser.newPage({viewport: {width, height: width < 500 ? 844 : 900},
-    colorScheme: width < 500 ? "dark" : "light", reducedMotion: "reduce"});
+    colorScheme: width < 500 ? "dark" : "light", hasTouch: width < 500, reducedMotion: "reduce"});
   await page.addInitScript(() => localStorage.setItem("cli-proxy-language", JSON.stringify({state: {language: "en"}, version: 0})));
   await page.goto(base + "/management.html");
   const key = page.locator("[name=cpa-management-key]");
+  const remember = page.getByRole("checkbox", {name: "Remember password", exact: true});
+  await remember.press("Space");
+  assert.ok(await remember.isChecked());
   await key.fill(keys.admin);
   await key.press("Enter");
   if (width < 500) await page.getByRole("button", {name: "Expand sidebar"}).click();
@@ -98,15 +112,21 @@ async function browserFlow() {
       await ark.locator('img[src^="data:image/svg+xml;base64,"]').waitFor({state: "attached"});
       assert.match(await ark.innerText(), /0\s*\/\s*0/);
       assert.equal(await page.getByRole("button", {name: "Add Ark connection"}).count(), 0);
+      const toolbar = page.locator("[data-ark-toolbar]");
+      await toolbar.getByRole("button", {name: "All models", exact: true}).waitFor();
+      await toolbar.scrollIntoViewIfNeeded();
       await shot(page, label + "-ark-empty");
-      for (const family of ["Image", "Embeddings", "Video", "Audio"]) {
-        await page.locator("[data-ark-toolbar]").getByRole("button", {name: "Model category"}).click();
-        await page.getByText(family, {exact: true}).last().click();
-        const trigger = page.locator("[data-ark-toolbar]").getByRole("button", {name: "Add model"});
+      for (const [family, operations] of Object.entries({
+        Image: ["Image generation"], Embeddings: ["Text embeddings", "Multimodal embeddings"],
+        Video: ["Video generation"], Audio: ["Speech synthesis", "File transcription", "Realtime transcription"],
+      })) {
+        await toolbar.getByRole("button", {name: family, exact: true}).click();
+        const trigger = toolbar.getByRole("button", {name: "Add model"});
         await trigger.focus();
         await trigger.press("Enter");
         const sheet = page.getByRole("dialog");
         assert.equal(await sheet.getByRole("button", {name: family, exact: true}).getAttribute("aria-pressed"), "true");
+        assert.deepEqual(await sheet.getByRole("combobox", {name: "Operation", exact: true}).locator("option").allTextContents(), operations);
         await sheet.getByLabel("API Key", {exact: true}).waitFor();
         assert.equal(await sheet.locator("input[type=password]").count(), 1);
         assert.equal(await sheet.getByText(/Personal Large|Account binding ID|Read-only AK|Read-only SK|Quota snapshot TTL|Missing or stale quota/).count(), 0);
@@ -127,28 +147,79 @@ async function browserFlow() {
     }
 
     async function add(family, alias, options = {}) {
-      await desktop.locator("[data-ark-toolbar]").getByRole("button", {name: "Add model"}).click();
+      const toolbar = desktop.locator("[data-ark-toolbar]");
+      if (options.row) await toolbar.getByRole("button", {name: "All models", exact: true}).click();
+      const trigger = options.global ? desktop.getByRole("button", {name: "New", exact: true}) :
+        (options.row ? desktop.getByRole("region", {name: options.row, exact: true}) : toolbar)
+          .getByRole("button", {name: "Add model"});
+      await trigger.click();
+      if (options.global) await desktop.locator(".console-provider-picker select").selectOption("ark-agent-plan");
       const sheet = desktop.getByRole("dialog");
       await sheet.locator('[data-ark-category="' + family + '"]').click();
-      if (options.operation) await sheet.getByLabel("Operation", {exact: true}).selectOption(options.operation);
+      const operation = sheet.getByRole("combobox", {name: "Operation", exact: true});
+      const {operation: operationID, upstream} = models[alias];
+      await operation.selectOption(operationID);
+      const upstreamField = sheet.locator("[data-ark-upstream-id]");
       if (options.name) {
         await sheet.getByLabel("Name", {exact: true}).fill(options.name);
         await sheet.getByLabel("Base URL", {exact: true}).fill(options.url);
+        if (family === "image") {
+          await upstreamField.fill(upstream);
+          await sheet.locator("button[type=submit]").click();
+          assert.ok(await sheet.getByLabel("API Key", {exact: true}).evaluate(input => input === document.activeElement &&
+            input.validity.valueMissing), "new connection requires an API key");
+        }
         await sheet.getByLabel("API Key", {exact: true}).fill(keys[options.key]);
+      } else {
+        const connection = sheet.getByRole("combobox", {name: /^Connection · /});
+        assert.equal(await connection.locator("option:checked").textContent(), options.row ||
+          (family === "embedding" ? "preview-payg" : "preview-plan-edited"));
+        assert.equal(await sheet.getByLabel("API Key", {exact: true}).count(), 0);
+        if (options.global) {
+          const provider = await connection.inputValue();
+          await connection.selectOption("");
+          await sheet.getByLabel("API Key", {exact: true}).waitFor();
+          await connection.selectOption(provider);
+          assert.equal(await sheet.getByLabel("API Key", {exact: true}).count(), 0);
+        }
       }
       await sheet.locator("[data-ark-alias]").fill(alias);
+      await upstreamField.fill(upstream);
       if (options.name && family === "image") {
+        await upstreamField.fill("   ");
+        await sheet.locator("button[type=submit]").click();
+        assert.ok(await upstreamField.evaluate(input => input === document.activeElement && input.validity.patternMismatch),
+          "whitespace is rejected at the model field");
+        await upstreamField.fill("unsupported-fixture-image");
+        await sheet.locator("button[type=submit]").click();
+        await sheet.getByRole("alert").filter({hasText: /supported upstream model/i}).waitFor();
+        assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), alias);
+        await upstreamField.fill(upstream);
         await sheet.locator('[data-ark-category="embedding"]').click();
+        await operation.selectOption("multimodal-embeddings");
         await sheet.locator("[data-ark-alias]").fill("draft-vector");
         await sheet.locator('[data-ark-category="image"]').click();
         assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), alias);
+        assert.equal(await upstreamField.inputValue(), upstream);
         assert.equal(await sheet.getByLabel("Base URL", {exact: true}).inputValue(), options.url);
         assert.ok(await sheet.getByLabel("API Key", {exact: true}).inputValue() === keys[options.key], "API key draft was retained");
+        await sheet.locator('[data-ark-category="embedding"]').click();
+        assert.equal(await operation.inputValue(), "multimodal-embeddings");
+        assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), "draft-vector");
+        await sheet.locator('[data-ark-category="image"]').click();
         await shot(desktop, "desktop-ark-image-draft");
+      } else if (alias === "lab-live") {
+        await operation.selectOption("speech");
+        assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), "");
+        await sheet.locator("[data-ark-alias]").fill("unsaved-speech-draft");
+        await operation.selectOption(operationID);
+        assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), alias);
       }
       await sheet.locator("button[type=submit]").click();
       await sheet.waitFor({state: "hidden"});
-      await desktop.locator('[data-ark-model="' + alias + '"]').waitFor();
+      await focusReturned(trigger);
+      const row = desktop.locator('[data-ark-model="' + alias + '"]');
+      await row.getByText(upstream, {exact: true}).waitFor();
     }
 
     await add("image", "design-seedream", {name: "preview-plan", url: "http://127.0.0.1:19999/api/plan/v3", key: "plan"});
@@ -182,28 +253,72 @@ async function browserFlow() {
       ["api-key", "weight", "proxy-url"].every(field => updated["api-key-entries"][1][field] === prior["api-key-entries"][1][field]), "credential metadata survived");
     assert.deepEqual(updated["ark-plan"], prior["ark-plan"]);
 
-    await add("embedding", "vector-text", {name: "preview-payg", url: "http://127.0.0.1:19999/api/v3", key: "payg"});
-    await add("embedding", "vector-joint", {operation: "multimodal-embeddings"});
-    await add("video", "studio-render");
-    await add("audio", "lab-tts");
-    await add("audio", "lab-asr", {operation: "transcription"});
-    await add("audio", "lab-live", {operation: "realtime-audio"});
+    await add("embedding", "vector-text", {global: true, name: "preview-payg", url: "http://127.0.0.1:19999/api/v3", key: "payg"});
+    await add("embedding", "vector-joint");
+    await add("video", "studio-render", {row: "preview-plan-edited"});
+    await desktop.getByPlaceholder("Search keys, URLs, prefixes…").fill("no matching model");
+    await add("audio", "lab-tts", {global: true});
+    await add("audio", "lab-asr");
+    await add("audio", "lab-live");
     prepare("all");
+
+    await desktop.locator("[data-ark-toolbar]").getByRole("button", {name: "All models", exact: true}).click();
+    const imageRow = desktop.locator('[data-ark-model="design-seedream"]');
+    await imageRow.getByRole("button", {name: "Edit model"}).click();
+    await sheet.getByRole("button", {name: "Check catalog"}).click();
+    await sheet.getByText(/^Catalog · Available/).waitFor();
+    assert.equal(await sheet.getByRole("button", {name: /Generate test image/}).count(), 0);
+    await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    await sheet.waitFor({state: "hidden"});
+    const testImage = imageRow.getByRole("button", {name: "Test model"});
+    await testImage.click();
+    await sheet.getByLabel("Test credential").selectOption("0");
+    await sheet.getByLabel("Test prompt", {exact: true}).fill("controlled console probe");
+    const probeRequest = desktop.waitForRequest(request =>
+      request.method() === "POST" && new URL(request.url()).pathname.endsWith("/image-generation"));
+    await sheet.getByRole("button", {name: "Generate test image (uses AFP)"}).click();
+    assert.deepEqual((await probeRequest).postDataJSON(), {
+      key_index: 0, model: models["design-seedream"].upstream, prompt: "controlled console probe",
+    });
+    await sheet.getByText("Inference · Image generation · Available · HTTP 200", {exact: true}).waitFor();
+    assert.equal(await sheet.getByRole("link", {name: "Open generated image"}).getAttribute("href"),
+      "https://fixture.invalid/generated.png");
+    await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    await sheet.waitFor({state: "hidden"});
+    await focusReturned(testImage);
 
     const row = desktop.locator('[data-ark-model="lab-live"]');
     const modelEdit = row.getByRole("button", {name: "Edit model"});
     await modelEdit.click();
     await sheet.locator("[data-ark-alias]").fill("discarded");
     await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    await desktop.getByRole("button", {name: /Keep editing/}).click();
+    assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), "discarded");
+    await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
     await desktop.getByRole("button", {name: /Discard/}).click();
     await sheet.waitFor({state: "hidden"});
     await focusReturned(modelEdit);
+    await modelEdit.click();
+    await sheet.locator("[data-ark-alias]").fill("lab-live-renamed");
+    await sheet.locator("button[type=submit]").click();
+    await sheet.waitFor({state: "hidden"});
+    await desktop.locator('[data-ark-model="lab-live-renamed"]').getByRole("button", {name: "Edit model"}).click();
+    assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), "lab-live-renamed");
+    await sheet.locator("[data-ark-alias]").fill("lab-live");
+    await sheet.locator("button[type=submit]").click();
+    await sheet.waitFor({state: "hidden"});
     await desktop.reload();
     await desktop.locator("[data-ark-toolbar]").waitFor();
-    await modelEdit.click();
-    assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), "lab-live");
-    await shot(desktop, "desktop-ark-saved");
-    await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+    for (const [alias, {operation, upstream}] of Object.entries(models)) {
+      await desktop.locator('[data-ark-model="' + alias + '"]').getByRole("button", {name: "Edit model"}).click();
+      assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), alias);
+      assert.equal(await sheet.locator("[data-ark-upstream-id]").inputValue(), upstream);
+      assert.equal(await sheet.getByRole("combobox", {name: "Operation", exact: true}).inputValue(), operation);
+      assert.match(await sheet.getByText(/^Connection · /).textContent(), alias.startsWith("vector-") ? /preview-payg/ : /preview-plan-edited/);
+      if (alias === "lab-live") await shot(desktop, "desktop-ark-saved");
+      await sheet.getByRole("button", {name: "Cancel", exact: true}).click();
+      await sheet.waitFor({state: "hidden"});
+    }
     await phone.reload();
     await phone.locator('[data-ark-model="lab-live"]').getByRole("button", {name: "Edit model"}).click();
     await shot(phone, "phone-ark-saved");
@@ -219,11 +334,17 @@ async function realtime() {
       {headers: {Authorization: "Bearer " + keys.client}});
     const timer = setTimeout(() => { socket.close(); reject(Error("Realtime fixture timed out")); }, 10000);
     const events = [];
+    let finishSent = false;
     socket.addEventListener("message", ({data}) => {
       const event = JSON.parse(data);
       events.push(event);
       if (event.type === "session.ready") {
-        socket.send(wav.subarray(44));
+        const pcm = wav.subarray(44);
+        const midpoint = Math.floor(pcm.length / 4) * 2;
+        socket.send(pcm.subarray(0, midpoint));
+        socket.send(pcm.subarray(midpoint));
+      } else if (event.type === "transcript.partial" && !finishSent) {
+        finishSent = true;
         socket.send(JSON.stringify({type: "finish"}));
       }
     });
@@ -232,6 +353,7 @@ async function realtime() {
       clearTimeout(timer);
       try {
         assert.equal(code, 1000);
+        assert.equal(events[0]?.type, "session.ready");
         assert.ok(events.some(event => event.type === "transcript.partial"));
         const done = events.find(event => event.type === "transcript.done");
         assert.equal(done?.text, transcript);
@@ -244,6 +366,14 @@ async function realtime() {
 
 async function ioFlow() {
   const prior = (await registrations()).filter(entry => entry.protocol?.startsWith("ark-"));
+  const plan = prior.find(entry => entry.protocol === "ark-agent-plan");
+  const refreshPlan = async () => {
+    const path = mgmt + "/ark-upstreams/" + encodeURIComponent(plan["provider-id"]) + "/refresh-quota";
+    const status = await (await request(path, {method: "POST", key: keys.admin})).json();
+    assert.equal(status.refresh.state, "succeeded", status.refresh.error);
+    assert.equal(status.state, "fresh");
+  };
+  await refreshPlan();
   const post = (route, body, extra = {}) => request("/v1" + route, {method: "POST", body, ...extra});
   const image = await (await post("/images/generations", {model: "design-seedream", prompt: "白色陶瓷杯", n: 1, response_format: "url"})).json();
   assert.deepEqual(image.data.map(item => item.url), ["https://fixture.invalid/generated.png"]);
@@ -266,6 +396,7 @@ async function ioFlow() {
   assert.equal((await (await videoPost()).json()).id, id);
   composeRun("restart", "gateway");
   await ready();
+  await refreshPlan();
   assert.equal((await (await videoPost()).json()).id, id);
   for (const result of await Promise.all(Array.from({length: 5}, () => request(location).then(response => response.json())))) {
     assert.equal(result.status, "succeeded");
@@ -279,6 +410,7 @@ async function ioFlow() {
   assert.match(speech.headers.get("content-type"), /^audio\/wav/);
   const audio = Buffer.from(await speech.arrayBuffer());
   assert.equal(audio.toString("ascii", 0, 4), "RIFF");
+  assert.equal(audio.toString("ascii", 8, 12), "WAVE");
   assert.ok(audio.length > 44);
   writeFileSync(path.join(evidence, "synthesis.wav"), audio);
   const upload = new FormData();
@@ -296,40 +428,50 @@ async function ioFlow() {
   for (const before of prior) {
     const provider = before["provider-id"];
     const plan = before.protocol === "ark-agent-plan";
+    const historyProvider = plan ? "preview-plan" : "preview-payg";
     const unit = plan ? "AFP" : "CNY";
     const current = after.find(entry => entry["provider-id"] === provider);
     assert.ok(JSON.stringify(before["api-key-entries"]) === JSON.stringify(current["api-key-entries"]), "credentials persisted through restart");
     assert.deepEqual(before["ark-plan"] || before["ark-payg"], current["ark-plan"] || current["ark-payg"]);
     const params = new URLSearchParams({provider, tenant: "ark-preview", unit, billing_status: "settled"});
-    const history = await (await request(mgmt + "/usage-history/requests?" + params, {key: keys.admin})).text();
-    assert.match(history, /"client_id":"ark-reviewer"/);
-    assert.match(history, /"tenant_id":"ark-preview"/);
-    if (plan) {
-      assert.equal((history.match(/"charged":"60"/g) || []).length, 1, "one Seedream charge");
-      assert.equal((history.match(/"charged":"4600"/g) || []).length, 1, "one video charge");
-      assert.match(history, /"charged":"0.945"/);
-      assert.equal((history.match(/"charged":"0.009125"/g) || []).length, 2, "file and realtime charges");
-    } else {
-      assert.match(history, /"charged":"0.0000126"/);
-      assert.match(history, /"image_tokens":100/);
+    const history = await (await request(mgmt + "/usage-history/requests?" + params, {key: keys.admin})).json();
+    const aliases = Object.keys(models).filter(alias => plan ? !alias.startsWith("vector-") : alias.startsWith("vector-"));
+    for (const alias of aliases) {
+      const rows = history.rows.filter(row => row.model === alias);
+      assert.equal(rows.length, 1, alias + " settled once");
+      const [row] = rows;
+      assert.equal(row.client_id, "ark-reviewer");
+      assert.equal(row.tenant_id, "ark-preview");
+      assert.equal(row.provider, historyProvider);
+      const charges = row.billing.filter(item => item.state === "settled");
+      assert.deepEqual(charges.map(item => [item.provider, item.unit, item.charged]),
+        [[provider, unit, models[alias].charge]], alias);
+      const usage = charges[0].usage.tools;
+      if (alias === "vector-joint") assert.deepEqual(usage, {image_input_tokens: 100, text_input_tokens: 4});
+      if (alias === "lab-tts") assert.equal(usage.text_words, 7);
+      if (alias === "lab-asr" || alias === "lab-live") assert.equal(usage.audio_duration_ms, 73);
     }
-    const summary = await (await request("/v0/usage-board/usage-history/summary?" + params, {key: keys.board})).text();
-    assert.match(summary, /"client_id":"ark-reviewer"/);
-    assert.ok(summary.includes('"charged_by_unit":{"' + unit + '"'));
-    providers.push(provider);
+    const summary = await (await request("/v0/usage-board/usage-history/summary?" + params, {key: keys.board})).json();
+    const report = summary.tenant_clients.find(row => row.client_id === "ark-reviewer" && row.tenant_id === "ark-preview" &&
+      row.provider === historyProvider);
+    const charged = plan ? "4660.96325" : "0.0001954";
+    assert.equal(report?.charged_by_unit[unit], charged);
+    providers.push({provider, unit, charged});
   }
   composeRun("restart", "board");
-  for (const provider of providers) {
+  for (const {provider, unit, charged} of providers) {
     const params = new URLSearchParams({period: "today", tenant: "ark-preview", provider});
-    let report;
+    let user;
     for (let attempt = 0; attempt < 45; attempt++) {
       try {
-        report = await (await request(boardBase + "/api/usage?" + params, {key: ""})).text();
-        if (report.includes("ark-reviewer")) break;
+        const report = await (await request(boardBase + "/api/usage?" + params, {key: ""})).json();
+        if (report.tenant !== "ark-preview" || report.provider !== provider || report.billing_unit !== unit) continue;
+        user = report.users.find(row => row.id === "ark-reviewer");
+        if (user?.billed_amount != null) break;
       } catch {}
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    assert.ok(report?.includes("ark-reviewer"), "independent board attributed usage to the fixture user");
+    assert.equal(user?.billed_amount, charged, "independent board attributed the expected charge to the fixture user");
   }
   console.log("Both billing units, one image and one video settlement, history, independent board, and ordinary chat passed.");
 }
