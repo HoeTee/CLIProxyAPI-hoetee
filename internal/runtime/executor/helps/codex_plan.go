@@ -23,9 +23,12 @@ func PreparePlanRequest(raw []byte, target PlanRequestContext) ([]byte, error) {
 		if err := validatePlanResponsesEnvelope(root); err != nil {
 			return nil, err
 		}
+		if err := validatePlanResponsesOptions(root, target); err != nil {
+			return nil, err
+		}
 		doc := ojson.NewDoc(raw)
-		root.ForEach(func(key, _ ojson.Result) bool {
-			if !allowedPlanResponsesField(key.Str) {
+		root.ForEach(func(key, value ojson.Result) bool {
+			if !allowedPlanResponsesField(key.Str, value, target) {
 				_ = doc.Delete(ojson.Escape(key.Str))
 			}
 			return true
@@ -44,12 +47,24 @@ func PreparePlanRequest(raw []byte, target PlanRequestContext) ([]byte, error) {
 	}
 }
 
-func allowedPlanResponsesField(key string) bool {
+func allowedPlanResponsesField(key string, value ojson.Result, target PlanRequestContext) bool {
 	switch key {
 	case "model", "input", "instructions", "store", "stream", "tools", "tool_choice",
-		"parallel_tool_calls", "reasoning", "text", "include", "max_output_tokens",
+		"parallel_tool_calls", "reasoning", "text", "include",
 		"service_tier", "prompt_cache_key":
 		return true
+	case "max_output_tokens":
+		return target.Upstream == PlanUpstreamMonitoredOAuth
+	case "top_logprobs":
+		return target.Upstream == PlanUpstreamMonitoredOAuth && target.Source == sdktranslator.FormatOpenAI
+	case "image":
+		return value.Get("context_compression").Exists() && target.Supports(PlanCapabilityImageContextCompression, PlanPositionRequest)
+	case "stream_options":
+		return value.Get("include_obfuscation").Exists() && target.Supports(PlanCapabilityStreamObfuscation, PlanPositionRequest)
+	case "context_management":
+		return value.IsArray() && target.Supports(PlanCapabilityContextManagement, PlanPositionRequest)
+	case "prompt_cache_options":
+		return value.IsObject() && len(value.Map()) > 0 && target.Supports(PlanCapabilityPromptCacheOptions, PlanPositionRequest)
 	default:
 		return false
 	}
@@ -66,8 +81,14 @@ func validatePlanResponsesEnvelope(root ojson.Result) error {
 			return fmt.Errorf("tool_choice must be an object or one of auto, none, or required")
 		}
 	}
-	if root.Get("store").Type != ojson.False || root.Get("stream").Type != ojson.True || !root.Get("input").IsArray() {
-		return fmt.Errorf("official Plan Responses requires store=false, stream=true and array input")
+	if root.Get("store").Type != ojson.False {
+		return fmt.Errorf("Plan Responses requires store=false")
+	}
+	if root.Get("stream").Type != ojson.True {
+		return fmt.Errorf("Plan Responses requires stream=true")
+	}
+	if !root.Get("input").IsArray() {
+		return fmt.Errorf("Plan Responses requires array input")
 	}
 	return nil
 }
@@ -87,9 +108,12 @@ func ValidatePlanPayloadRules(body []byte, target PlanRequestContext) error {
 	if root.Get("model").Str != target.Model {
 		return fmt.Errorf("model must match the selected Plan model")
 	}
+	if err := validatePlanResponsesOptions(root, target); err != nil {
+		return err
+	}
 	var err error
-	root.ForEach(func(key, _ ojson.Result) bool {
-		if !allowedPlanResponsesField(key.Str) && !(target.Source == sdktranslator.FormatOpenAI && key.Str == "top_logprobs") {
+	root.ForEach(func(key, value ojson.Result) bool {
+		if !allowedPlanResponsesField(key.Str, value, target) {
 			err = fmt.Errorf("unsupported Plan field %q", key.Str)
 			return false
 		}
