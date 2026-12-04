@@ -54,7 +54,7 @@ func preparePlanChatRequest(root gjson.Result, target PlanRequestContext) ([]byt
 	if len(text) > 0 {
 		out["text"] = text
 	}
-	input, instructions, err := planChatMessages(messages.Array())
+	input, instructions, err := planChatMessages(messages.Array(), target)
 	if err != nil {
 		return nil, err
 	}
@@ -183,13 +183,15 @@ func planChatText(root gjson.Result) (map[string]any, error) {
 	return text, nil
 }
 
-func planChatMessages(messages []gjson.Result) ([]any, string, error) {
+func planChatMessages(messages []gjson.Result, target PlanRequestContext) ([]any, string, error) {
+	media := planMediaValidation{target: target}
 	input := make([]any, 0, len(messages))
 	var instructions []string
 	callOutputs := map[string]string{}
 	for index, message := range messages {
+		path := (codexJSONPath{}).field("messages").index(index)
 		if !message.IsObject() {
-			return nil, "", fmt.Errorf("messages[%d] must be an object", index)
+			return nil, "", fmt.Errorf("%s must be an object", path.label)
 		}
 		role := message.Get("role").String()
 		for field, value := range message.Map() {
@@ -208,7 +210,7 @@ func planChatMessages(messages []gjson.Result) ([]any, string, error) {
 		}
 		content := message.Get("content")
 		if role == "system" && index == len(instructions) {
-			instruction, err := planChatInstruction(content)
+			instruction, err := planChatInstruction(content, path.field("content"), &media)
 			if err != nil {
 				return nil, "", err
 			}
@@ -216,20 +218,20 @@ func planChatMessages(messages []gjson.Result) ([]any, string, error) {
 			continue
 		}
 		if role == "tool" {
-			callID := message.Get("tool_call_id").String()
-			if callID == "" || content.Type == gjson.Null {
-				return nil, "", fmt.Errorf("tool results require tool_call_id and text content")
+			callID := message.Get("tool_call_id")
+			if callID.Type != gjson.String || callID.Str == "" {
+				return nil, "", fmt.Errorf("%s.tool_call_id must be a nonempty string", path.label)
 			}
-			output, err := planChatMessageContent(content, "tool", gjson.Result{})
+			output, err := planChatMessageContent(content, "tool", gjson.Result{}, path.field("content"), &media)
 			if err != nil {
 				return nil, "", err
 			}
-			outputType := callOutputs[callID]
+			outputType := callOutputs[callID.Str]
 			if outputType == "" {
 				outputType = "function_call_output"
 			}
-			input = append(input, map[string]any{"type": outputType, "call_id": callID, "output": output})
-			delete(callOutputs, callID)
+			input = append(input, map[string]any{"type": outputType, "call_id": callID.Str, "output": output})
+			delete(callOutputs, callID.Str)
 			continue
 		}
 		switch role {
@@ -240,7 +242,7 @@ func planChatMessages(messages []gjson.Result) ([]any, string, error) {
 		default:
 			return nil, "", fmt.Errorf("unsupported Plan Chat role %q", role)
 		}
-		converted, err := planChatMessageContent(content, role, message.Get("refusal"))
+		converted, err := planChatMessageContent(content, role, message.Get("refusal"), path.field("content"), &media)
 		if err != nil {
 			return nil, "", err
 		}
@@ -264,32 +266,40 @@ func planChatMessages(messages []gjson.Result) ([]any, string, error) {
 	return input, strings.Join(instructions, "\n\n"), nil
 }
 
-func planChatInstruction(content gjson.Result) (string, error) {
+func planChatInstruction(content gjson.Result, path codexJSONPath, media *planMediaValidation) (string, error) {
 	if content.Type == gjson.String {
-		return content.String(), nil
+		return content.Str, nil
 	}
 	if !content.IsArray() {
-		return "", fmt.Errorf("system content must be a string or text array")
+		return "", fmt.Errorf("%s must be a string or text array", path.label)
 	}
 	var instruction strings.Builder
-	for _, part := range content.Array() {
-		if part.Get("type").String() != "text" || part.Get("text").Type != gjson.String {
-			return "", fmt.Errorf("system content must contain text")
+	for i, part := range content.Array() {
+		partPath := path.index(i)
+		if err := validateCodexObject(part, partPath.label); err != nil {
+			return "", err
 		}
-		if part.Get("prompt_cache_breakpoint").Type != gjson.Null {
-			return "", fmt.Errorf("Plan Chat does not support prompt_cache_breakpoint")
+		if kind := part.Get("type"); kind.Type != gjson.String || kind.Str != "text" {
+			return "", fmt.Errorf("%s.type must be text in a system message", partPath.label)
 		}
-		instruction.WriteString(part.Get("text").String())
+		if err := media.validateBreakpoint(part, partPath, PlanPositionInstructions); err != nil {
+			return "", err
+		}
+		text := part.Get("text")
+		if text.Type != gjson.String {
+			return "", fmt.Errorf("%s.text must be a string", partPath.label)
+		}
+		instruction.WriteString(text.Str)
 	}
 	return instruction.String(), nil
 }
 
-func planChatMessageContent(content gjson.Result, role string, refusal gjson.Result) (any, error) {
+func planChatMessageContent(content gjson.Result, role string, refusal gjson.Result, path codexJSONPath, media *planMediaValidation) (any, error) {
 	if refusal.Type != gjson.Null && (role != "assistant" || refusal.Type != gjson.String) {
 		return nil, fmt.Errorf("message.refusal must be an assistant string")
 	}
 	if refusal.Type == gjson.Null && content.Type == gjson.String {
-		return content.String(), nil
+		return content.Str, nil
 	}
 	if refusal.Type == gjson.Null && content.Type == gjson.Null && role == "assistant" {
 		return nil, nil
@@ -298,73 +308,113 @@ func planChatMessageContent(content gjson.Result, role string, refusal gjson.Res
 	if role == "assistant" {
 		textType = "output_text"
 	}
-	var parts []map[string]string
+	position := PlanPositionMessageContent
+	if role == "tool" {
+		position = PlanPositionToolOutput
+	}
+
+	var parts []map[string]any
 	hasRefusal := false
 	switch {
 	case content.Type == gjson.String && role == "assistant":
-		parts = append(parts, map[string]string{"type": textType, "text": content.String()})
+		parts = append(parts, map[string]any{"type": textType, "text": content.Str})
 	case content.IsArray():
-		parts = make([]map[string]string, 0, len(content.Array()))
-		for _, part := range content.Array() {
-			switch part.Get("type").String() {
+		contentParts := content.Array()
+		parts = make([]map[string]any, 0, len(contentParts))
+		for i, part := range contentParts {
+			partPath := path.index(i)
+			if err := validateCodexObject(part, partPath.label); err != nil {
+				return nil, err
+			}
+			partType := part.Get("type")
+			if partType.Type != gjson.String {
+				return nil, fmt.Errorf("%s.type must be a string", partPath.label)
+			}
+			if err := media.validateBreakpoint(part, partPath, position); err != nil {
+				return nil, err
+			}
+			var converted map[string]any
+			switch partType.Str {
 			case "text":
-				if part.Get("text").Type != gjson.String {
-					return nil, fmt.Errorf("message text content requires a string")
+				text := part.Get("text")
+				if text.Type != gjson.String {
+					return nil, fmt.Errorf("%s.text must be a string", partPath.label)
 				}
-				if part.Get("prompt_cache_breakpoint").Type != gjson.Null {
-					return nil, fmt.Errorf("Plan Chat does not support prompt_cache_breakpoint")
-				}
-				parts = append(parts, map[string]string{"type": textType, "text": part.Get("text").String()})
+				converted = map[string]any{"type": textType, "text": text.Str}
 			case "image_url":
 				if role != "user" {
-					return nil, fmt.Errorf("image_url content requires a user message")
+					return nil, fmt.Errorf("%s.type: image_url requires a user message", partPath.label)
 				}
-				image, err := planChatImageContent(part)
+				image, err := planChatImageContent(part, partPath)
 				if err != nil {
 					return nil, err
 				}
-				parts = append(parts, image)
-			case "refusal":
-				if role != "assistant" || part.Get("refusal").Type != gjson.String {
-					return nil, fmt.Errorf("refusal content requires an assistant string")
+				converted = image
+			case "file":
+				if role != "user" {
+					return nil, fmt.Errorf("%s.type: file requires a user message", partPath.label)
 				}
-				parts = append(parts, map[string]string{"type": "refusal", "refusal": part.Get("refusal").String()})
+				if err := rejectPlanMediaFields(part, partPath, "file_id", "file_url"); err != nil {
+					return nil, err
+				}
+				filePath := partPath.field("file")
+				file := part.Get("file")
+				if err := validateCodexObject(file, filePath.label); err != nil {
+					return nil, err
+				}
+				if err := media.validatePDF(file, filePath, position); err != nil {
+					return nil, err
+				}
+				converted = map[string]any{"type": "input_file", "filename": file.Get("filename").Str, "file_data": file.Get("file_data").Str}
+			case "refusal":
+				if role != "assistant" {
+					return nil, fmt.Errorf("%s.type: refusal requires an assistant message", partPath.label)
+				}
+				text := part.Get("refusal")
+				if text.Type != gjson.String {
+					return nil, fmt.Errorf("%s.refusal must be a string", partPath.label)
+				}
+				converted = map[string]any{"type": "refusal", "refusal": text.Str}
 				hasRefusal = true
 			default:
-				return nil, fmt.Errorf("unsupported Plan Chat content type %q", part.Get("type").String())
+				return nil, fmt.Errorf("%s.type: unsupported Plan Chat content type %q", partPath.label, partType.Str)
 			}
+			if cache := part.Get("prompt_cache_breakpoint"); cache.Type != gjson.Null {
+				converted["prompt_cache_breakpoint"] = json.RawMessage(cache.Raw)
+			}
+			parts = append(parts, converted)
 		}
 	case content.Type == gjson.Null && role == "assistant":
 	default:
-		return nil, fmt.Errorf("unsupported Plan Chat content")
+		return nil, fmt.Errorf("%s must be a string or an array of content items", path.label)
 	}
 	if refusal.Type == gjson.String && !hasRefusal {
-		parts = append(parts, map[string]string{"type": "refusal", "refusal": refusal.String()})
+		parts = append(parts, map[string]any{"type": "refusal", "refusal": refusal.Str})
 	}
 	return parts, nil
 }
 
-func planChatImageContent(part gjson.Result) (map[string]string, error) {
-	const path = "message.content.image_url"
-	if part.Get("prompt_cache_breakpoint").Type != gjson.Null {
-		return nil, fmt.Errorf("Plan Chat does not support prompt_cache_breakpoint")
-	}
-	image := part.Get("image_url")
-	if err := validateCodexObject(image, path); err != nil {
+func planChatImageContent(part gjson.Result, path codexJSONPath) (map[string]any, error) {
+	if err := rejectPlanMediaFields(part, path, "file_id", "file_url"); err != nil {
 		return nil, err
 	}
-	if image.Get("file_id").Type != gjson.Null || part.Get("file_id").Type != gjson.Null {
-		return nil, fmt.Errorf("%s: Plan does not support image file_id", path)
+	path = path.field("image_url")
+	image := part.Get("image_url")
+	if err := validateCodexObject(image, path.label); err != nil {
+		return nil, err
+	}
+	if err := rejectPlanMediaFields(image, path, "file_id", "file_url"); err != nil {
+		return nil, err
 	}
 	imageURL, detail := image.Get("url"), image.Get("detail")
-	if err := validatePlanImageURL(imageURL, path+".url"); err != nil {
+	if err := validatePlanImageURL(imageURL, path.field("url").label); err != nil {
 		return nil, err
 	}
-	if err := validatePlanImageDetail(detail, path+".detail"); err != nil {
+	if err := validatePlanImageDetail(detail, path.field("detail").label); err != nil {
 		return nil, err
 	}
-	converted := map[string]string{"type": "input_image", "image_url": imageURL.Str}
-	if detail.Exists() {
+	converted := map[string]any{"type": "input_image", "image_url": imageURL.Str}
+	if detail.Type != gjson.Null {
 		converted["detail"] = detail.Str
 	}
 	return converted, nil

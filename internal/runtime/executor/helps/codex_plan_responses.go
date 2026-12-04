@@ -1,12 +1,8 @@
 package helps
 
 import (
-	"encoding/base64"
 	"fmt"
-	"io"
-	"mime"
-	"net/url"
-	"strings"
+	"slices"
 
 	"github.com/MoeForge/moego/ojson"
 )
@@ -44,7 +40,8 @@ func validateCodexObject(value ojson.Result, path string) error {
 	return err
 }
 
-func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result, _ PlanRequestContext) error {
+func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result, target PlanRequestContext) error {
+	media := planMediaValidation{target: target}
 	for i, item := range root.Get("input").Array() {
 		path := (codexJSONPath{}).field("input").index(i)
 		if err := validateCodexObject(item, path.label); err != nil {
@@ -57,13 +54,29 @@ func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result, _ PlanRequestC
 		switch itemType.Str {
 		case "", "message":
 			role := item.Get("role").Str
-			if role == "system" {
+			switch role {
+			case "user", "developer", "assistant":
+			case "system":
 				return fmt.Errorf("%s.role: official Plan requires instructions or developer messages instead of system input items", path.label)
+			default:
+				return fmt.Errorf("%s.role must be user, developer, or assistant", path.label)
 			}
-			if err := preparePlanMessageContent(doc, item.Get("content"), path.field("content"), role); err != nil {
+			if err := rejectPlanMediaFields(item, path, "audio"); err != nil {
 				return err
 			}
-		case "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "reasoning":
+			if err := preparePlanResponsesContent(doc, item.Get("content"), path.field("content"), role, PlanPositionMessageContent, &media); err != nil {
+				return err
+			}
+		case "function_call_output", "custom_tool_call_output":
+			callID := item.Get("call_id")
+			if (itemType.Str == "custom_tool_call_output" || callID.Type != ojson.Null) &&
+				(callID.Type != ojson.String || callID.Str == "") {
+				return fmt.Errorf("%s.call_id must be a nonempty string", path.label)
+			}
+			if err := preparePlanResponsesContent(doc, item.Get("output"), path.field("output"), "", PlanPositionToolOutput, &media); err != nil {
+				return err
+			}
+		case "function_call", "custom_tool_call", "reasoning":
 		case "additional_tools":
 			if err := preparePlanTools(doc, item.Get("tools"), path.field("tools"), false); err != nil {
 				return err
@@ -82,98 +95,90 @@ func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result, _ PlanRequestC
 	return nil
 }
 
-func preparePlanMessageContent(doc *ojson.Doc, content ojson.Result, path codexJSONPath, role string) error {
+func preparePlanResponsesContent(doc *ojson.Doc, content ojson.Result, path codexJSONPath, role string, position PlanPosition, media *planMediaValidation) error {
 	if content.Type == ojson.String {
 		return nil
 	}
 	if !content.IsArray() {
-		return fmt.Errorf("%s must be text or an array of content items", path.label)
+		return fmt.Errorf("%s must be a string or an array of content items", path.label)
 	}
 	for i, part := range content.Array() {
-		switch part.Get("type").Str {
+		partPath := path.index(i)
+		if err := validateCodexObject(part, partPath.label); err != nil {
+			return err
+		}
+		partType := part.Get("type")
+		if partType.Type != ojson.String {
+			return fmt.Errorf("%s.type must be a string", partPath.label)
+		}
+		if err := media.validateBreakpoint(part, partPath, position); err != nil {
+			return err
+		}
+		switch partType.Str {
 		case "input_text", "output_text", "refusal":
-		case "input_image":
-			partPath := path.index(i)
-			if role != "user" {
-				return fmt.Errorf("%s.type: input_image requires a user message", partPath.label)
+			field := "text"
+			if partType.Str != "input_text" && role != "assistant" {
+				return fmt.Errorf("%s.type: %s requires an assistant message", partPath.label, partType.Str)
 			}
-			if err := preparePlanImageContent(doc, part, partPath); err != nil {
-				return err
+			if partType.Str == "refusal" {
+				field = "refusal"
+			}
+			if part.Get(field).Type != ojson.String {
+				return fmt.Errorf("%s must be a string", partPath.field(field).label)
+			}
+		case "input_image", "input_file":
+			if role != "user" && position != PlanPositionToolOutput {
+				return fmt.Errorf("%s.type: %s requires a user message or tool result", partPath.label, partType.Str)
+			}
+			if partType.Str == "input_image" {
+				if err := rejectPlanMediaFields(part, partPath, "file_id", "file_url"); err != nil {
+					return err
+				}
+				if err := validatePlanImageURL(part.Get("image_url"), partPath.field("image_url").label); err != nil {
+					return err
+				}
+				if err := validatePlanImageDetail(part.Get("detail"), partPath.field("detail").label); err != nil {
+					return err
+				}
+				if err := preparePlanMediaFields(doc, part, partPath, "image_url", "detail"); err != nil {
+					return err
+				}
+			} else {
+				if err := media.validatePDF(part, partPath, position); err != nil {
+					return err
+				}
+				if err := preparePlanMediaFields(doc, part, partPath, "filename", "file_data"); err != nil {
+					return err
+				}
 			}
 		default:
-			return fmt.Errorf("%s[%d].type: Plan media input type %q is unavailable until its billing contract is verified", path.label, i, part.Get("type").Str)
+			return fmt.Errorf("%s.type: unsupported Plan content type %q", partPath.label, partType.Str)
 		}
 	}
 	return nil
 }
 
-func preparePlanImageContent(doc *ojson.Doc, part ojson.Result, path codexJSONPath) error {
-	if err := validateCodexObject(part, path.label); err != nil {
-		return err
-	}
+func preparePlanMediaFields(doc *ojson.Doc, part ojson.Result, path codexJSONPath, fields ...string) error {
 	var err error
 	part.ForEach(func(key, value ojson.Result) bool {
-		switch key.Str {
-		case "type", "image_url", "detail":
+		if key.Str == "type" || key.Str == "prompt_cache_breakpoint" && value.Type != ojson.Null || slices.Contains(fields, key.Str) {
 			return true
-		case "file_id", "prompt_cache_breakpoint":
-			if value.Type != ojson.Null {
-				err = fmt.Errorf("%s.%s is unsupported for Plan input_image", path.label, key.Str)
-				return false
-			}
-			if doc == nil {
+		}
+		switch key.Str {
+		case "file_id", "file_url", "detail", "prompt_cache_breakpoint":
+			if doc == nil && value.Type == ojson.Null {
 				return true
 			}
-		default:
-			if doc == nil {
-				err = fmt.Errorf("%s contains unsupported field %q", path.label, key.Str)
-				return false
-			}
 		}
-		err = doc.Delete(path.field(key.Str).key)
+		fieldPath := path.field(key.Str)
+		if doc == nil {
+			err = fmt.Errorf("%s is an unsupported field", fieldPath.label)
+		} else {
+			err = doc.Delete(fieldPath.key)
+		}
 		return err == nil
 	})
-	if err != nil {
-		return err
-	}
-	if err := validatePlanImageURL(part.Get("image_url"), path.field("image_url").label); err != nil {
-		return err
-	}
-	return validatePlanImageDetail(part.Get("detail"), path.field("detail").label)
-}
-
-func validatePlanImageURL(value ojson.Result, path string) error {
-	if value.Type != ojson.String || value.Str == "" || strings.ContainsAny(value.Str, " \t\r\n") {
-		return fmt.Errorf("%s must be an HTTP(S) image URL or a base64 image data URL", path)
-	}
-	scheme, rest, _ := strings.Cut(value.Str, ":")
-	if strings.EqualFold(scheme, "data") {
-		header, payload, _ := strings.Cut(rest, ",")
-		media, marker, _ := strings.Cut(header, ";")
-		mediaType, _, err := mime.ParseMediaType(media)
-		if err == nil && strings.HasPrefix(mediaType, "image/") && strings.EqualFold(marker, "base64") {
-			decoded := base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload))
-			if n, err := io.Copy(io.Discard, decoded); err == nil && n > 0 {
-				return nil
-			}
-		}
-	} else if u, err := url.Parse(value.Str); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
-		return nil
-	}
-	return fmt.Errorf("%s must be an HTTP(S) image URL or a base64 image data URL", path)
-}
-
-func validatePlanImageDetail(value ojson.Result, path string) error {
-	if !value.Exists() {
-		return nil
-	}
-	if value.Type == ojson.String {
-		switch value.Str {
-		case "auto", "low", "high", "original":
-			return nil
-		}
-	}
-	return fmt.Errorf("%s must be auto, low, high, or original", path)
+	return err
 }
 
 func preparePlanTools(doc *ojson.Doc, tools ojson.Result, path codexJSONPath, inNamespace bool) error {
