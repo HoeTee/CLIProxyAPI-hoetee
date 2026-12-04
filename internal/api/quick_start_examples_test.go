@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 )
 
 type quickStartFixture struct {
@@ -176,7 +177,8 @@ func validateQuickStartRequest(request *http.Request, fixture quickStartFixture)
 	}
 	if strings.HasPrefix(fixture.Name, "codex-chat") {
 		model, _ := body["model"].(string)
-		if _, errPrepare := helps.PreparePlanRequest(raw, model, "openai"); errPrepare != nil {
+		target := helps.PlanRequestContext{Upstream: helps.PlanUpstreamOfficialPlanSession, Model: model, Source: sdktranslator.FormatOpenAI}
+		if _, errPrepare := helps.PreparePlanRequest(raw, target); errPrepare != nil {
 			return fmt.Errorf("official Plan rejects the generated example: %w", errPrepare)
 		}
 	}

@@ -8,7 +8,7 @@ import (
 	gjson "github.com/MoeForge/moego/ojson"
 )
 
-func preparePlanChatRequest(root gjson.Result, model string) ([]byte, error) {
+func preparePlanChatRequest(root gjson.Result, target PlanRequestContext) ([]byte, error) {
 	messages := root.Get("messages")
 	if !messages.IsArray() {
 		return nil, fmt.Errorf("Plan Chat messages must be an array")
@@ -16,7 +16,7 @@ func preparePlanChatRequest(root gjson.Result, model string) ([]byte, error) {
 	if err := validatePlanChatOptions(root); err != nil {
 		return nil, err
 	}
-	out := map[string]any{"model": model, "store": false, "stream": true}
+	out := map[string]any{"model": target.Model, "store": false, "stream": true}
 	for _, field := range []string{"max_completion_tokens", "max_tokens"} {
 		if value := root.Get(field); value.Type != gjson.Null {
 			var limit int

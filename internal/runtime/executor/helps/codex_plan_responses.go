@@ -44,7 +44,7 @@ func validateCodexObject(value ojson.Result, path string) error {
 	return err
 }
 
-func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result) error {
+func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result, _ PlanRequestContext) error {
 	for i, item := range root.Get("input").Array() {
 		path := (codexJSONPath{}).field("input").index(i)
 		if err := validateCodexObject(item, path.label); err != nil {

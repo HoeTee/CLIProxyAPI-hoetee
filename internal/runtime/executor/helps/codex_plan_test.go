@@ -5,11 +5,49 @@ import (
 	"testing"
 
 	gjson "github.com/MoeForge/moego/ojson"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 )
+
+func planTestTarget(model string, source sdktranslator.Format) PlanRequestContext {
+	return PlanRequestContext{Upstream: PlanUpstreamMonitoredOAuth, Model: model, Source: source}
+}
+
+func TestPlanFinalPayloadUsesSelectedTarget(t *testing.T) {
+	const final = `{ "model":"upstream-model", "store":false, "stream":true, "input":[], "top_logprobs":3 }`
+	body := []byte(final)
+	chat := planTestTarget("upstream-model", sdktranslator.FormatOpenAI)
+	if err := ValidatePlanPayloadRules(body, chat); err != nil {
+		t.Fatal(err)
+	}
+	responses := planTestTarget(chat.Model, sdktranslator.FormatOpenAIResponse)
+	if err := ValidatePlanPayloadRules(body, responses); err == nil || !strings.Contains(err.Error(), "top_logprobs") {
+		t.Fatalf("expected native Responses to reject top_logprobs, got %v", err)
+	}
+	next := planTestTarget("other-upstream-model", chat.Source)
+	if err := ValidatePlanPayloadRules(body, next); err == nil || !strings.Contains(err.Error(), "selected Plan model") {
+		t.Fatalf("expected the next model to reject the previous payload, got %v", err)
+	}
+	if string(body) != final {
+		t.Fatal("final payload validation changed the request bytes")
+	}
+}
+
+func TestPlanUnverifiedCapabilitiesStayDisabled(t *testing.T) {
+	for _, upstream := range []PlanUpstream{PlanUpstreamOfficialPlanSession, PlanUpstreamMonitoredOAuth} {
+		for _, source := range []sdktranslator.Format{sdktranslator.FormatOpenAI, sdktranslator.FormatOpenAIResponse} {
+			target := PlanRequestContext{Upstream: upstream, Model: "unverified-fixture-model", Source: source}
+			if target.Supports(PlanCapabilityInlineFile, PlanPositionMessageContent) ||
+				target.Supports(PlanCapabilityInlineFile, PlanPositionToolOutput) ||
+				target.Supports(PlanCapabilityContextManagement, PlanPositionRequest) {
+				t.Errorf("unverified target %+v has an opt-in capability", target)
+			}
+		}
+	}
+}
 
 func TestPlanChatAdaptationPreservesToolHistory(t *testing.T) {
 	raw := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"system","content":"Follow these instructions"},{"role":"user","content":"Check weather"},{"role":"assistant","content":null,"tool_calls":[{"id":"call1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"北京\"}"}}]},{"role":"tool","tool_call_id":"call1","content":"sunny"}],"tools":[{"type":"function","function":{"name":"weather","description":"weather lookup","parameters":{"type":"object"},"strict":true}}],"parallel_tool_calls":false,"reasoning_effort":"high","stream":false}`)
-	out, err := PreparePlanRequest(raw, "gpt-6.1-sol", "openai")
+	out, err := PreparePlanRequest(raw, planTestTarget("gpt-6.1-sol", "openai"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,18 +63,18 @@ func TestPlanChatAdaptationPreservesToolHistory(t *testing.T) {
 
 func TestPlanResponsesPreviewRequirements(t *testing.T) {
 	for _, raw := range []string{`{"model":"m","input":[],"stream":false,"store":false}`, `{"model":"m","input":[],"stream":true,"store":true}`, `{"model":"m","input":"text","stream":true,"store":false}`, `{"model":"m","input":[{"role":"system","content":"x"}],"stream":true,"store":false}`, `{"model":"m","input":[],"stream":true,"store":false,"tools":[{"type":"tool_search"}]}`} {
-		if _, err := PreparePlanRequest([]byte(raw), "m", "openai-response"); err == nil {
+		if _, err := PreparePlanRequest([]byte(raw), planTestTarget("m", "openai-response")); err == nil {
 			t.Fatalf("unsupported request accepted: %s", raw)
 		}
 	}
-	if _, err := PreparePlanRequest([]byte(`{"model":"m","input":[],"stream":true,"store":false}`), "m", "openai-response"); err != nil {
+	if _, err := PreparePlanRequest([]byte(`{"model":"m","input":[],"stream":true,"store":false}`), planTestTarget("m", "openai-response")); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPlanResponsesSearchSendsApproximateTypeOnly(t *testing.T) {
 	raw := []byte(`{"model":"m","store":false,"stream":true,"request_country":"CN","tools":[{"type":"web_search"},{"type":"web_search","user_location":{"type":"approximate","city":"Shanghai","region":"Shanghai","country":"CN","timezone":"Asia/Shanghai","extension":"sensitive"}}],"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"web_search","user_location":null}]}]}`)
-	out, err := PreparePlanRequest(raw, "m", "openai-response")
+	out, err := PreparePlanRequest(raw, planTestTarget("m", "openai-response"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +90,7 @@ func TestPlanResponsesSearchSendsApproximateTypeOnly(t *testing.T) {
 
 func TestPlanDropsUnknownTopLevelFields(t *testing.T) {
 	for _, tc := range []struct {
-		source string
+		source sdktranslator.Format
 		raw    string
 		drop   []string
 	}{
@@ -67,8 +105,8 @@ func TestPlanDropsUnknownTopLevelFields(t *testing.T) {
 			drop:   []string{"previous_response_id", "unknown_vendor_field"},
 		},
 	} {
-		t.Run(tc.source, func(t *testing.T) {
-			out, err := PreparePlanRequest([]byte(tc.raw), "gpt-6.2-sol", tc.source)
+		t.Run(tc.source.String(), func(t *testing.T) {
+			out, err := PreparePlanRequest([]byte(tc.raw), planTestTarget("gpt-6.2-sol", tc.source))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +136,7 @@ func TestPlanChatImageValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(`{"messages":[{"role":"` + tc.role + `","content":[` + tc.part + `]}]}`)
-			if _, err := PreparePlanRequest(body, "m", "openai"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := PreparePlanRequest(body, planTestTarget("m", "openai")); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected an error naming %q, got %v", tc.want, err)
 			}
 		})
@@ -111,7 +149,7 @@ func TestPlanResponsesImagePreparation(t *testing.T) {
 	const inlineImage = `{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR+kAAAAASUVORK5CYII=","detail":"original"}`
 	withUnknown := strings.TrimSuffix(inlineImage, `}`) + `,"file_id":null,"vendor.extension":{"nested":[1]}}`
 	request := []byte(prefix + withUnknown + suffix)
-	payload, err := PreparePlanRequest(request, "m", "openai-response")
+	payload, err := PreparePlanRequest(request, planTestTarget("m", "openai-response"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,10 +157,10 @@ func TestPlanResponsesImagePreparation(t *testing.T) {
 	if content.Get("0.text").Str != "read diagram" || content.Get("1").Raw != inlineImage || content.Get("2.text").Str != "summarize" {
 		t.Fatalf("normalization changed content or sent an unknown image field: %s", content.Raw)
 	}
-	if err := ValidatePlanPayloadRules(payload, "m", false); err != nil {
+	if err := ValidatePlanPayloadRules(payload, planTestTarget("m", sdktranslator.FormatOpenAIResponse)); err != nil {
 		t.Fatalf("final validation rejected the normalized image: %v", err)
 	}
-	if err := ValidatePlanPayloadRules(request, "m", false); err == nil || !strings.Contains(err.Error(), "vendor.extension") {
+	if err := ValidatePlanPayloadRules(request, planTestTarget("m", sdktranslator.FormatOpenAIResponse)); err == nil || !strings.Contains(err.Error(), "vendor.extension") {
 		t.Fatalf("final validation accepted an unknown image field: %v", err)
 	}
 	for _, tc := range []struct{ name, part, want string }{
@@ -136,10 +174,10 @@ func TestPlanResponsesImagePreparation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := []byte(prefix + tc.part + suffix)
-			if _, err := PreparePlanRequest(body, "m", "openai-response"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := PreparePlanRequest(body, planTestTarget("m", "openai-response")); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("initial validation expected an error naming %q, got %v", tc.want, err)
 			}
-			if err := ValidatePlanPayloadRules(body, "m", false); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := ValidatePlanPayloadRules(body, planTestTarget("m", sdktranslator.FormatOpenAIResponse)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("final validation expected an error naming %q, got %v", tc.want, err)
 			}
 		})
@@ -147,7 +185,7 @@ func TestPlanResponsesImagePreparation(t *testing.T) {
 }
 
 func TestPlanChatFunctionToolsUseResponsesFunctionChoiceContract(t *testing.T) {
-	out, err := PreparePlanRequest([]byte(`{"model":"personal-gpt-6.1-sol","messages":[{"role":"user","content":"Use the lookup tool"}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up one fact","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}},"reasoning_effort":"low"}`), "gpt-6.1-sol", "openai")
+	out, err := PreparePlanRequest([]byte(`{"model":"personal-gpt-6.1-sol","messages":[{"role":"user","content":"Use the lookup tool"}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up one fact","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}},"reasoning_effort":"low"}`), planTestTarget("gpt-6.1-sol", "openai"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +197,7 @@ func TestPlanChatFunctionToolsUseResponsesFunctionChoiceContract(t *testing.T) {
 	}
 }
 func TestPlanChatMapsMaxTokens(t *testing.T) {
-	out, err := PreparePlanRequest([]byte(`{"messages":[],"max_tokens":32}`), "gpt-6.2-sol", "openai")
+	out, err := PreparePlanRequest([]byte(`{"messages":[],"max_tokens":32}`), planTestTarget("gpt-6.2-sol", "openai"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +205,7 @@ func TestPlanChatMapsMaxTokens(t *testing.T) {
 		t.Fatalf("unexpected token limit mapping: %s", out)
 	}
 	for _, limit := range []string{`0`, `-1`, `1.5`, `"32"`} {
-		if _, err := PreparePlanRequest([]byte(`{"messages":[],"max_tokens":`+limit+`}`), "gpt-6.2-sol", "openai"); err == nil {
+		if _, err := PreparePlanRequest([]byte(`{"messages":[],"max_tokens":`+limit+`}`), planTestTarget("gpt-6.2-sol", "openai")); err == nil {
 			t.Errorf("accepted invalid max_tokens %s", limit)
 		}
 	}
@@ -187,7 +225,7 @@ func TestPlanChatOfficialRequestFields(t *testing.T) {
 	  "logprobs":true,"top_logprobs":3,"stream":true,"stream_options":{"include_usage":true,"include_obfuscation":false},
 	  "temperature":1,"top_p":1,"n":1,"modalities":["text"],"service_tier":"auto","store":false
 	}`)
-	out, err := PreparePlanRequest(raw, "gpt-6.2-sol", "openai")
+	out, err := PreparePlanRequest(raw, planTestTarget("gpt-6.2-sol", "openai"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +259,7 @@ func TestPlanChatPreservesOfficialCustomToolsAndAllowedChoice(t *testing.T) {
 	    {"type":"custom","custom":{"name":"write","format":{"type":"grammar","grammar":{"syntax":"regex","definition":"[a-z]+"}}}}],
 	  "tool_choice":{"type":"allowed_tools","allowed_tools":{"mode":"required","tools":[{"type":"function","function":{"name":"lookup"}},{"type":"custom","custom":{"name":"write"}}]}}
 	}`)
-	out, err := PreparePlanRequest(raw, "gpt-6.2-sol", "openai")
+	out, err := PreparePlanRequest(raw, planTestTarget("gpt-6.2-sol", "openai"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,14 +293,14 @@ func TestPlanChatNamesUnsupportedOfficialOptions(t *testing.T) {
 		{`"stream":true,"tools":[{"type":"custom","custom":{"name":"write"}}]`, "custom"},
 		{`"stream":true,"tool_choice":{"type":"custom","custom":{"name":"write"}}`, "tool_choice"},
 	} {
-		if _, err := PreparePlanRequest([]byte(`{"messages":[],`+tc.fields+`}`), "gpt-6.2-sol", "openai"); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := PreparePlanRequest([]byte(`{"messages":[],`+tc.fields+`}`), planTestTarget("gpt-6.2-sol", "openai")); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("expected an error naming %q for %s, got %v", tc.want, tc.fields, err)
 		}
 	}
 }
 
 func TestPlanChatMapsJSONModeAndNullableSettings(t *testing.T) {
-	out, err := PreparePlanRequest([]byte(`{"messages":[],"max_completion_tokens":null,"max_tokens":32,"reasoning_effort":null,"stream_options":null,"service_tier":null,"response_format":{"type":"json_object"}}`), "m", "openai")
+	out, err := PreparePlanRequest([]byte(`{"messages":[],"max_completion_tokens":null,"max_tokens":32,"reasoning_effort":null,"stream_options":null,"service_tier":null,"response_format":{"type":"json_object"}}`), planTestTarget("m", "openai"))
 	if err != nil {
 		t.Fatal(err)
 	}

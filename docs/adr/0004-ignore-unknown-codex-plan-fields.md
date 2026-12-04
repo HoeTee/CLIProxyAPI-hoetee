@@ -20,6 +20,8 @@ Managed native Responses forwards ordered `input` items and tools after validati
 
 Managed Codex applies its configured payload rules once after native Responses normalization or Chat translation. A read-only check validates the final payload before dispatch. Streaming delivers the upstream Responses events, including the completed search record. Quota admission and settlement use the existing managed execution path.
 
+The request adapter and final check receive the same selected target for that attempt. Verified support for opt-in capabilities is scoped to that target and to the field position. [Managed Codex capability selection](0022-scope-managed-codex-capabilities-to-dispatch.md)
+
 The Chat response keeps multipart text, refusals, and token usage. Token limits and content filtering produce the corresponding Chat finish reasons. On a successful stream, `include_usage: true` puts available usage in a separate chunk before `[DONE]`. Accounting observes upstream usage independently of the client's streaming options.
 
 The [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [Chat streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/) and [Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses) specify the public wire formats. Feature availability also depends on the Codex subscription endpoint and the selected model.

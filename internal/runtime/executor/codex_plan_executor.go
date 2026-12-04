@@ -28,19 +28,20 @@ func officialPlanAuth(auth *coreauth.Auth) bool {
 	return ok || auth.Attributes["connection_type"] == codexauth.PlanConnectionType
 }
 
-func (e *CodexExecutor) prepareManagedCodexBody(req coreexecutor.Request, opts coreexecutor.Options) ([]byte, error) {
+func (e *CodexExecutor) prepareManagedCodexBody(req coreexecutor.Request, opts coreexecutor.Options, upstream helps.PlanUpstream) ([]byte, error) {
+	target := helps.PlanRequestContext{Upstream: upstream, Model: req.Model, Source: opts.SourceFormat}
 	raw := opts.OriginalRequest
 	if len(raw) == 0 {
 		raw = req.Payload
 	}
-	body, err := helps.PreparePlanRequest(raw, req.Model, opts.SourceFormat.String())
+	body, err := helps.PreparePlanRequest(raw, target)
 	if err != nil {
 		return nil, err
 	}
-	final := helps.ApplyPayloadConfigWithRequest(e.cfg, req.Model, sdktranslator.FormatCodex.String(), opts.SourceFormat.String(), "", body, body,
-		helps.PayloadRequestedModel(opts, req.Model), helps.PayloadRequestPath(opts), opts.Headers)
+	final := helps.ApplyPayloadConfigWithRequest(e.cfg, target.Model, sdktranslator.FormatCodex.String(), target.Source.String(), "", body, body,
+		helps.PayloadRequestedModel(opts, target.Model), helps.PayloadRequestPath(opts), opts.Headers)
 	if !bytes.Equal(final, body) {
-		if err := helps.ValidatePlanPayloadRules(final, req.Model, opts.SourceFormat == sdktranslator.FormatOpenAI); err != nil {
+		if err := helps.ValidatePlanPayloadRules(final, target); err != nil {
 			return nil, fmt.Errorf("invalid managed Codex payload after configured rules: %w", err)
 		}
 	}
@@ -52,7 +53,7 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 		if opts.Alt != "" || isCodexOpenAIImageRequest(opts) {
 			return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: "monitored Codex OAuth supports the Responses and Chat text endpoints"}
 		}
-		body, err := e.prepareManagedCodexBody(req, opts)
+		body, err := e.prepareManagedCodexBody(req, opts, helps.PlanUpstreamMonitoredOAuth)
 		if err != nil {
 			return nil, nil, nil, coreauth.NewRequestScopedError(err.Error(), http.StatusBadRequest)
 		}
@@ -81,7 +82,7 @@ func (e *CodexExecutor) planRequest(ctx context.Context, auth *coreauth.Auth, re
 	if opts.SourceFormat != sdktranslator.FormatOpenAI && opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
 		return nil, nil, nil, statusErr{code: http.StatusBadRequest, msg: "official Plan supports Responses and the documented Chat adapter"}
 	}
-	body, err := e.prepareManagedCodexBody(req, opts)
+	body, err := e.prepareManagedCodexBody(req, opts, helps.PlanUpstreamOfficialPlanSession)
 	if err != nil {
 		return nil, nil, nil, coreauth.NewRequestScopedError(err.Error(), http.StatusBadRequest)
 	}

@@ -5,11 +5,12 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 )
 
 // PreparePlanRequest adapts Chat and Responses requests for Codex Plan.
 // Only recognized top-level fields are sent upstream.
-func PreparePlanRequest(raw []byte, model, source string) ([]byte, error) {
+func PreparePlanRequest(raw []byte, target PlanRequestContext) ([]byte, error) {
 	if !json.Valid(raw) {
 		return nil, fmt.Errorf("invalid Plan JSON")
 	}
@@ -17,8 +18,8 @@ func PreparePlanRequest(raw []byte, model, source string) ([]byte, error) {
 	if err := validateCodexObject(root, "Plan request"); err != nil {
 		return nil, err
 	}
-	switch source {
-	case "openai-response":
+	switch target.Source {
+	case sdktranslator.FormatOpenAIResponse:
 		if err := validatePlanResponsesEnvelope(root); err != nil {
 			return nil, err
 		}
@@ -29,15 +30,15 @@ func PreparePlanRequest(raw []byte, model, source string) ([]byte, error) {
 			}
 			return true
 		})
-		if err := preparePlanResponsesItems(doc, root); err != nil {
+		if err := preparePlanResponsesItems(doc, root, target); err != nil {
 			return nil, err
 		}
-		if err := doc.Set("model", model); err != nil {
+		if err := doc.Set("model", target.Model); err != nil {
 			return nil, err
 		}
 		return doc.Bytes(), nil
-	case "openai":
-		return preparePlanChatRequest(root, model)
+	case sdktranslator.FormatOpenAI:
+		return preparePlanChatRequest(root, target)
 	default:
 		return nil, fmt.Errorf("official Plan supports Responses and the documented Chat adaptation only")
 	}
@@ -72,7 +73,7 @@ func validatePlanResponsesEnvelope(root ojson.Result) error {
 }
 
 // ValidatePlanPayloadRules checks the final payload without changing configured values.
-func ValidatePlanPayloadRules(body []byte, model string, chat bool) error {
+func ValidatePlanPayloadRules(body []byte, target PlanRequestContext) error {
 	if !json.Valid(body) {
 		return fmt.Errorf("invalid Plan JSON")
 	}
@@ -83,12 +84,12 @@ func ValidatePlanPayloadRules(body []byte, model string, chat bool) error {
 	if err := validatePlanResponsesEnvelope(root); err != nil {
 		return err
 	}
-	if root.Get("model").Str != model {
+	if root.Get("model").Str != target.Model {
 		return fmt.Errorf("model must match the selected Plan model")
 	}
 	var err error
 	root.ForEach(func(key, _ ojson.Result) bool {
-		if !allowedPlanResponsesField(key.Str) && !(chat && key.Str == "top_logprobs") {
+		if !allowedPlanResponsesField(key.Str) && !(target.Source == sdktranslator.FormatOpenAI && key.Str == "top_logprobs") {
 			err = fmt.Errorf("unsupported Plan field %q", key.Str)
 			return false
 		}
@@ -97,5 +98,5 @@ func ValidatePlanPayloadRules(body []byte, model string, chat bool) error {
 	if err != nil {
 		return err
 	}
-	return preparePlanResponsesItems(nil, root)
+	return preparePlanResponsesItems(nil, root, target)
 }
