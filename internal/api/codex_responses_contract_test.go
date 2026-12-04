@@ -138,7 +138,7 @@ func TestManagedCodexResponsesHTTPContract(t *testing.T) {
 	fixture := codexChatFixtureTransport{upstream: upstreamURL}
 	dir := t.TempDir()
 	ledger := filepath.Join(dir, "credits.ndjson")
-	cfg := setupCodexResponsesGateway(t, account, pool, ledger)
+	cfg := setupCodexResponsesGateway(t, account, pool, ledger, "1")
 	cfg.RequestRetry = 1
 	cfg.DisableCooling = true
 	cfg.Payload.Override = []config.PayloadRule{
@@ -277,14 +277,14 @@ func TestManagedCodexResponsesHTTPContract(t *testing.T) {
 	}
 }
 
-func setupCodexResponsesGateway(t *testing.T, account, pool, ledger string) *config.Config {
+func setupCodexResponsesGateway(t *testing.T, account, pool, ledger, budget string) *config.Config {
 	t.Helper()
 	var cfg config.Config
 	doc := fmt.Sprintf(`clients:
   - id: responses-fixture-user
     api-key: fixture-downstream
     quotas:
-      codex: {weekly-credits: '1'}
+      codex: {weekly-credits: %q}
   - id: responses-fixture-unallocated
     api-key: fixture-unallocated
 plugins:
@@ -294,11 +294,11 @@ plugins:
       enabled: true
       account-id: %s
       pool-id: %s
-      weekly-credits: '1'
+      weekly-credits: %q
       ledger-path: '%s'
       reservation: '0.001'
       account-protection: {stop-used-percent: 90, state-ttl-seconds: 3600}
-`, account, pool, filepath.ToSlash(ledger))
+`, budget, account, pool, budget, filepath.ToSlash(ledger))
 	if err := yaml.Unmarshal([]byte(doc), &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestManagedCodexResponsesBusinessProbe(t *testing.T) {
 	logger.SetOutput(io.Discard)
 	t.Cleanup(func() { logger.SetOutput(output) })
 	dir := t.TempDir()
-	cfg := setupCodexResponsesGateway(t, account, pool, filepath.Join(dir, "credits.ndjson"))
+	cfg := setupCodexResponsesGateway(t, account, pool, filepath.Join(dir, "credits.ndjson"), "1")
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.SetConfig(cfg)
 	manager.RegisterExecutor(executor.NewCodexExecutor(cfg))
