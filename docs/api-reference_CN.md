@@ -23,13 +23,17 @@
 
 请求只需要客户端 Key 和正常的模型参数。服务端根据 Key 识别用户，再按请求发生时的归属记录租户。客户端无需传租户 ID。
 
-统一模型调用入口是 `/v1/chat/completions`。托管 Codex 优先使用 `max_completion_tokens`，兼容旧的 `max_tokens`，两者均映射到上游的 `max_output_tokens`。JSON 模式、JSON Schema 和 `verbosity` 转成上游 Responses 的 `text` 设置。模型实际支持的能力由上游决定。
+统一模型调用入口是 `/v1/chat/completions`。受监控 Codex OAuth 优先使用 `max_completion_tokens`，兼容旧的 `max_tokens`，两者均映射到上游的 `max_output_tokens`。官方 PlanSession 要求省略输出上限和 `top_logprobs`。JSON 模式、JSON Schema 和 `verbosity` 转成上游 Responses 的 `text` 设置。
 
 托管 Codex 会忽略 Chat 请求中已识别对象上的未知字段，包括 `messages`、内容块数组内的对象及其嵌套对象。未知字段的整个值都会跳过，包括数组和对象。工具参数和 JSON Schema 保留原有数据。需要多候选、非默认采样、停止序列或音频等能力时，网关返回 400 并指出受限选项。自定义工具支持非流式请求。GLM 和 DeepSeek 的原生 Chat 路径透传请求参数。
 
 OpenCode 等客户端可在 `user` 消息的 `content` 数组中混合文本和图片。图片使用 `{"type":"image_url","image_url":{"url":"https://example.com/diagram.png","detail":"high"}}`，也可传 `data:image/...;base64,...`。`detail` 可省略。网关按原顺序把图片转换成上游 Responses 的 `input_image`，图片理解能力由所选模型决定。
 
-现有 Codex 直接 Responses 路径使用 `max_output_tokens`、数组形式的 `input`、`stream: true` 和 `store: false`。续聊时在 `input` 提交所需上下文，适配器会忽略 `previous_response_id`。
+托管 Codex 的原生 Responses 请求需要数组形式的 `input`、`stream: true` 和 `store: false`。受监控 OAuth 接受 `max_output_tokens`。该入口继续忽略客户端的 `top_logprobs`，并拒绝 payload 规则注入的原生 `top_logprobs`。续聊时在 `input` 提交完整历史。适配器会忽略字符串形式的 `previous_response_id`，并拒绝非空的 `conversation` 引用。
+
+原生 `function_call_output` 和 `custom_tool_call_output` 支持字符串或有序内容数组。数组可混合 `input_text` 和 URL 形式的 `input_image`，工具结果的回放字段随原位置保留。消息和工具结果内的文件 ID、远程文件 URL 和音频均返回对应路径的 400。
+
+显式审核要求返回字段错误，例如 `moderation.policy.input.mode`。内联 PDF、原生 Responses 的 `image.context_compression`、`stream_options.include_obfuscation` 和 `context_management`，以及非空缓存选项和内容断点，需要对应路由、模型、入口和位置的能力验证。当前能力表为空。原生空 `prompt_cache_options: {}` 会被忽略。无效的客户端字段或 payload 规则注入返回 `invalid_request_error`，该次尝试不会调用上游生成或新增额度预留。 [托管 Codex 字段和媒体契约](adr/0023-validate-managed-codex-options-and-media.md)
 
 下面的命令适用于 Bash / WSL。先在当前终端设置 `CLIPROXY_API_KEY`，再执行：
 
@@ -46,7 +50,7 @@ curl -NsS -X POST "$BASE_URL/v1/responses" \
   -d '{"model":"business-gpt-6.2-sol","input":[{"role":"user","content":"从 1 数到 100"}],"max_output_tokens":32,"stream":true,"store":false}'
 ```
 
-将示例模型名换成 `/v1/models` 返回的实际公开 ID。Codex Chat 达到输出上限时返回 `finish_reason: "length"`，遇到内容过滤时返回 `finish_reason: "content_filter"`。流式请求传 `stream_options.include_usage: true` 时，上游用量出现在 `[DONE]` 前独立的 `choices: []` 分片。直接调用 Responses 时，达到上限对应 `response.incomplete`，且 `incomplete_details.reason` 为 `max_output_tokens`。
+将示例模型名换成 `/v1/models` 返回的实际公开 ID。调用官方 PlanSession 时，分别省略示例中的 `max_completion_tokens` 和 `max_output_tokens`。Codex Chat 达到输出上限时返回 `finish_reason: "length"`，遇到内容过滤时返回 `finish_reason: "content_filter"`。Chat 流式请求传 `stream_options.include_usage: true` 时，上游用量出现在 `[DONE]` 前独立的 `choices: []` 分片。Chat 的 `stream_options.include_obfuscation` 控制网关生成的 SSE。直接调用 Responses 时，达到上限对应 `response.incomplete`，且 `incomplete_details.reason` 为 `max_output_tokens`。
 
 两种常见的网关 503 可按响应正文区分。
 

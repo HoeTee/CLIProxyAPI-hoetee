@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Recorded 2026-11-29. Updated 2026-12-04 for nested Chat fields and image input.
+Accepted. Recorded 2026-11-29. Updated 2026-12-04 for nested Chat fields and route-specific validation.
 
 ## Context
 
@@ -10,7 +10,7 @@ OpenAI-compatible clients can add request fields before the Codex Plan adapter s
 
 ## Decision
 
-Chat Completions is the common external model interface. The managed Codex Chat adapter maps `max_completion_tokens` to Responses `max_output_tokens` and falls back to `max_tokens` for older clients. It maps structured output, supported message roles, and tool calls to their Responses counterparts. Known options that change behavior and have no supported mapping return a field-specific 400.
+Chat Completions is the common external model interface. On monitored OAuth, the managed Chat adapter maps `max_completion_tokens` to Responses `max_output_tokens` and falls back to `max_tokens` for older clients. It also maps `top_logprobs`. Official PlanSession rejects explicit output limits and `top_logprobs` in Chat and native Responses. The adapter maps structured output, supported message roles, and tool calls to their Responses counterparts. Known options that change behavior and have no supported mapping return a field-specific 400.
 
 The Plan adapters ignore unknown top-level fields. Managed Chat also ignores unknown fields on recognized protocol objects, including message and content arrays and the nested `image_url` object. The value of an unknown field is ignored as a whole. User-defined JSON Schemas and tool arguments retain their own fields. Unsupported content types and known options without a supported mapping return a field-specific 400. Native GLM and DeepSeek Chat routes preserve the request fields for the upstream provider.
 
@@ -22,7 +22,9 @@ Managed Codex applies its configured payload rules once after native Responses n
 
 The request adapter and final check receive the same selected target for that attempt. Verified support for opt-in capabilities is scoped to that target and to the field position. [Managed Codex capability selection](0022-scope-managed-codex-capabilities-to-dispatch.md)
 
-The Chat response keeps multipart text, refusals, and token usage. Token limits and content filtering produce the corresponding Chat finish reasons. On a successful stream, `include_usage: true` puts available usage in a separate chunk before `[DONE]`. Accounting observes upstream usage independently of the client's streaming options.
+Validate known native options before filtering the root object. A non-null moderation request or conversation reference returns a field error. Clients submit their complete history in `input`. The adapter omits a valid `previous_response_id` and an empty native `prompt_cache_options` object. Options that require upstream evidence use the selected target's capability table. [Managed validation](0023-validate-managed-codex-options-and-media.md)
+
+The Chat response keeps multipart text, refusals, and token usage. Token limits and content filtering produce the corresponding Chat finish reasons. On a successful stream, `include_usage: true` puts available usage in a separate chunk before `[DONE]`. Chat `include_obfuscation` controls gateway-produced SSE, and native Responses obfuscation requires upstream evidence. Accounting observes upstream usage independently of the client's streaming options.
 
 The [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [Chat streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/) and [Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses) specify the public wire formats. Feature availability also depends on the Codex subscription endpoint and the selected model.
 
