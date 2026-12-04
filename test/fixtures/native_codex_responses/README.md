@@ -36,3 +36,20 @@ To run the separate Business capability probe, set `CPA_CODEX_RESPONSES_PROBE_AU
 ```powershell
 go test ./internal/api -run '^TestManagedCodexResponsesBusinessProbe$' -count=1 -v
 ```
+
+## Rerun managed Codex acceptance from a candidate
+
+Use the full commit ID that contains the feature changes and the acceptance tests. The runner exports that commit to a fresh directory. It runs both managed upstream paths through Go HTTP tests, builds the gateway from the export, then runs the existing native Responses HTTP driver against the container. Docker Compose, Python with `cryptography`, Go, and Git must be available.
+
+```powershell
+Remove-Item Env:CPA_CODEX_RESPONSES_PROBE_AUTH -ErrorAction SilentlyContinue
+powershell -NoProfile -ExecutionPolicy Bypass -File test/fixtures/native_codex_responses/run_acceptance.ps1 -Candidate '<full candidate SHA>' -Port 18437
+```
+
+The runner prints the project name, runtime directory, and loopback URL. The runtime directory holds the synthetic configuration, upstream captures, and Credits ledger. It includes the container log after the run. Use `-PrepareOnly` to check the archive, seed data, and Compose configuration before a build. Choose another loopback port for each concurrent run. Use `-KeepRunning` to leave a passing fixture available for a separate client run. The runner prints the command to stop that project.
+
+The Go tests use a verified synthetic PlanSession and a synthetic monitored OAuth credential. Their transport blocks unexpected destinations. The tests check Chat JSON, Chat SSE, Responses SSE, credential reselection, tool replay, ADR 0012, and the append-only Credits journal. The Compose driver also checks function and web-search replay against a controlled OAuth upstream through the gateway binary and quota plugin.
+
+`acceptance.pdf` contains one synthetic sentence whose value is `lilac orbit 739`. The HTTP tests expect field-specific rejection and zero reservations when the selected route, model, protocol, or media position has no evidence. For a separately authorized real probe, record the exact route, upstream model, request entry point, attachment position, returned phrase, and terminal billing outcome. A fixture rejection establishes the fail-closed behavior.
+
+Record `opencode --version` before running OpenCode. Use a fresh OpenCode profile pointed at the loopback gateway and a synthetic-only project. Verify the actual request's image serialization, PDF serialization, and ordered tool replay in the fixture capture. Record the alias, endpoint, terminal outcome, and token totals. The Codex CLI driver measures the Codex CLI. It provides no OpenCode result. As of the branch run on 2026-12-04, `opencode --version` failed because the executable was unavailable on PATH.
