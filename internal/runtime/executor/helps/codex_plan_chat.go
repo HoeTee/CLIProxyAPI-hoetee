@@ -13,12 +13,15 @@ func preparePlanChatRequest(root gjson.Result, target PlanRequestContext) ([]byt
 	if !messages.IsArray() {
 		return nil, fmt.Errorf("Plan Chat messages must be an array")
 	}
-	if err := validatePlanChatOptions(root); err != nil {
+	if err := validatePlanChatOptions(root, target); err != nil {
 		return nil, err
 	}
 	out := map[string]any{"model": target.Model, "store": false, "stream": true}
 	for _, field := range []string{"max_completion_tokens", "max_tokens"} {
 		if value := root.Get(field); value.Type != gjson.Null {
+			if target.Upstream == PlanUpstreamOfficialPlanSession {
+				return nil, fmt.Errorf("%s maps to max_output_tokens, which is unsupported for official PlanSession", field)
+			}
 			var limit int
 			if err := json.Unmarshal([]byte(value.Raw), &limit); err != nil || limit <= 0 {
 				return nil, fmt.Errorf("%s must be a positive integer", field)
@@ -37,6 +40,9 @@ func preparePlanChatRequest(root gjson.Result, target PlanRequestContext) ([]byt
 		if value := root.Get(field); value.Type != gjson.Null {
 			out[field] = json.RawMessage(value.Raw)
 		}
+	}
+	if cache := root.Get("prompt_cache_options"); cache.IsObject() && len(cache.Map()) > 0 {
+		out["prompt_cache_options"] = json.RawMessage(cache.Raw)
 	}
 	if root.Get("service_tier").String() == "default" {
 		out["service_tier"] = "default"
@@ -81,7 +87,19 @@ func preparePlanChatRequest(root gjson.Result, target PlanRequestContext) ([]byt
 	return json.Marshal(out)
 }
 
-func validatePlanChatOptions(root gjson.Result) error {
+func validatePlanChatOptions(root gjson.Result, target PlanRequestContext) error {
+	if err := validatePlanModeration(root.Get("moderation")); err != nil {
+		return err
+	}
+	if err := validatePlanAudioOptions(root); err != nil {
+		return err
+	}
+	if err := validatePlanSharedOptionTypes(root); err != nil {
+		return err
+	}
+	if err := validatePlanPromptCacheOptions(root.Get("prompt_cache_options"), target, false); err != nil {
+		return err
+	}
 	if tier := root.Get("service_tier"); tier.Type != gjson.Null && tier.String() != "auto" && tier.String() != "default" {
 		return fmt.Errorf("Plan Chat supports standard speed only; service_tier must be auto or default")
 	}
@@ -89,15 +107,12 @@ func validatePlanChatOptions(root gjson.Result) error {
 		return fmt.Errorf("stream must be a boolean")
 	}
 	if options := root.Get("stream_options"); options.Type != gjson.Null {
-		if !options.IsObject() {
-			return fmt.Errorf("invalid stream_options")
+		if err := validateCodexObject(options, "stream_options"); err != nil {
+			return err
 		}
-		for field, value := range options.Map() {
-			switch field {
-			case "include_usage", "include_obfuscation":
-				if value.Type != gjson.True && value.Type != gjson.False {
-					return fmt.Errorf("stream_options.%s must be a boolean", field)
-				}
+		for _, field := range []string{"include_usage", "include_obfuscation"} {
+			if value := options.Get(field); value.Exists() && value.Type != gjson.True && value.Type != gjson.False {
+				return fmt.Errorf("stream_options.%s must be a boolean", field)
 			}
 		}
 	}
@@ -105,9 +120,11 @@ func validatePlanChatOptions(root gjson.Result) error {
 		return fmt.Errorf("logprobs must be a boolean")
 	}
 	if top := root.Get("top_logprobs"); top.Type != gjson.Null {
-		var count int
-		if json.Unmarshal([]byte(top.Raw), &count) != nil || count < 0 || count > 20 {
-			return fmt.Errorf("top_logprobs must be an integer from 0 to 20")
+		if target.Upstream == PlanUpstreamOfficialPlanSession {
+			return fmt.Errorf("top_logprobs is unsupported for official PlanSession")
+		}
+		if err := validatePlanTopLogprobs(top); err != nil {
+			return err
 		}
 		if root.Get("logprobs").Type != gjson.True {
 			return fmt.Errorf("top_logprobs requires logprobs=true")
@@ -123,7 +140,10 @@ func validatePlanChatOptions(root gjson.Result) error {
 			return fmt.Errorf("Plan Chat does not support non-default %s", option.field)
 		}
 	}
-	for _, field := range []string{"audio", "functions", "function_call", "seed", "prediction", "prompt_cache_retention", "prompt_cache_options", "safety_identifier", "web_search_options"} {
+	if prediction := root.Get("prediction"); prediction.Type != gjson.Null {
+		return fmt.Errorf("%s is unsupported for managed Codex Chat", planOptionMemberPath(prediction, "prediction", "content"))
+	}
+	for _, field := range []string{"functions", "function_call", "seed", "prompt_cache_retention", "safety_identifier", "web_search_options"} {
 		if root.Get(field).Type != gjson.Null {
 			return fmt.Errorf("Plan Chat does not support %s", field)
 		}
@@ -138,12 +158,6 @@ func validatePlanChatOptions(root gjson.Result) error {
 	}
 	if store := root.Get("store"); store.Type != gjson.Null && store.Type != gjson.False {
 		return fmt.Errorf("Plan Chat only supports store=false")
-	}
-	if modalities := root.Get("modalities"); modalities.Type != gjson.Null {
-		types := modalities.Array()
-		if !modalities.IsArray() || len(types) != 1 || types[0].String() != "text" {
-			return fmt.Errorf("Plan Chat only supports text modalities")
-		}
 	}
 	return nil
 }
@@ -195,14 +209,22 @@ func planChatMessages(messages []gjson.Result) ([]any, string, error) {
 		for field, value := range message.Map() {
 			switch field {
 			case "name":
-				return nil, "", fmt.Errorf("Plan Chat adapter does not support message.name")
+				return nil, "", fmt.Errorf("messages[%d].name is unsupported for managed Codex Chat", index)
 			case "annotations":
 				if role != "assistant" {
 					return nil, "", fmt.Errorf("message.annotations requires an assistant message")
 				}
-			case "audio", "function_call":
+			case "audio":
+				path := fmt.Sprintf("messages[%d].audio", index)
+				if role != "assistant" {
+					return nil, "", fmt.Errorf("%s requires an assistant message", path)
+				}
+				if value.Type != gjson.Null {
+					return nil, "", fmt.Errorf("%s is unsupported for managed Codex Chat", planOptionMemberPath(value, path, "id"))
+				}
+			case "function_call":
 				if role != "assistant" || value.Type != gjson.Null {
-					return nil, "", fmt.Errorf("Plan Chat adapter does not support message.%s", field)
+					return nil, "", fmt.Errorf("messages[%d].function_call is unsupported for managed Codex Chat", index)
 				}
 			}
 		}
@@ -401,7 +423,7 @@ func planChatTools(tools gjson.Result, stream bool) ([]map[string]any, error) {
 	}
 	var out []map[string]any
 	seen := map[string]bool{}
-	for _, tool := range tools.Array() {
+	for i, tool := range tools.Array() {
 		toolType := tool.Get("type").String()
 		var fields []string
 		switch toolType {
@@ -409,11 +431,15 @@ func planChatTools(tools gjson.Result, stream bool) ([]map[string]any, error) {
 			fields = []string{"description", "parameters", "strict"}
 		case "custom":
 			if stream {
-				return nil, fmt.Errorf("Plan Chat does not support custom tools with stream=true")
+				path := fmt.Sprintf("tools[%d].custom", i)
+				if tool.Get("custom.format.type").Str == "grammar" {
+					path += ".format.grammar"
+				}
+				return nil, fmt.Errorf("%s is unsupported with stream=true", path)
 			}
 			fields = []string{"description", "format"}
 		default:
-			return nil, fmt.Errorf("unsupported Plan Chat tools type %q", toolType)
+			return nil, fmt.Errorf("tools[%d].type is unsupported for managed Codex Chat", i)
 		}
 		declaration := tool.Get(toolType)
 		name := declaration.Get("name")
@@ -468,7 +494,7 @@ func planChatNamedToolChoice(choice gjson.Result, stream bool) (map[string]strin
 	toolType := choice.Get("type").String()
 	name := choice.Get(toolType + ".name")
 	if (toolType != "function" && toolType != "custom") || name.Type != gjson.String || name.String() == "" {
-		return nil, fmt.Errorf("unsupported Plan Chat tool_choice")
+		return nil, fmt.Errorf("tool_choice.type or tool name is unsupported for managed Codex Chat")
 	}
 	if toolType == "custom" && stream {
 		return nil, fmt.Errorf("Plan Chat does not support custom tool_choice with stream=true")

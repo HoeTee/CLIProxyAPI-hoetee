@@ -116,9 +116,9 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 					if r.Header.Get("Chatgpt-Account-Id") != "" {
 						return nil, fmt.Errorf("legacy backend-api account headers entered the official Plan flow")
 					}
-					if gjson.GetBytes(body, "max_output_tokens").Int() != 120 ||
+					if gjson.GetBytes(body, "max_output_tokens").Exists() || gjson.GetBytes(body, "top_logprobs").Exists() ||
 						gjson.GetBytes(body, "max_tokens").Exists() || gjson.GetBytes(body, "future_client_flag").Exists() {
-						return nil, fmt.Errorf("official inference did not translate the limit and drop the unknown field")
+						return nil, fmt.Errorf("unsupported or unknown field reached official inference")
 					}
 					event := `{"type":"response.completed","response":{"id":"resp-local-fixture","model":"gpt-6.1-sol","service_tier":"default","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"verified Plan fixture"}]}],"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":400},"output_tokens":100}}}`
 					resp := response(r, "text/event-stream", []byte("event: response.completed\ndata: "+event+"\n\n"))
@@ -216,10 +216,10 @@ func TestOfficialPlanVerifiedFlowSettlesCreditsAndDeniesNextAttempt(t *testing.T
 			}
 			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
 			executor := NewCodexExecutor(&cfg)
-			payload := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"fixture only"}],"max_tokens":120,"future_client_flag":true,"stream":false}`)
+			payload := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"fixture only"}],"future_client_flag":true,"stream":false}`)
 			opts := coreexecutor.Options{SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: payload, Metadata: map[string]any{coreexecutor.ClientIDMetadataKey: "plan-fixture-user", "execution_id": "verified-plan-flow"}}
 			if stream {
-				payload = []byte(`{"model":"gpt-6.1-sol","input":[{"role":"user","content":"fixture only"}],"max_output_tokens":120,"future_client_flag":true,"store":false,"stream":true}`)
+				payload = []byte(`{"model":"gpt-6.1-sol","input":[{"role":"user","content":"fixture only"}],"future_client_flag":true,"store":false,"stream":true}`)
 				opts.SourceFormat = sdktranslator.FormatOpenAIResponse
 				opts.OriginalRequest = payload
 				opts.Stream = true
