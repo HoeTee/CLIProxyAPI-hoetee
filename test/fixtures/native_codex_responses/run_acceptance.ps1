@@ -40,17 +40,27 @@ New-Item -ItemType Directory -Path $source | Out-Null
 Invoke-Checked git @('-C', $repo, 'archive', '--format=tar', "--output=$archive", $Candidate)
 Invoke-Checked tar @('-xf', $archive, '-C', $source)
 Invoke-Checked python @((Join-Path $fixture 'seed.py'), $runtime)
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'acceptance_relay.py') -Destination $runtime
 @"
 services:
   gateway:
     image: $image
-    ports: !override
-      - "127.0.0.1:${Port}:8317"
+    ports: !reset []
   mock:
     image: python:3.12-slim-bookworm
+  relay:
+    image: python:3.12-slim-bookworm
+    command: [python, -u, /acceptance_relay.py]
+    depends_on: [gateway]
+    ports:
+      - "127.0.0.1:${Port}:8317"
+    volumes:
+      - "./acceptance_relay.py:/acceptance_relay.py:ro"
+    networks: [default, ingress]
 networks:
   default:
     internal: true
+  ingress: {}
 "@ | Set-Content -Encoding ascii $overlay
 Set-Content -Encoding ascii $envFile -Value '# This run uses only synthetic configuration.'
 $composeArgs = @('compose', '--env-file', $envFile, '-p', $project, '-f', $compose, '-f', $overlay)
@@ -74,15 +84,18 @@ try {
 
 $passed = $false
 try {
-    Invoke-Checked docker ($composeArgs + @('up', '-d', 'gateway', 'mock'))
+    Invoke-Checked docker ($composeArgs + @('up', '-d', 'gateway', 'mock', 'relay'))
     $container = docker @composeArgs ps -q gateway
     if ($LASTEXITCODE -ne 0 -or -not $container) {
         throw 'The isolated gateway container was not found.'
     }
-    $revision = docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' $container
-    if ($LASTEXITCODE -ne 0 -or $revision -ne $Candidate) {
+    $inspection = Invoke-Checked docker @('inspect', $container) | ConvertFrom-Json
+    $revision = $inspection.Config.Labels.'org.opencontainers.image.revision'
+    if ($revision -ne $Candidate -or $inspection.Config.Image -ne $image) {
         throw 'The running gateway image revision does not match the requested candidate.'
     }
+    Write-Host "Running image $image ($($inspection.Image))"
+    Write-Host "Running revision $revision"
 
     $ready = $false
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
@@ -101,7 +114,7 @@ try {
     Invoke-Checked python @((Join-Path $fixture 'drive.py'), $runtime, '--port', "$Port")
     $passed = $true
 } finally {
-    docker @composeArgs logs --no-color gateway mock | Set-Content (Join-Path $root 'compose.log')
+    docker @composeArgs logs --no-color gateway mock relay | Set-Content (Join-Path $root 'compose.log')
     if ($KeepRunning -and $passed) {
         Write-Host "Stop this project with docker compose --env-file '$envFile' -p $project -f '$compose' -f '$overlay' down"
     } else {

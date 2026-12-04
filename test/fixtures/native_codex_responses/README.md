@@ -43,10 +43,12 @@ Use the full commit ID that contains the feature changes and the acceptance test
 
 ```powershell
 Remove-Item Env:CPA_CODEX_RESPONSES_PROBE_AUTH -ErrorAction SilentlyContinue
-powershell -NoProfile -ExecutionPolicy Bypass -File test/fixtures/native_codex_responses/run_acceptance.ps1 -Candidate '<full candidate SHA>' -Port 18437
+powershell -NoProfile -ExecutionPolicy Bypass -File test/fixtures/native_codex_responses/run_acceptance.ps1 -Candidate '<full candidate SHA>' -Port 19437
 ```
 
-The runner prints the project name, runtime directory, and loopback URL. The runtime directory holds the synthetic configuration, upstream captures, and Credits ledger. It includes the container log after the run. Use `-PrepareOnly` to check the archive, seed data, and Compose configuration before a build. Choose another loopback port for each concurrent run. Use `-KeepRunning` to leave a passing fixture available for a separate client run. The runner prints the command to stop that project.
+The runner prints the project name, runtime directory, loopback URL, and running image revision. It stages the relay from the runner checkout and builds the gateway and runs its tests from the candidate archive. The gateway and mock share an internal Docker network. Only the relay joins the ingress network and publishes the selected port on `127.0.0.1`. This allows a Windows Docker Desktop host to reach the fixture while the gateway stays on the internal network. The relay forwards bytes to the fixture gateway without parsing requests or logging payloads.
+
+The runtime directory holds the synthetic configuration, upstream captures, and Credits ledger. The container log is next to the runtime directory. Use `-PrepareOnly` to check the archive, seed data, and Compose configuration before a build. Choose an unused loopback port for each run. Use `-KeepRunning` to leave a passing fixture available for a separate client run. The runner prints the command to stop that project.
 
 The Go tests use a verified synthetic PlanSession and a synthetic monitored OAuth credential. Their transport blocks unexpected destinations. The tests check Chat JSON, Chat SSE, Responses SSE, credential reselection, tool replay, ADR 0012, and the append-only Credits journal. The Compose driver also checks function and web-search replay against a controlled OAuth upstream through the gateway binary and quota plugin.
 
