@@ -1,7 +1,12 @@
 package helps
 
 import (
+	"encoding/base64"
 	"fmt"
+	"io"
+	"mime"
+	"net/url"
+	"strings"
 
 	"github.com/MoeForge/moego/ojson"
 )
@@ -51,10 +56,11 @@ func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result) error {
 		}
 		switch itemType.Str {
 		case "", "message":
-			if item.Get("role").Str == "system" {
+			role := item.Get("role").Str
+			if role == "system" {
 				return fmt.Errorf("%s.role: official Plan requires instructions or developer messages instead of system input items", path.label)
 			}
-			if err := validatePlanMessageContent(item.Get("content"), path.label+".content"); err != nil {
+			if err := preparePlanMessageContent(doc, item.Get("content"), path.field("content"), role); err != nil {
 				return err
 			}
 		case "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "reasoning":
@@ -76,21 +82,98 @@ func preparePlanResponsesItems(doc *ojson.Doc, root ojson.Result) error {
 	return nil
 }
 
-func validatePlanMessageContent(content ojson.Result, path string) error {
+func preparePlanMessageContent(doc *ojson.Doc, content ojson.Result, path codexJSONPath, role string) error {
 	if content.Type == ojson.String {
 		return nil
 	}
 	if !content.IsArray() {
-		return fmt.Errorf("%s must be text or a text array", path)
+		return fmt.Errorf("%s must be text or an array of content items", path.label)
 	}
 	for i, part := range content.Array() {
 		switch part.Get("type").Str {
 		case "input_text", "output_text", "refusal":
+		case "input_image":
+			partPath := path.index(i)
+			if role != "user" {
+				return fmt.Errorf("%s.type: input_image requires a user message", partPath.label)
+			}
+			if err := preparePlanImageContent(doc, part, partPath); err != nil {
+				return err
+			}
 		default:
-			return fmt.Errorf("%s[%d].type: Plan media input type %q is unavailable until its billing contract is verified", path, i, part.Get("type").Str)
+			return fmt.Errorf("%s[%d].type: Plan media input type %q is unavailable until its billing contract is verified", path.label, i, part.Get("type").Str)
 		}
 	}
 	return nil
+}
+
+func preparePlanImageContent(doc *ojson.Doc, part ojson.Result, path codexJSONPath) error {
+	if err := validateCodexObject(part, path.label); err != nil {
+		return err
+	}
+	var err error
+	part.ForEach(func(key, value ojson.Result) bool {
+		switch key.Str {
+		case "type", "image_url", "detail":
+			return true
+		case "file_id", "prompt_cache_breakpoint":
+			if value.Type != ojson.Null {
+				err = fmt.Errorf("%s.%s is unsupported for Plan input_image", path.label, key.Str)
+				return false
+			}
+			if doc == nil {
+				return true
+			}
+		default:
+			if doc == nil {
+				err = fmt.Errorf("%s contains unsupported field %q", path.label, key.Str)
+				return false
+			}
+		}
+		err = doc.Delete(path.field(key.Str).key)
+		return err == nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := validatePlanImageURL(part.Get("image_url"), path.field("image_url").label); err != nil {
+		return err
+	}
+	return validatePlanImageDetail(part.Get("detail"), path.field("detail").label)
+}
+
+func validatePlanImageURL(value ojson.Result, path string) error {
+	if value.Type != ojson.String || value.Str == "" || strings.ContainsAny(value.Str, " \t\r\n") {
+		return fmt.Errorf("%s must be an HTTP(S) image URL or a base64 image data URL", path)
+	}
+	scheme, rest, _ := strings.Cut(value.Str, ":")
+	if strings.EqualFold(scheme, "data") {
+		header, payload, _ := strings.Cut(rest, ",")
+		media, marker, _ := strings.Cut(header, ";")
+		mediaType, _, err := mime.ParseMediaType(media)
+		if err == nil && strings.HasPrefix(mediaType, "image/") && strings.EqualFold(marker, "base64") {
+			decoded := base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload))
+			if n, err := io.Copy(io.Discard, decoded); err == nil && n > 0 {
+				return nil
+			}
+		}
+	} else if u, err := url.Parse(value.Str); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+		return nil
+	}
+	return fmt.Errorf("%s must be an HTTP(S) image URL or a base64 image data URL", path)
+}
+
+func validatePlanImageDetail(value ojson.Result, path string) error {
+	if !value.Exists() {
+		return nil
+	}
+	if value.Type == ojson.String {
+		switch value.Str {
+		case "auto", "low", "high", "original":
+			return nil
+		}
+	}
+	return fmt.Errorf("%s must be auto, low, high, or original", path)
 }
 
 func preparePlanTools(doc *ojson.Doc, tools ojson.Result, path codexJSONPath, inNamespace bool) error {

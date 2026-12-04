@@ -25,7 +25,9 @@
 
 统一模型调用入口是 `/v1/chat/completions`。托管 Codex 优先使用 `max_completion_tokens`，兼容旧的 `max_tokens`，两者均映射到上游的 `max_output_tokens`。JSON 模式、JSON Schema 和 `verbosity` 转成上游 Responses 的 `text` 设置。模型实际支持的能力由上游决定。
 
-托管 Codex 会忽略未知的顶层字段。需要多候选、非默认采样、停止序列或音频等能力时，网关返回 400 并指出受限选项。自定义工具支持非流式请求。GLM 和 DeepSeek 的原生 Chat 路径透传请求参数。
+托管 Codex 会忽略 Chat 请求中已识别对象上的未知字段，包括 `messages`、内容块数组内的对象及其嵌套对象。未知字段的整个值都会跳过，包括数组和对象。工具参数和 JSON Schema 保留原有数据。需要多候选、非默认采样、停止序列或音频等能力时，网关返回 400 并指出受限选项。自定义工具支持非流式请求。GLM 和 DeepSeek 的原生 Chat 路径透传请求参数。
+
+OpenCode 等客户端可在 `user` 消息的 `content` 数组中混合文本和图片。图片使用 `{"type":"image_url","image_url":{"url":"https://example.com/diagram.png","detail":"high"}}`，也可传 `data:image/...;base64,...`。`detail` 可省略。网关按原顺序把图片转换成上游 Responses 的 `input_image`，图片理解能力由所选模型决定。
 
 现有 Codex 直接 Responses 路径使用 `max_output_tokens`、数组形式的 `input`、`stream: true` 和 `store: false`。续聊时在 `input` 提交所需上下文，适配器会忽略 `previous_response_id`。
 

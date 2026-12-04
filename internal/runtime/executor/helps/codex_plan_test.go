@@ -86,6 +86,66 @@ func TestPlanDropsUnknownTopLevelFields(t *testing.T) {
 	}
 }
 
+func TestPlanChatImageValidation(t *testing.T) {
+	for _, tc := range []struct{ name, role, part, want string }{
+		{"non-user image", "assistant", `{"type":"image_url","image_url":{"url":"https://example.org/diagram.png"}}`, "user message"},
+		{"missing URL", "user", `{"type":"image_url","image_url":{"extension":[]}}`, "image_url.url"},
+		{"invalid URL type", "user", `{"type":"image_url","image_url":{"url":123}}`, "image_url.url"},
+		{"external file reference", "user", `{"type":"image_url","image_url":{"file_id":"file-image"}}`, "file_id"},
+		{"unrecognized detail", "user", `{"type":"image_url","image_url":{"url":"https://example.org/diagram.png","detail":"medium"}}`, "image_url.detail"},
+		{"known unsupported caching", "user", `{"type":"image_url","image_url":{"url":"https://example.org/diagram.png"},"prompt_cache_breakpoint":{"mode":"explicit"}}`, "prompt_cache_breakpoint"},
+		{"unknown content type", "user", `{"type":"client_attachment","attachment":[]}`, "client_attachment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"messages":[{"role":"` + tc.role + `","content":[` + tc.part + `]}]}`)
+			if _, err := PreparePlanRequest(body, "m", "openai"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected an error naming %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestPlanResponsesImagePreparation(t *testing.T) {
+	const prefix = `{"model":"m","store":false,"stream":true,"input":[{"role":"user","content":[{"type":"input_text","text":"read diagram"},`
+	const suffix = `,{"type":"input_text","text":"summarize"}]}]}`
+	const inlineImage = `{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR+kAAAAASUVORK5CYII=","detail":"original"}`
+	withUnknown := strings.TrimSuffix(inlineImage, `}`) + `,"file_id":null,"vendor.extension":{"nested":[1]}}`
+	request := []byte(prefix + withUnknown + suffix)
+	payload, err := PreparePlanRequest(request, "m", "openai-response")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := gjson.GetBytes(payload, "input.0.content")
+	if content.Get("0.text").Str != "read diagram" || content.Get("1").Raw != inlineImage || content.Get("2.text").Str != "summarize" {
+		t.Fatalf("normalization changed content or sent an unknown image field: %s", content.Raw)
+	}
+	if err := ValidatePlanPayloadRules(payload, "m", false); err != nil {
+		t.Fatalf("final validation rejected the normalized image: %v", err)
+	}
+	if err := ValidatePlanPayloadRules(request, "m", false); err == nil || !strings.Contains(err.Error(), "vendor.extension") {
+		t.Fatalf("final validation accepted an unknown image field: %v", err)
+	}
+	for _, tc := range []struct{ name, part, want string }{
+		{"invalid base64", `{"type":"input_image","image_url":"data:image/png;base64,***"}`, "image_url"},
+		{"invalid media type", `{"type":"input_image","image_url":"data:text/plain;base64,AA=="}`, "image_url"},
+		{"local URL", `{"type":"input_image","image_url":"file:///tmp/image.png"}`, "image_url"},
+		{"file reference with URL", `{"type":"input_image","image_url":"https://example.org/diagram.png","file_id":"file-image"}`, "file_id"},
+		{"invalid detail type", `{"type":"input_image","image_url":"https://example.org/diagram.png","detail":123}`, "detail"},
+		{"invalid cache breakpoint", `{"type":"input_image","image_url":"https://example.org/diagram.png","prompt_cache_breakpoint":{}}`, "prompt_cache_breakpoint"},
+		{"unsupported media type", `{"type":"input_audio","audio_url":"https://example.org/clip.mp3"}`, "input_audio"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(prefix + tc.part + suffix)
+			if _, err := PreparePlanRequest(body, "m", "openai-response"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("initial validation expected an error naming %q, got %v", tc.want, err)
+			}
+			if err := ValidatePlanPayloadRules(body, "m", false); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("final validation expected an error naming %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestPlanChatFunctionToolsUseResponsesFunctionChoiceContract(t *testing.T) {
 	out, err := PreparePlanRequest([]byte(`{"model":"personal-gpt-6.1-sol","messages":[{"role":"user","content":"Use the lookup tool"}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up one fact","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}},"reasoning_effort":"low"}`), "gpt-6.1-sol", "openai")
 	if err != nil {

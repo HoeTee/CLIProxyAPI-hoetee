@@ -89,7 +89,14 @@ func testManagedCodexChatHTTPContract(t *testing.T, free bool) {
 			gjson.GetBytes(raw, "reasoning.effort").Str != "low" {
 			t.Error("managed Chat payload rules did not run on the translated Responses input")
 		}
-		prompt := gjson.GetBytes(raw, "input.#(role==\"user\").content").String()
+		content := gjson.GetBytes(raw, "input.#(role==\"user\").content")
+		prompt := content.String()
+		if content.IsArray() {
+			prompt = content.Get("0.text").String()
+			if content.Get("0.type").String() == "input_image" {
+				prompt = "read diagram"
+			}
+		}
 		observed.Store(prompt, string(raw))
 		w.Header().Set("Content-Type", "text/event-stream")
 		terminal := func(event, status, detail, output string) {
@@ -103,6 +110,9 @@ func testManagedCodexChatHTTPContract(t *testing.T, free bool) {
 			terminal("response.incomplete", "incomplete", `"incomplete_details":{"reason":"content_filter"},`, `[]`)
 		case "tool":
 			terminal("response.completed", "completed", "", `[{"type":"function_call","id":"fc1","call_id":"call-fixture","name":"lookup","arguments":"{}"}]`)
+		case "read diagram":
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"content_index\":0,\"delta\":\"blue square\"}\n\n")
+			terminal("response.completed", "completed", "", `[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"blue square"}]}]`)
 		case "failure":
 			_, _ = io.WriteString(w, "data: {\"type\":\"error\",\"code\":\"invalid_prompt\",\"message\":\"fixture upstream rejected the prompt\"}\n\n")
 		case "token-revoked":
@@ -263,6 +273,51 @@ plugins:
 		if gjson.Get(out, "choices.0.message.content").String() != "first second" || gjson.Get(out, "choices.0.finish_reason").String() != "length" ||
 			gjson.Get(out, "usage.completion_tokens_details.reasoning_tokens").Int() != 4 || gjson.Get(out, "usage.prompt_tokens_details.cache_write_tokens").Int() != 2 {
 			t.Errorf("response semantics were lost downstream: %s", out)
+		}
+	})
+	t.Run("image_input", func(t *testing.T) {
+		const imageURL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR+kAAAAASUVORK5CYII="
+		for _, stream := range []bool{false, true} {
+			streamOptions, detail := "", `,"detail":"high"`
+			toolHistory := ""
+			textPart := `{"type":"text","text":"read diagram","client_metadata":{"nested":[1]}},`
+			if stream {
+				streamOptions, detail = `,"stream_options":{"include_usage":true}`, ""
+				toolHistory = `{"role":"assistant","tool_calls":[{"id":"read1","type":"function","function":{"name":"read","arguments":"{}"},"extensions":[{}]}]},
+					{"role":"tool","tool_call_id":"read1","content":"Read diagram.png"},`
+				textPart = ""
+			}
+			status, out := send(t, fmt.Sprintf(`{"model":%q,"stream":%t%s,"messages":[%s{
+				"role":"user","client_metadata":[[{"irrelevant":true}]],"content":[%s
+					{"type":"image_url","image_url":{"url":%q%s,"metadata":[{"ignored":true}]},"extensions":{"array":[{}]}}
+				]}]}`, model, stream, streamOptions, toolHistory, textPart, imageURL, detail))
+			if status != http.StatusOK || !strings.Contains(out, "blue square") || !strings.Contains(out, `"prompt_tokens":10`) {
+				t.Fatalf("stream=%t, image request returned HTTP %d: %s", stream, status, out)
+			}
+			sent := gjson.Parse(captured(t, "read diagram"))
+			message := sent.Get(`input.#(role=="user")`)
+			content := message.Get("content")
+			parts := content.Array()
+			if stream {
+				if len(parts) != 1 || sent.Get("input.0.type").String() != "function_call" ||
+					sent.Get("input.0.extensions").Exists() || sent.Get("input.1.call_id").String() != "read1" ||
+					sent.Get("input.2.role").String() != "user" {
+					t.Fatalf("OpenCode tool and image sequence changed: %s", sent.Raw)
+				}
+			} else if len(parts) != 2 || content.Get("0.type").String() != "input_text" || content.Get("0.client_metadata").Exists() {
+				t.Fatalf("text and image order changed or an unknown field reached upstream: %s", sent.Raw)
+			}
+			image := parts[len(parts)-1]
+			if image.Get("type").String() != "input_image" || image.Get("image_url").String() != imageURL {
+				t.Fatalf("image request lost its input or leaked an unknown field: %s", sent.Raw)
+			}
+			if stream && (image.Get("detail").Exists() || len(image.Map()) != 2) ||
+				!stream && (image.Get("detail").String() != "high" || len(image.Map()) != 3) {
+				t.Fatalf("stream=%t, unexpected image details or unknown fields: %s", stream, image.Raw)
+			}
+			if message.Get("client_metadata").Exists() {
+				t.Fatalf("unknown nested fields reached the upstream: %s", sent.Raw)
+			}
 		}
 	})
 	t.Run("stream_refusal", func(t *testing.T) {

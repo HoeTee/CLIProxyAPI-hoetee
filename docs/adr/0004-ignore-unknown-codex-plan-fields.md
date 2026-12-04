@@ -1,8 +1,8 @@
-# 0004. Ignore unknown top-level fields in the Codex Plan adapter
+# 0004. Ignore unknown request fields in the Codex Plan adapter
 
 ## Status
 
-Accepted. Recorded 2026-11-29.
+Accepted. Recorded 2026-11-29. Updated 2026-12-04 for nested Chat fields and image input.
 
 ## Context
 
@@ -12,7 +12,9 @@ OpenAI-compatible clients can add request fields before the Codex Plan adapter s
 
 Chat Completions is the common external model interface. The managed Codex Chat adapter maps `max_completion_tokens` to Responses `max_output_tokens` and falls back to `max_tokens` for older clients. It maps structured output, supported message roles, and tool calls to their Responses counterparts. Known options that change behavior and have no supported mapping return a field-specific 400.
 
-The Plan adapters ignore unknown top-level fields. Native GLM and DeepSeek Chat routes preserve the request fields for the upstream provider.
+The Plan adapters ignore unknown top-level fields. Managed Chat also ignores unknown fields on recognized protocol objects, including message and content arrays and the nested `image_url` object. The value of an unknown field is ignored as a whole. User-defined JSON Schemas and tool arguments retain their own fields. Unsupported content types and known options without a supported mapping return a field-specific 400. Native GLM and DeepSeek Chat routes preserve the request fields for the upstream provider.
+
+Managed Chat maps a user `image_url` part to an ordered Responses `input_image` item. The image must be an HTTP(S) URL or base64 image data URL, with optional `detail`. Managed native Responses also accepts this URL-based image shape. The [OpenAI Responses reference](https://developers.openai.com/api/reference/resources/responses/methods/create) and the [Codex wire protocol](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs) define the upstream representation. [OpenAI's image input guide](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat) describes vision input token usage. Quota settlement continues to use the terminal token usage reported by upstream. A missing terminal usage record keeps the reservation pending.
 
 Managed native Responses forwards ordered `input` items and tools after validating the request. It accepts direct functions, custom tools, namespaces with function and custom children, and web search. Responses Lite can carry these declarations in an `additional_tools` item. Clients can replay a `web_search_call` with its ID, status, and action. The adapter retains the standard tier, array input, `store: false`, and `stream: true` requirements. Unverified typed items return a field-specific 400.
 
@@ -24,7 +26,7 @@ The [Chat Completions reference](https://developers.openai.com/api/reference/res
 
 ## Consequences
 
-Clients can send additional top-level fields without breaking an otherwise valid Plan request. Clients can rely on a field's behavior once the adapter documents support for it. The API reference describes the accepted fields and the output limit.
+Clients can add optional fields to recognized Chat objects without breaking an otherwise valid request. Image forwarding preserves the original URL, detail setting, and position. The selected upstream model determines whether it can process the image. The API reference describes the accepted fields and the output limit.
 
 ## Implementation evidence
 

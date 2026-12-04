@@ -7,7 +7,7 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0001](0001-isolate-codex-oauth-quota-pools.md) | Isolate managed Codex quota by OAuth account | Accepted | 2026-11-28 |
 | [0002](0002-admit-requests-against-unresolved-reservations.md) | Admit requests against unresolved reservations | Accepted | 2026-11-28 |
 | [0003](0003-publish-verified-provider-rate-snapshots.md) | Publish verified provider rate snapshots | Accepted | 2026-11-28 |
-| [0004](0004-ignore-unknown-codex-plan-fields.md) | Ignore unknown top-level fields in the Codex Plan adapter | Accepted | 2026-11-29 |
+| [0004](0004-ignore-unknown-codex-plan-fields.md) | Ignore unknown request fields in the Codex Plan adapter | Accepted | 2026-11-29 |
 | [0005](0005-scope-usage-board-by-provider.md) | Scope usage_board access by provider and tenant | Accepted | 2026-11-29 |
 | [0006](0006-separate-free-codex-account-protection-from-local-week.md) | Separate Free Codex account protection from the local accounting week | Accepted | 2026-11-30 |
 | [0007](0007-manage-oauth-providers-through-credential-records.md) | Manage OAuth providers through credential records | Accepted | 2026-11-30 |
@@ -17,6 +17,7 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0011](0011-persist-usage-board-snapshots.md) | Persist usage board snapshots | Accepted | 2026-12-01 |
 | [0012](0012-strip-codex-location-at-egress.md) | Strip structured location and client origin information from Codex egress | Accepted | 2026-12-02 |
 | [0013](0013-serve-login-branding-before-authentication.md) | Serve login branding before authentication | Accepted | 2026-12-02 |
+| [0014](0014-preserve-native-codex-responses-tool-turns.md) | Preserve native Codex Responses across tool turns | Accepted | 2026-12-02 |
 | [0015](0015-meter-ark-seedream-afp.md) | Meter Ark Seedream image generation in AFP | Accepted | 2026-12-02 |
 | [0016](0016-render-console-branding-with-the-document.md) | Render console branding with the document | Accepted | 2026-12-03 |
 | [0017](0017-edit-ark-allocations-in-quota-console.md) | Edit Ark allocations in Quotas and allocations | Accepted | 2026-12-03 |

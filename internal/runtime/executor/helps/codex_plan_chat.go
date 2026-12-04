@@ -98,8 +98,6 @@ func validatePlanChatOptions(root gjson.Result) error {
 				if value.Type != gjson.True && value.Type != gjson.False {
 					return fmt.Errorf("stream_options.%s must be a boolean", field)
 				}
-			default:
-				return fmt.Errorf("Plan Chat adapter does not support stream_options.%s", field)
 			}
 		}
 	}
@@ -196,19 +194,17 @@ func planChatMessages(messages []gjson.Result) ([]any, string, error) {
 		role := message.Get("role").String()
 		for field, value := range message.Map() {
 			switch field {
-			case "role", "content", "tool_calls", "tool_call_id", "refusal":
-				continue
+			case "name":
+				return nil, "", fmt.Errorf("Plan Chat adapter does not support message.name")
 			case "annotations":
-				if role == "assistant" {
-					continue
+				if role != "assistant" {
+					return nil, "", fmt.Errorf("message.annotations requires an assistant message")
 				}
 			case "audio", "function_call":
-				if role == "assistant" && value.Type == gjson.Null {
-					continue
+				if role != "assistant" || value.Type != gjson.Null {
+					return nil, "", fmt.Errorf("Plan Chat adapter does not support message.%s", field)
 				}
-			default:
 			}
-			return nil, "", fmt.Errorf("Plan Chat adapter does not support message.%s", field)
 		}
 		content := message.Get("content")
 		if role == "system" && index == len(instructions) {
@@ -319,6 +315,15 @@ func planChatMessageContent(content gjson.Result, role string, refusal gjson.Res
 					return nil, fmt.Errorf("Plan Chat does not support prompt_cache_breakpoint")
 				}
 				parts = append(parts, map[string]string{"type": textType, "text": part.Get("text").String()})
+			case "image_url":
+				if role != "user" {
+					return nil, fmt.Errorf("image_url content requires a user message")
+				}
+				image, err := planChatImageContent(part)
+				if err != nil {
+					return nil, err
+				}
+				parts = append(parts, image)
 			case "refusal":
 				if role != "assistant" || part.Get("refusal").Type != gjson.String {
 					return nil, fmt.Errorf("refusal content requires an assistant string")
@@ -337,6 +342,32 @@ func planChatMessageContent(content gjson.Result, role string, refusal gjson.Res
 		parts = append(parts, map[string]string{"type": "refusal", "refusal": refusal.String()})
 	}
 	return parts, nil
+}
+
+func planChatImageContent(part gjson.Result) (map[string]string, error) {
+	const path = "message.content.image_url"
+	if part.Get("prompt_cache_breakpoint").Type != gjson.Null {
+		return nil, fmt.Errorf("Plan Chat does not support prompt_cache_breakpoint")
+	}
+	image := part.Get("image_url")
+	if err := validateCodexObject(image, path); err != nil {
+		return nil, err
+	}
+	if image.Get("file_id").Type != gjson.Null || part.Get("file_id").Type != gjson.Null {
+		return nil, fmt.Errorf("%s: Plan does not support image file_id", path)
+	}
+	imageURL, detail := image.Get("url"), image.Get("detail")
+	if err := validatePlanImageURL(imageURL, path+".url"); err != nil {
+		return nil, err
+	}
+	if err := validatePlanImageDetail(detail, path+".detail"); err != nil {
+		return nil, err
+	}
+	converted := map[string]string{"type": "input_image", "image_url": imageURL.Str}
+	if detail.Exists() {
+		converted["detail"] = detail.Str
+	}
+	return converted, nil
 }
 
 func planChatHistoryCall(call gjson.Result) (map[string]string, string, error) {
