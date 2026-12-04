@@ -44,7 +44,7 @@ Use the following names and operations. Create the Plan and PAYG connections onc
 
 For the new Plan connection, enter `http://127.0.0.1:19999/api/plan/v3` and copy the `plan` field from `login.json`. For PAYG, enter `http://127.0.0.1:19999/api/v3` and copy the `payg` field. Leave prefixes empty so the alias is the public model ID. Switch categories after typing an alias and return to check the draft.
 
-Reopen a saved model and select **Check catalog**. Close the editor and select **Test model** on the same row to run a probe with a saved credential. The automated run checks the Seedream probe's upstream model ID, credential selection, and returned URL before making the seven public calls.
+Reopen a saved model and select **Check catalog**. Close the editor and select **Test model** on the same row to run a probe with a saved credential. The automated run checks the Seedream probe's upstream ID, public alias, credential slot, and returned URL. It captures AFP and CNY rows at both widths, checks that action buttons leave the full identifiers and status visible, and toggles both protocols using touch and keyboard.
 
 After saving the first image, run the following command to set a nondefault AFP policy and TTL, bind the fixture's read-only quota credentials, add a weighted primary key and a secondary key, set an allocation, and enable monitoring for the saved Plan connection.
 
@@ -59,6 +59,6 @@ python "$fixture/fixture.py" $preview prepare all
 node "$fixture/accept.cjs" $preview $project io
 ```
 
-Run the I/O script once per fresh registration set so the history contains one charge per example. The script restarts the gateway after recapturing the video task ID, checks concurrent terminal queries, and refreshes the independent board with a restart. Browser screenshots and the WAV response stay under `evidence/`. Use the same directory to reopen the saved console. Use another project name, fixture directory, and port pair to repeat from `0/0`.
+Run the I/O script once per fresh registration set. It disables the text embedding and video models after their first calls. The script checks that new calls and management probes are rejected, sibling models still work, and disabled registrations persist after the gateway restarts. The existing video task remains queryable and settles once. After checking attributed history and restarting the independent board, the script re-enables both models and makes a new call to each. Browser screenshots, layout measurements, and the WAV response stay under `evidence/`.
 
 Stop this preview with `docker compose @compose stop`.

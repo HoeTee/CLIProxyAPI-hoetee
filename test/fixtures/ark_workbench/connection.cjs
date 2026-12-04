@@ -185,7 +185,7 @@ async function main() {
     await sheet.getByRole("button", {name: "Generate test image (uses AFP)"}).click();
     const result = await probe;
     assert.deepEqual(result.request().postDataJSON(), {
-      key_index: 1, model: "doubao-seedream-5.0-flash", prompt: "controlled secondary credential probe",
+      key_index: 1, model: "doubao-seedream-5.0-flash", model_alias: "legacy-secondary-image", prompt: "controlled secondary credential probe",
     });
     assert.equal((await result.json()).state, "available");
     await sheet.getByRole("link", {name: "Open generated image"}).waitFor();

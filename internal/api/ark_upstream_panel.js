@@ -128,7 +128,7 @@ function ArkResourceToolbar({family, onFamilyChange, disabled, onAdd}) {
       create(ks, {size: 16}), arkText("Add model", "添加模型")));
 }
 
-function ArkResourceList({resources, family, filter, disabled, onEdit, onModel, onDelete, onToggle, onAdd}) {
+function ArkResourceList({resources, family, filter, disabled, onEdit, onModel, onDelete, onToggle, onAdd, onRefresh}) {
   useConsoleLocale();
   const create = y.createElement;
   const term = filter.trim().toLowerCase();
@@ -150,17 +150,36 @@ function ArkResourceList({resources, family, filter, disabled, onEdit, onModel, 
       arkText("No models to display.", "没有可显示的模型。"));
   }
   return create("div", {"data-ark-resources": true}, rows.map(({resource, models}) =>
-    create(ArkConnectionResources, {key: resource.id, resource, models, family, disabled, onEdit, onModel, onDelete, onToggle, onAdd})));
+    create(ArkConnectionResources, {key: resource.id, resource, models, family, disabled, onEdit, onModel, onDelete, onToggle, onAdd, onRefresh})));
 }
 
-function ArkConnectionResources({resource, models, family, disabled, onEdit, onModel, onDelete, onToggle, onAdd}) {
+function ArkConnectionResources({resource, models, family, disabled, onEdit, onModel, onDelete, onToggle, onAdd, onRefresh}) {
   const create = y.createElement;
   const {raw: entry} = resource;
   const {data} = usePanelRead("/ark-upstreams/" + encodeURIComponent(resource.id), !!entry.providerID && !entry.disabled);
-  const action = (label, Icon, run, {blocked, ...attributes} = {}) => create("button", {type: "button", className: Sw.iconBtn,
-    disabled: disabled || blocked, "aria-label": label, title: label, onClick: run, ...attributes}, create(Icon, {size: 16}));
-  const headings = [arkText("Public model", "公开模型"), arkText("Upstream model ID", "上游模型 ID"),
-    arkText("Model type", "模型类型"), arkText("Status", "状态"), arkText("Actions", "操作")];
+  const [savingModel, setSavingModel] = y.useState(false);
+  const [error, setError] = y.useState("");
+  const changeModelState = async index => {
+    if (disabled || savingModel) return;
+    const expected = entry.arkModels;
+    const next = expected.map((model, i) => i === index ? {...model, disabled: !model.disabled} : model);
+    setSavingModel(true);
+    setError("");
+    try {
+      await saveArkWorkbench({models: next}, expected, resource);
+    } catch (err) {
+      setError(err.message || arkText("Could not update the model", "更新模型失败"));
+    }
+    try {
+      await onRefresh();
+    } catch (err) {
+      setError(previous => previous || err.message || arkText("Could not refresh models", "刷新模型失败"));
+    } finally {
+      setSavingModel(false);
+    }
+  };
+  const action = (label, Icon, run, attributes) => create("button", {type: "button", className: Sw.iconBtn,
+    disabled, "aria-label": label, title: label, onClick: run, ...attributes}, create(Icon, {size: 16}));
   return create("section", {className: "ark-connection-resources", "aria-label": entry.name, "data-ark-connection-id": resource.id},
     create("div", {className: "ark-connection-header"},
       create("div", {className: Sw.primaryCell},
@@ -172,12 +191,10 @@ function ArkConnectionResources({resource, models, family, disabled, onEdit, onM
         action(arkText("Add model", "添加模型"), ks, event => onAdd(resource, family, event.currentTarget), {"data-ark-add-model": true}),
         action(arkText("Edit connection", "编辑连接"), As, () => onEdit(resource)),
         action(arkText("Delete connection", "删除连接"), Es, () => onDelete(resource)))),
+    error && create(PanelNote, {error: true}, error),
     !models.length ? create("div", {className: jw.empty},
       arkText("No models to display.", "没有可显示的模型。")) :
-      create(cw, {className: Sw.providerTable},
-        create(lw, null, create(dw, null, headings.map((label, index) =>
-          create(fw, {key: label, alignRight: index === headings.length - 1}, label)))),
-        create(uw, null, models.map(({model, index, alias, operations}) => {
+      create("ul", {className: "ark-model-list", role: "list"}, models.map(({model, index, alias, operations}) => {
           const operation = operations[0];
           const ready = data && ({
             image: () => arkRateText(data.rate),
@@ -185,18 +202,28 @@ function ArkConnectionResources({resource, models, family, disabled, onEdit, onM
             video: () => arkVideoRateText(data.video_rate, model.name),
             audio: () => arkAudioRateText(data.audio_rates?.[model.name], model.name),
           })[operation.family]();
-          return create(dw, {key: index, "data-ark-model": alias},
-            create(pw, {className: Sw.primaryName}, alias),
-            create(pw, {className: Sw.baseUrl}, model.name),
-            create(pw, null, operations.map(item => item.label()).join(" · ")),
-            create(pw, null, create("div", {className: Sw.statusCell},
-              create("span", {className: Sw.statusBadge + " " + (entry.disabled ? Sw.statusDisabled : Sw.statusActive)},
-                create(entry.disabled ? js : Ms, {size: 14}), entry.disabled ? arkText("Disabled", "已停用") : arkText("Configured", "已配置")),
-              ready && create("small", {className: "console-help"}, ready))),
-            create(pw, {alignRight: true, className: Sw.actionsCell}, create("div", {className: Sw.actions},
-              action(arkText("Test model", "测试模型"), Vs, event => onModel(resource, index, "detail", event.currentTarget), {blocked: entry.disabled}),
-              action(arkText("Edit model", "编辑模型"), As, event => onModel(resource, index, "edit", event.currentTarget)))));
-        }))));
+          const blocked = entry.disabled || model.disabled;
+          return create("li", {key: index, className: "ark-model-row", "data-ark-model": alias},
+            create("div", {className: "ark-model-identity"},
+              create("strong", null, alias),
+              create("code", {title: arkText("Upstream model ID", "上游模型 ID")}, model.name)),
+            create("span", null, operations.map(item => item.label()).join(" · ")),
+            create("div", {className: Sw.statusCell, "data-ark-model-status": true},
+              create("span", {role: "status", className: Sw.statusBadge + " " + (blocked ? Sw.statusDisabled : Sw.statusActive)},
+                create(blocked ? js : Ms, {size: 14}), model.disabled ? arkText("Disabled", "已停用") :
+                  entry.disabled ? arkText("Connection disabled", "连接已停用") : arkText("Configured", "已配置")),
+              ready && create("small", {className: "console-help"}, ready)),
+            create("div", {className: "ark-model-actions"},
+              create("button", {type: "button", className: "btn", disabled: disabled || blocked || savingModel,
+                "aria-label": arkText("Test model", "测试模型"), onClick: event => onModel(resource, index, "detail", event.currentTarget)},
+                arkText("Test", "测试")),
+              create("button", {type: "button", className: "btn", disabled: disabled || savingModel,
+                "aria-label": arkText("Edit model", "编辑模型"), onClick: event => onModel(resource, index, "edit", event.currentTarget)},
+                arkText("Edit", "编辑")),
+              create("button", {type: "button", className: "btn", "aria-disabled": disabled || savingModel,
+                "aria-label": model.disabled ? arkText("Enable model", "启用模型") : arkText("Disable model", "停用模型"),
+                onClick: () => changeModelState(index)}, model.disabled ? arkText("Enable", "启用") : arkText("Disable", "停用"))));
+        })));
 }
 
 function arkConnectionDraft(protocol, entry) {
@@ -379,7 +406,7 @@ function ArkModelProbe({resource, model, operation, disabled, onDiscovered}) {
     setBusy(id);
     try {
       const result = await op.post("/ark-upstreams/" + encodeURIComponent(entry.providerID) + "/" + id,
-        {...body, key_index: keyIndex, ...(id === "catalog" ? {} : {model: model.name})});
+        {...body, key_index: keyIndex, ...(id === "catalog" ? {} : {model: model.name, model_alias: modelPublicName(entry.prefix, model)})});
       setResults(old => ({...old, [id]: result}));
     } catch (error) {
       setResults(old => ({...old, [id]: {error: error.message}}));

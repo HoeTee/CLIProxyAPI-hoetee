@@ -3,7 +3,6 @@ package management
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +41,8 @@ func (h *Handler) probeArkEmbedding(c *gin.Context, cfg *config.Config, entry *c
 		return
 	}
 	var selection struct {
-		KeyIndex int `json:"key_index"`
+		KeyIndex   int    `json:"key_index"`
+		ModelAlias string `json:"model_alias"`
 	}
 	if json.Unmarshal(raw, &selection) != nil || selection.KeyIndex < 0 || selection.KeyIndex >= len(entry.APIKeyEntries) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved Ark credential"})
@@ -58,10 +58,11 @@ func (h *Handler) probeArkEmbedding(c *gin.Context, cfg *config.Config, entry *c
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if request.Count() != 1 || !slices.ContainsFunc(entry.Models, func(model config.OpenAICompatibilityModel) bool {
-		return model.Name == request.Model && model.Name == arkplan.EmbeddingModel && model.SupportsOperation(config.ModelOperation(operation))
-	}) {
+	if request.Count() != 1 || request.Model != arkplan.EmbeddingModel {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved model operation and one probe input"})
+		return
+	}
+	if !checkArkProbeModel(c, entry, request.Model, selection.ModelAlias, config.ModelOperation(operation), false) {
 		return
 	}
 	ctx := c.Request.Context()

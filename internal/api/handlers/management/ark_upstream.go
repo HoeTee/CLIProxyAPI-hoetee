@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +87,21 @@ func (h *Handler) arkUpstream(c *gin.Context) (*config.Config, *config.OpenAICom
 	}
 	c.JSON(http.StatusNotFound, gin.H{"error": "Ark upstream not found"})
 	return nil, nil
+}
+
+func (h *Handler) finishArkModelSave(c *gin.Context, id string, models []config.OpenAICompatibilityModel, snapshot configReloadSnapshot) {
+	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
+	h.mu.Lock()
+	entry := arkProvider(h.runtimeConfig, id)
+	applied := entry != nil && slices.EqualFunc(entry.Models, models, func(current, expected config.OpenAICompatibilityModel) bool {
+		return reflect.DeepEqual(current, expected)
+	})
+	h.mu.Unlock()
+	if !applied {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "saved to config.yaml but the model list is not active in the running service"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
 func (h *Handler) GetArkUpstreamStatus(c *gin.Context) {
@@ -307,9 +323,10 @@ func (h *Handler) saveArkAllocation(c *gin.Context, providerID, clientID string,
 
 func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
 	var input struct {
-		Model    string `json:"model"`
-		Prompt   string `json:"prompt"`
-		KeyIndex int    `json:"key_index"`
+		Model      string `json:"model"`
+		ModelAlias string `json:"model_alias"`
+		Prompt     string `json:"prompt"`
+		KeyIndex   int    `json:"key_index"`
 	}
 	if c.ShouldBindJSON(&input) != nil || input.KeyIndex < 0 || input.KeyIndex >= len(entry.APIKeyEntries) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved Ark credential"})
@@ -324,12 +341,7 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 	var body []byte
 	isImage := c.Param("operation") == "image-generation"
 	if isImage {
-		var found bool
-		for _, model := range entry.Models {
-			found = found || (input.Model == model.Name && model.SupportsOperation(config.OperationImageGeneration))
-		}
-		if !found {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "model operation is not configured"})
+		if !checkArkProbeModel(c, entry, input.Model, input.ModelAlias, config.OperationImageGeneration, false) {
 			return
 		}
 		raw, _ := json.Marshal(map[string]string{"prompt": input.Prompt})
@@ -398,4 +410,30 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 	}
 	result["state"] = state
 	c.JSON(http.StatusOK, result)
+}
+
+func checkArkProbeModel(c *gin.Context, entry *config.OpenAICompatibility, name, alias string, operation config.ModelOperation, followUp bool) bool {
+	found := false
+	for _, model := range entry.Models {
+		public := strings.TrimSpace(model.Alias)
+		if public == "" {
+			public = model.Name
+		}
+		if model.Name != name || !model.SupportsOperation(operation) || (alias != "" && config.PublicModelName(entry.Prefix, public) != alias) {
+			continue
+		}
+		if model.Disabled && !followUp {
+			message := "Ark model is disabled"
+			if alias == "" {
+				message = "An Ark model for this operation is disabled. Select an enabled public model alias."
+			}
+			c.JSON(http.StatusConflict, gin.H{"error": message})
+			return false
+		}
+		found = true
+	}
+	if !found {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "model operation is not configured"})
+	}
+	return found
 }

@@ -66,21 +66,19 @@ openai-compatibility:
 		saved <- request(http.MethodPatch, "/v0/management/openai-compatibility", `{"provider_id":"`+provider+`","expected_models":[],"value":{"models":[{"name":"doubao-seedream-5.0-flash","alias":"reload-image","operations":["image-generation"]}]}}`)
 	}()
 	select {
-	case out := <-saved:
-		if out.Code != http.StatusOK {
-			t.Fatalf("model save failed: %d %s", out.Code, out.Body.String())
-		}
-		<-publishing
 	case <-publishing:
-		out := <-saved
-		if out.Code != http.StatusOK {
-			t.Errorf("model save failed: %d %s", out.Code, out.Body.String())
-		}
+	case out := <-saved:
+		t.Fatalf("model save returned without publication: %d %s", out.Code, out.Body.String())
+	}
+	select {
+	case out := <-saved:
+		close(proceed)
+		t.Fatalf("model save returned before publication: %d %s", out.Code, out.Body.String())
+	default:
 	}
 	var requests sync.WaitGroup
 	for range 8 {
 		requests.Go(func() {
-			<-proceed
 			for range 16 {
 				if out := request(http.MethodGet, "/v1/models", ""); out.Code != http.StatusOK {
 					t.Errorf("model catalog returned %d", out.Code)
@@ -93,10 +91,13 @@ openai-compatibility:
 			}
 		})
 	}
-	close(proceed)
 	requests.Wait()
+	close(proceed)
 	if !<-published {
 		t.Fatal("saved configuration did not publish")
+	}
+	if out := <-saved; out.Code != http.StatusOK {
+		t.Fatalf("model save failed: %d %s", out.Code, out.Body.String())
 	}
 	out := request(http.MethodGet, "/v0/management/openai-compatibility", "")
 	if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), "reload-image") {

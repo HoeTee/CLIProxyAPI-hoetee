@@ -56,6 +56,10 @@ func (m OpenAICompatibilityModel) SupportsOperation(operation ModelOperation) bo
 	return operation == OperationChat
 }
 
+func (m OpenAICompatibilityModel) AllowsOperation(operation ModelOperation) bool {
+	return !m.Disabled && m.SupportsOperation(operation)
+}
+
 func (m OpenAICompatibilityModel) SupportsImages() bool {
 	return m.SupportsOperation(OperationImageGeneration) || m.SupportsOperation(OperationImageEdit)
 }

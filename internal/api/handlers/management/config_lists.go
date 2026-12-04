@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -934,8 +935,14 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		return
 	}
 
+	var modelSave configReloadSnapshot
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() {
+		h.mu.Unlock()
+		if modelSave.cfg != nil {
+			h.finishArkModelSave(c, body.ProviderID, *body.Value.Models, modelSave)
+		}
+	}()
 	targetIndex := -1
 	if body.ProviderID != "" {
 		targetIndex = slices.IndexFunc(h.cfg.OpenAICompatibility, func(entry config.OpenAICompatibility) bool {
@@ -1051,6 +1058,22 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	normalizeOpenAICompatibilityEntry(&entry)
 	entries := slices.Clone(h.cfg.OpenAICompatibility)
 	entries[targetIndex] = entry
+	if isArkProtocol(entry.Protocol) && body.ProviderID != "" && body.ExpectedModels != nil && body.Value.Models != nil {
+		if h.configReloadHook == nil || (h.configReloadReady != nil && !h.configReloadReady()) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration reload is not ready; retry shortly"})
+			return
+		}
+		previous := h.cfg
+		if next := h.prepareOpenAICompatibilityLocked(c, entries); next != nil {
+			h.cfg = next
+			var saved bool
+			modelSave, saved = h.saveConfigAndSnapshotLocked(c)
+			if !saved {
+				h.cfg = previous
+			}
+		}
+		return
+	}
 	h.persistOpenAICompatibilityLocked(c, entries)
 }
 
@@ -1093,20 +1116,8 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 
 func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) {
 	previous := h.cfg
-	next := previous.CloneForRuntime()
-	next.OpenAICompatibility = entries
-	next.SanitizeOpenAICompatibility()
-	next.PreserveProviderIdentities(previous)
-	if err := preserveArkAllocations(next, previous); err != nil {
-		c.JSON(409, gin.H{"error": err.Error()})
-		return
-	}
-	if errModels := reconcileGLMModelIntent(previous, next); errModels != nil {
-		c.JSON(400, gin.H{"error": errModels.Error()})
-		return
-	}
-	if errNames := next.ValidateOpenAICompatibilityNames(); errNames != nil {
-		c.JSON(400, gin.H{"error": errNames.Error()})
+	next := h.prepareOpenAICompatibilityLocked(c, entries)
+	if next == nil {
 		return
 	}
 	h.cfg = next
@@ -1115,6 +1126,26 @@ func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []con
 		previous.Plugins = next.Plugins
 	}
 	h.cfg = previous
+}
+
+func (h *Handler) prepareOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) *config.Config {
+	next := h.cfg.CloneForRuntime()
+	next.OpenAICompatibility = entries
+	next.SanitizeOpenAICompatibility()
+	next.PreserveProviderIdentities(h.cfg)
+	if err := preserveArkAllocations(next, h.cfg); err != nil {
+		c.JSON(409, gin.H{"error": err.Error()})
+		return nil
+	}
+	if errModels := reconcileGLMModelIntent(h.cfg, next); errModels != nil {
+		c.JSON(400, gin.H{"error": errModels.Error()})
+		return nil
+	}
+	if errNames := next.ValidateOpenAICompatibilityNames(); errNames != nil {
+		c.JSON(400, gin.H{"error": errNames.Error()})
+		return nil
+	}
+	return next
 }
 
 // vertex-api-key: []VertexCompatKey

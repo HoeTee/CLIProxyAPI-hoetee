@@ -63,6 +63,15 @@ async function registrations() {
   return (await response.json())["openai-compatibility"];
 }
 
+async function setAvailability(provider, alias, disabled) {
+  const entry = (await registrations()).find(entry => entry["provider-id"] === provider);
+  const updated = entry.models.map(model => model.alias === alias ? {...model, disabled} : model);
+  await request(mgmt + "/openai-compatibility", {method: "PATCH", key: keys.admin,
+    body: {provider_id: provider, expected_models: entry.models, value: {models: updated}}});
+  const catalog = await (await request("/v1/models")).json();
+  assert.equal(catalog.data.some(model => model.id === alias), !disabled, alias + " public inventory");
+}
+
 function prepare(stage) {
   execFileSync("python", [path.join(__dirname, "fixture.py"), root, "prepare", stage], {stdio: "pipe"});
 }
@@ -96,6 +105,89 @@ async function focusReturned(trigger) {
       setTimeout(() => reject(Error("Focus did not return to the trigger")), 3000);
     });
   });
+}
+
+function modelRow(page, alias) {
+  return page.locator('[data-ark-model="' + alias + '"]');
+}
+
+async function assertModelLayout(page, alias, upstream, label) {
+  const row = modelRow(page, alias);
+  await row.scrollIntoViewIfNeeded();
+  assert.equal(await row.locator(".ark-model-identity strong").innerText(), alias);
+  assert.equal(await row.locator(".ark-model-identity code").innerText(), upstream);
+  const layout = await row.evaluate(el => {
+    const rect = ({left, right, top, bottom}) => ({left, right, top, bottom});
+    const textRects = node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return Array.from(range.getClientRects(), rect);
+    };
+    const actions = [...el.querySelectorAll(".ark-model-actions button")];
+    return {
+      viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, row: rect(el.getBoundingClientRect()),
+      alias: textRects(el.querySelector(".ark-model-identity strong")),
+      upstream: textRects(el.querySelector(".ark-model-identity code")),
+      status: textRects(el.querySelector("[data-ark-model-status]")),
+      actions: actions.map(button => ({...rect(button.getBoundingClientRect()), label: button.getAttribute("aria-label")})),
+    };
+  });
+  assert.equal(layout.documentWidth, layout.viewport);
+  assert.deepEqual(layout.actions.map(action => action.label), ["Test model", "Edit model", "Disable model"]);
+  for (const cell of [layout.alias, layout.upstream, layout.status, layout.actions]) {
+    assert.ok(cell.length > 0);
+    for (const box of cell) {
+      assert.ok(box.left >= Math.max(0, layout.row.left) && box.right <= Math.min(layout.viewport, layout.row.right), label);
+      assert.ok(box.top >= layout.row.top && box.bottom <= layout.row.bottom, label);
+    }
+  }
+  for (const action of layout.actions) {
+    if (layout.viewport === 390) assert.ok(action.bottom - action.top >= 44);
+    for (const content of [...layout.alias, ...layout.upstream, ...layout.status]) {
+      assert.ok(action.left >= content.right || action.right <= content.left ||
+        action.top >= content.bottom || action.bottom <= content.top, "action overlaps row text");
+    }
+  }
+  writeFileSync(path.join(evidence, label + ".json"), JSON.stringify(layout, null, 2) + "\n");
+  await shot(page, label);
+}
+
+async function checkModelToggle(page, alias, label) {
+  const row = modelRow(page, alias);
+  const change = async (action, next) => {
+    const button = row.getByRole("button", {name: action + " model"});
+    await button.scrollIntoViewIfNeeded();
+    const saved = page.waitForResponse(response =>
+      response.request().method() === "PATCH" && response.url().endsWith("/openai-compatibility"));
+    if (label === "phone") {
+      await button.tap();
+    } else {
+      await button.focus();
+      await button.press("Enter");
+    }
+    assert.equal((await saved).status(), 200);
+    const updated = row.getByRole("button", {name: next + " model"});
+    await updated.waitFor();
+    if (label === "desktop") await focusReturned(updated);
+  };
+  await change("Disable", "Enable");
+  assert.equal(await row.getByRole("status").innerText(), "Disabled");
+  assert.ok(await row.getByRole("button", {name: "Test model"}).isDisabled());
+  const saved = (await registrations()).find(entry => entry.models.some(model => model.alias === alias));
+  assert.ok(!saved.disabled);
+  assert.deepEqual(saved.models.find(model => model.alias === alias), {
+    name: models[alias].upstream, alias, operations: [models[alias].operation], disabled: true,
+  });
+  if (alias === "design-seedream") {
+    await request("/v1/images/generations", {method: "POST", status: 400,
+      body: {model: alias, prompt: "disabled model must not generate", n: 1, response_format: "url"}});
+    await request(mgmt + "/ark-upstreams/" + saved["provider-id"] + "/image-generation", {method: "POST", status: 409,
+      key: keys.admin, body: {key_index: 0, model: models[alias].upstream, model_alias: alias, prompt: "disabled probe"}});
+  }
+  await row.scrollIntoViewIfNeeded();
+  await shot(page, label + "-ark-model-disabled");
+  await change("Enable", "Disable");
+  assert.ok(await row.getByRole("button", {name: "Test model"}).isEnabled());
 }
 
 async function browserFlow() {
@@ -278,7 +370,7 @@ async function browserFlow() {
       request.method() === "POST" && new URL(request.url()).pathname.endsWith("/image-generation"));
     await sheet.getByRole("button", {name: "Generate test image (uses AFP)"}).click();
     assert.deepEqual((await probeRequest).postDataJSON(), {
-      key_index: 0, model: models["design-seedream"].upstream, prompt: "controlled console probe",
+      key_index: 0, model: models["design-seedream"].upstream, model_alias: "design-seedream", prompt: "controlled console probe",
     });
     await sheet.getByText("Inference · Image generation · Available · HTTP 200", {exact: true}).waitFor();
     assert.equal(await sheet.getByRole("link", {name: "Open generated image"}).getAttribute("href"),
@@ -299,11 +391,18 @@ async function browserFlow() {
     await sheet.waitFor({state: "hidden"});
     await focusReturned(modelEdit);
     await modelEdit.click();
-    await sheet.locator("[data-ark-alias]").fill("lab-live-renamed");
+    const longAlias = "studio-" + "realtimetranscription".repeat(4) + "-renamed";
+    await sheet.locator("[data-ark-alias]").fill(longAlias);
     await sheet.locator("button[type=submit]").click();
     await sheet.waitFor({state: "hidden"});
-    await desktop.locator('[data-ark-model="lab-live-renamed"]').getByRole("button", {name: "Edit model"}).click();
-    assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), "lab-live-renamed");
+    await phone.reload();
+    for (const [page, label] of [[desktop, "desktop"], [phone, "phone"]]) {
+      await assertModelLayout(page, longAlias, models["lab-live"].upstream, label + "-ark-long-model-row");
+      await assertModelLayout(page, "vector-joint", models["vector-joint"].upstream, label + "-ark-payg-model-row");
+      await assertModelLayout(page, "design-seedream", models["design-seedream"].upstream, label + "-ark-plan-model-row");
+    }
+    await modelRow(desktop, longAlias).getByRole("button", {name: "Edit model"}).click();
+    assert.equal(await sheet.locator("[data-ark-alias]").inputValue(), longAlias);
     await sheet.locator("[data-ark-alias]").fill("lab-live");
     await sheet.locator("button[type=submit]").click();
     await sheet.waitFor({state: "hidden"});
@@ -320,9 +419,11 @@ async function browserFlow() {
       await sheet.waitFor({state: "hidden"});
     }
     await phone.reload();
+    await checkModelToggle(phone, "design-seedream", "phone");
+    await checkModelToggle(desktop, "vector-text", "desktop");
     await phone.locator('[data-ark-model="lab-live"]').getByRole("button", {name: "Edit model"}).click();
     await shot(phone, "phone-ark-saved");
-    console.log("Browser saved and read back all seven aliases, preserved settings and extra credentials, and restored focus.");
+    console.log("Browser saved all aliases, kept model text and actions visible, and toggled AFP and CNY rows by touch and keyboard.");
   } finally {
     await browser.close();
   }
@@ -367,6 +468,11 @@ async function realtime() {
 async function ioFlow() {
   const prior = (await registrations()).filter(entry => entry.protocol?.startsWith("ark-"));
   const plan = prior.find(entry => entry.protocol === "ark-agent-plan");
+  const payg = prior.find(entry => entry.protocol === "ark-payg");
+  const planID = plan["provider-id"];
+  const paygID = payg["provider-id"];
+  const rejectProbe = (id, alias, body) => request(mgmt + "/ark-upstreams/" + id + "/" + models[alias].operation,
+    {method: "POST", status: 409, key: keys.admin, body: {...body, key_index: 0, model: models[alias].upstream, model_alias: alias}});
   const refreshPlan = async () => {
     const path = mgmt + "/ark-upstreams/" + encodeURIComponent(plan["provider-id"]) + "/refresh-quota";
     const status = await (await request(path, {method: "POST", key: keys.admin})).json();
@@ -378,9 +484,13 @@ async function ioFlow() {
   const image = await (await post("/images/generations", {model: "design-seedream", prompt: "白色陶瓷杯", n: 1, response_format: "url"})).json();
   assert.deepEqual(image.data.map(item => item.url), ["https://fixture.invalid/generated.png"]);
   console.log("Image returned exactly one URL.");
-  const batch = await (await post("/embeddings", {model: "vector-text", input: ["beta", "alpha"], dimensions: 1024})).json();
+  const vectorBody = {model: "vector-text", input: ["beta", "alpha"], dimensions: 1024};
+  const batch = await (await post("/embeddings", vectorBody)).json();
   assert.deepEqual(batch.data.map(row => [row.index, row.embedding.length, row.embedding[0]]), [[0, 1024, -0.5], [1, 1024, 0.25]]);
   assert.equal(batch.usage.total_tokens, 18);
+  await setAvailability(paygID, "vector-text", true);
+  await post("/embeddings", vectorBody, {status: 400});
+  await rejectProbe(paygID, "vector-text", {input: "disabled probe", dimensions: 1024});
   const joint = await (await post("/embeddings/multimodal", {model: "vector-joint", instructions: "joint fixture",
     input: [{type: "text", text: "joint"}, {type: "image_url", image_url: {url: "https://fixture.invalid/image.png"}}]})).json();
   assert.equal(joint.data.embedding.length, 2048);
@@ -394,9 +504,18 @@ async function ioFlow() {
   const location = response.headers.get("location");
   assert.equal(location, "/v1/video/tasks/" + id);
   assert.equal((await (await videoPost()).json()).id, id);
+  await setAvailability(planID, "studio-render", true);
+  const newVideo = status => post("/video/tasks", videoBody, {status, headers: {"Idempotency-Key": "ark-preview-video-after-toggle"}});
+  const rejectedVideo = await (await newVideo(400)).json();
+  assert.equal(rejectedVideo.error.code, "model_operation_not_supported");
+  await rejectProbe(planID, "studio-render", {prompt: "disabled probe"});
   composeRun("restart", "gateway");
   await ready();
   await refreshPlan();
+  const disabledModels = (await registrations()).flatMap(entry => entry.models.filter(model => model.disabled).map(model => model.alias));
+  assert.deepEqual(disabledModels.sort(), ["studio-render", "vector-text"]);
+  await newVideo(400);
+  await post("/embeddings", vectorBody, {status: 400});
   assert.equal((await (await videoPost()).json()).id, id);
   for (const result of await Promise.all(Array.from({length: 5}, () => request(location).then(response => response.json())))) {
     assert.equal(result.status, "succeeded");
@@ -404,7 +523,7 @@ async function ioFlow() {
     assert.equal(result.usage.completion_tokens, 200000);
   }
   assert.equal((await (await request(location)).json()).settlement_status, "settled");
-  console.log("Video retry survived gateway restart and concurrent terminal queries.");
+  console.log("Disabled aliases stayed unavailable after restart. The submitted video still replayed, completed, and settled.");
 
   const speech = await post("/audio/speech", {model: "lab-tts", input: "你好，语音验收。", voice: "zh_female_vv_uranus_bigtts", response_format: "wav"});
   assert.match(speech.headers.get("content-type"), /^audio\/wav/);
@@ -433,6 +552,7 @@ async function ioFlow() {
     const current = after.find(entry => entry["provider-id"] === provider);
     assert.ok(JSON.stringify(before["api-key-entries"]) === JSON.stringify(current["api-key-entries"]), "credentials persisted through restart");
     assert.deepEqual(before["ark-plan"] || before["ark-payg"], current["ark-plan"] || current["ark-payg"]);
+    assert.deepEqual(current.models.map(({disabled, ...model}) => model), before.models);
     const params = new URLSearchParams({provider, tenant: "ark-preview", unit, billing_status: "settled"});
     const history = await (await request(mgmt + "/usage-history/requests?" + params, {key: keys.admin})).json();
     const aliases = Object.keys(models).filter(alias => plan ? !alias.startsWith("vector-") : alias.startsWith("vector-"));
@@ -474,6 +594,13 @@ async function ioFlow() {
     assert.equal(user?.billed_amount, charged, "independent board attributed the expected charge to the fixture user");
   }
   console.log("Both billing units, one image and one video settlement, history, independent board, and ordinary chat passed.");
+  await setAvailability(planID, "studio-render", false);
+  const restoredVideo = await newVideo(202);
+  assert.notEqual((await restoredVideo.json()).id, id);
+  await request(restoredVideo.headers.get("location"));
+  await setAvailability(paygID, "vector-text", false);
+  await post("/embeddings", vectorBody);
+  console.log("Re-enabled AFP and CNY models accepted new calls.");
 }
 
 (async () => {

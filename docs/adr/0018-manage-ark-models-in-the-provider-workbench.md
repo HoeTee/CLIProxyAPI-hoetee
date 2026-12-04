@@ -20,6 +20,10 @@ Connection saves patch the fields changed since opening the Sheet. Another edito
 
 Validate model operations on config load and save. Dispatch and retry select a compatible credential for the public model and operation. Publish a model operation in the console after the gateway implements its public route, credential check, management test, and billing. The editor can check the catalog for a saved connection. Run inference probes from the saved model row and report the catalog, authentication, upstream quota, and inference results separately. Show usable keys in the probe and send their original slot indices even when earlier slots are empty or disabled.
 
+Offer Test, Edit, and Disable or Enable on each Ark model row. Put the public alias and upstream ID together and let both wrap. On narrower panels, place status and actions below the identifiers. Save `models[].disabled` through the same revision-checked model list and confirm after the gateway applies it. An omitted flag enables the model. Keep the row and its public name reserved in the configuration. The model hash changes on toggle so the watcher republishes the active inventory. The registry omits disabled rows, and dispatch and retry check the row's availability for the requested operation.
+
+Send the public model alias with each console inference probe so a saved row can be resolved even if multiple rows share an upstream ID and operation. An upstream-ID-only probe can still use an enabled model when every matching row is enabled. If a matching row is disabled, require an enabled public alias. Model state leaves the connection's grant, quota, credentials, and historical usage intact.
+
 ## Consequences
 
 Stock OpenAI Compatible still uses its own Workbench group and its existing chat and image contracts. Ark exposes single URL image generation with the Seedream settlement defined in [ADR 0015](0015-meter-ark-seedream-afp.md). Model operation identifiers provide the common contract for subsequent adapters. See the [adapter development reference](../ark-adapter-development.md) for their route, configuration, and accounting integration points.

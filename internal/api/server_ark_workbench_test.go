@@ -94,6 +94,23 @@ openai-compatibility:
 		!reflect.DeepEqual(current.ArkPlan, previous.ArkPlan) || !reflect.DeepEqual(current.Models, models) {
 		t.Fatal("name or model save changed credentials, Ark settings, or model fields")
 	}
+	disabled := slices.Clone(models)
+	disabled[0].Disabled = true
+	updateModels := func(expected, next []config.OpenAICompatibilityModel, status int) {
+		t.Helper()
+		write(http.MethodPatch, "/openai-compatibility", status, map[string]any{
+			"provider_id": previous.ProviderKey(), "expected_models": expected, "value": map[string]any{"models": next},
+		})
+	}
+	updateModels(models, disabled, http.StatusOK)
+	updateModels(models, nil, http.StatusConflict)
+	if saved := load().OpenAICompatibility[0]; saved.Disabled || !reflect.DeepEqual(saved.Models, disabled) {
+		t.Fatal("disabling one model did not preserve the provider and model configuration")
+	}
+	updateModels(disabled, models, http.StatusOK)
+	if saved := load().OpenAICompatibility[0]; !reflect.DeepEqual(saved.Models, models) {
+		t.Fatal("re-enabling the model did not persist")
+	}
 
 	patch(previous.ProviderKey(), map[string]any{"primary-api-key": "workbench-replacement"})
 	restarted := load()
