@@ -99,15 +99,15 @@ try {
   const add = async (operation, alias) => {
     await click(connection + " button", /^(添加模型|Add model)$/i);
     await until("model editor", () => evaluate("!!document.querySelector('[data-ark-model-editor]')"));
-    await value("[data-ark-model-editor] select", operation);
-    await value("[data-ark-model-editor] > label:nth-of-type(3) input", alias);
-    await click(dialog + " button[type=submit]", /^(保存|Save)$/i);
+    await evaluate("document.querySelector('[data-ark-category=audio]').click()");
+    await value("[data-ark-operation]", operation);
+    await value("[data-ark-alias]", alias);
+    await click(dialog + " button[type=submit]", /^(创建|Create)$/i);
     await until("saved model " + alias, () => evaluate(`!!document.querySelector('[data-ark-model=lab-${alias}]')`));
   };
   await add("speech", "tts");
   await add("transcription", "asr");
   await add("realtime-audio", "live");
-  await value("[data-ark-resources] .console-toolbar select", "audio");
   await screenshot("audio-resources");
   const openProbe = async alias => {
     await click(`[data-ark-model=lab-${alias}] button`, /^(测试模型|Test model)$/i);

@@ -44,11 +44,23 @@ function providerFamilyName(id, translate) {
   return id === arkProtocol ? arkFamilyName() : translate("providersPage.providerNames." + id);
 }
 
+function upstreamProviderLogo(id) {
+  return id === arkProtocol ? {src: arkProviderIcon} : yS[id];
+}
+
 function arkSheetTitle({mode, modelIndex}) {
   if (modelIndex === -1) return arkText("Add Ark model", "添加 Ark 模型");
   if (modelIndex !== undefined) return mode === "detail" ? arkText("Test Ark model", "测试 Ark 模型") :
     arkText("Edit Ark model", "编辑 Ark 模型");
   return mode === "create" ? arkText("Add Ark connection", "添加 Ark 连接") : arkText("Edit Ark connection", "编辑 Ark 连接");
+}
+
+function arkWorkbenchFocus({resource, modelIndex}) {
+  if (modelIndex === -1 && resource) {
+    const rowAdd = document.querySelector(`[data-ark-connection-id="${CSS.escape(resource.id)}"] [data-ark-add-model]:enabled`);
+    if (rowAdd) return rowAdd;
+  }
+  return document.querySelector("[data-ark-toolbar] button[aria-pressed=true]");
 }
 
 function upstreamWorkbenchGroups(groups) {
@@ -77,205 +89,324 @@ const arkOperations = [{
   Probe: ArkImageProbe,
 }, ...arkEmbeddingOperations, arkVideoOperation, ...arkAudioOperations];
 
-function ArkResourceList({resources, disabled, onCreate, onEdit, onModel, onDelete, onToggle}) {
-  useConsoleLocale();
+const arkFamilies = [...new Map(arkOperations.map(operation => [operation.family, operation.familyLabel]))];
+const arkProtocolFor = operation => operation?.protocol || arkProtocol;
+
+function ArkCategoryPicker({family, onChange, disabled, emptyLabel, toolbar = false}) {
   const create = y.createElement;
-  const [family, setFamily] = y.useState("");
-  const families = new Map(arkOperations.map(item => [item.family, item.familyLabel()]));
-  return create("div", {className: "console-form ark-resources", "data-ark-resources": true},
-    create("div", {className: "console-toolbar"},
-      create("button", {type: "button", className: "btn", disabled, onClick: onCreate},
-        arkText("Add Ark connection", "添加 Ark 连接")),
-      resources.length > 0 && create("label", {className: "console-field"}, arkText("Capability", "能力"),
-        create("select", {className: "input", value: family, onChange: event => setFamily(event.target.value)},
-          create("option", {value: ""}, arkText("All capabilities", "全部能力")),
-          [...families].map(([id, label]) => create("option", {key: id, value: id}, label))))),
-    resources.length === 0 && create(PanelNote, null, arkText("No Ark connections to display.", "没有可显示的 Ark 连接。")),
-    resources.map(resource => create(ArkConnectionResources, {key: resource.id, resource, family, disabled, onEdit, onModel, onDelete, onToggle})));
+  const categories = emptyLabel ? [["", emptyLabel], ...arkFamilies] : arkFamilies;
+  const label = arkText("Model category", "模型类别");
+  return create(toolbar ? "div" : "fieldset",
+    {className: "ark-category-picker", role: toolbar ? "group" : undefined, "aria-label": toolbar ? label : undefined},
+    !toolbar && create("legend", null, label),
+    categories.map(([id, name]) => create("button", {key: id, type: "button", className: "btn",
+      "data-ark-category": id, "aria-pressed": family === id, disabled, onClick: () => onChange(id)}, name())));
 }
 
-function ArkConnectionResources({resource, family, disabled, onEdit, onModel, onDelete, onToggle}) {
+function arkBillingLabel(protocol) {
+  return protocol === arkPAYG ? arkText("Pay as you go (CNY)", "按量（CNY）") : arkText("Plan (AFP)", "套餐（AFP）");
+}
+
+function arkProbeKeySlots(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry, index) =>
+    String(entry?.["api-key"] ?? "").trim() && (entry.weight == null || entry.weight > 0) ? [index] : []);
+}
+
+function saveArkWorkbench(value, expectedModels, resource) {
+  if (!resource) return op.post("/openai-compatibility", value);
+  return op.patch("/openai-compatibility", {provider_id: resource.raw.providerID, expected_models: expectedModels, value});
+}
+
+function ArkResourceToolbar({family, onFamilyChange, disabled, onAdd}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  return create("div", {className: "ark-resource-toolbar", "data-ark-toolbar": true},
+    create(ArkCategoryPicker, {family, onChange: onFamilyChange, toolbar: true,
+      emptyLabel: () => arkText("All models", "全部模型")}),
+    create("button", {type: "button", className: jw.emptyActionButton, disabled, onClick: event => onAdd(event.currentTarget)},
+      create(ks, {size: 16}), arkText("Add model", "添加模型")));
+}
+
+function ArkResourceList({resources, family, filter, disabled, onEdit, onModel, onDelete, onToggle, onAdd, onRefresh}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  const term = filter.trim().toLowerCase();
+  const rows = resources.map(resource => {
+    const {raw: entry} = resource;
+    const matchesConnection = [entry.name, entry.baseUrl].some(value => value?.toLowerCase().includes(term));
+    const models = (entry.arkModels || []).flatMap((model, index) => {
+      const operations = arkOperationsFor(entry.protocol).filter(operation => modelOperations(model).includes(operation.id));
+      const alias = modelPublicName(entry.prefix, model);
+      if ((!matchesConnection && ![model.name, alias].some(value => value.toLowerCase().includes(term))) ||
+          !operations.some(operation => !family || operation.family === family)) return [];
+      return [{model, index, alias, operations}];
+    });
+    return {resource, models, visible: models.length > 0 || (!family && matchesConnection) ||
+      (matchesConnection && !entry.arkModels?.length && arkOperationsFor(entry.protocol).some(operation => operation.family === family))};
+  }).filter(row => row.visible);
+  if (!rows.length) {
+    return create("div", {className: jw.empty, "data-ark-resources": true},
+      arkText("No models to display.", "没有可显示的模型。"));
+  }
+  return create("div", {"data-ark-resources": true}, rows.map(({resource, models}) =>
+    create(ArkConnectionResources, {key: resource.id, resource, models, family, disabled, onEdit, onModel, onDelete, onToggle, onAdd, onRefresh})));
+}
+
+function ArkConnectionResources({resource, models, family, disabled, onEdit, onModel, onDelete, onToggle, onAdd, onRefresh}) {
   const create = y.createElement;
   const {raw: entry} = resource;
-  const payg = entry.protocol === arkPAYG;
   const {data} = usePanelRead("/ark-upstreams/" + encodeURIComponent(resource.id), !!entry.providerID && !entry.disabled);
-  const action = (label, run, blocked = false) => create("button", {type: "button", className: "btn",
-    disabled: disabled || blocked, onClick: run}, label);
-  return create(PanelSection, {title: entry.name,
-    action: create("div", {className: "console-toolbar"},
-      action(arkText("Edit connection", "编辑连接"), () => onEdit(resource)),
-      action(arkText("Add model", "添加模型"), () => onModel(resource, -1, "edit")),
-      action(entry.disabled ? arkText("Enable", "启用") : arkText("Disable", "停用"), () => onToggle(resource, !entry.disabled)),
-      action(arkText("Delete connection", "删除连接"), () => onDelete(resource)))},
-    create("div", {className: "console-toolbar"},
-      create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") : arkText("Enabled", "已启用")),
-      payg && create("span", {className: "console-help"}, arkText("PAYG / CNY", "按量 / CNY")),
-      entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, payg ?
-        arkText("Manage CNY allocations", "管理 CNY 分配") : arkText("Manage AFP allocations", "管理 AFP 分配"))),
-    !entry.arkModels?.length && create(PanelNote, null, arkText("No models configured.", "尚未配置模型。")),
-    entry.arkModels?.map((model, index) => {
-      const operations = arkOperations.filter(operation => (!family || operation.family === family) &&
-        modelOperations(model).includes(operation.id));
-      if (!operations.length) return null;
-      const image = operations.some(operation => operation.id === "image-generation");
-      const audio = operations.some(operation => operation.family === "audio");
-      const video = operations.some(operation => operation.id === "video-generation");
-      return create("div", {key: index, className: "ark-model-row", "data-ark-model": modelPublicName(entry.prefix, model)},
-        create("div", null,
-          create("strong", null, modelPublicName(entry.prefix, model)),
-          create("div", {className: "console-help"}, consoleText("providers.rawModel") + " " + model.name),
-          create("div", {className: "console-help"}, operations.map(operation => operation.label()).join(" · "))),
-        create("span", {className: "console-help"}, entry.disabled ? arkText("Disabled", "已停用") :
-          payg && data ? arkEmbeddingRateText(data.rate) : image && data ? arkRateText(data.rate) : video && data ? arkVideoRateText(data.video_rate, model.name) : audio && data ? arkAudioRateText(data.audio_rates?.[model.name], model.name) : arkText("Configured", "已配置")),
-        create("div", {className: "console-toolbar"},
-          action(arkText("Edit model", "编辑模型"), () => onModel(resource, index, "edit")),
-          action(arkText("Test model", "测试模型"), () => onModel(resource, index, "detail"), entry.disabled)));
-    }));
-}
-
-function ArkConnectionEditor({resource, formId, mutating, onSubmit, onDirtyChange}) {
-  useConsoleLocale();
-  const create = y.createElement;
-  const saved = resource?.raw;
-  const plan = saved?.arkPlan;
-  const billing = saved?.arkPAYG;
-  const [initial] = y.useState(() => ({
-    name: saved?.name || "", base: saved?.baseUrl || arkBaseURL, prefix: saved?.prefix || "",
-    disabled: saved?.disabled || false, protocol: saved?.protocol || arkProtocol,
-    account: billing?.["account-id"] || plan?.["account-id"] || "",
-    accessEnv: plan?.["access-key-env"] || "", secretEnv: plan?.["secret-key-env"] || "",
-    unknown: plan?.["unknown-quota"] || "deny", ttl: plan?.["snapshot-ttl-seconds"] || "",
-    keys: saved?.apiKeyEntries?.length ? saved.apiKeyEntries : [{apiKey: ""}],
-  }));
-  const [draft, setDraft] = y.useState(initial);
-  const payg = draft.protocol === arkPAYG;
+  const [savingModel, setSavingModel] = y.useState(false);
   const [error, setError] = y.useState("");
-  const dirty = draft !== initial;
-  y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
-  const set = (key, value) => setDraft(old => ({...old, [key]: value}));
-  const input = (key, title, props = {}) => create("label", {className: "console-field"},
-    title, create("input", {className: "input", value: draft[key], disabled: mutating,
-      onChange: event => set(key, event.target.value), ...props}));
-  const submit = async event => {
-    event.preventDefault();
+  const changeModelState = async index => {
+    if (disabled || savingModel) return;
+    const expected = entry.arkModels;
+    const next = expected.map((model, i) => i === index ? {...model, disabled: !model.disabled} : model);
+    setSavingModel(true);
     setError("");
     try {
-      await onSubmit({
-        protocol: draft.protocol, name: draft.name, prefix: draft.prefix, disabled: draft.disabled,
-        "base-url": draft.base,
-        "api-key-entries": draft.keys.map(key => ({"api-key": key.apiKey, "proxy-url": key.proxyUrl, weight: key.weight})),
-        ...(payg ? {"ark-payg": {"account-id": draft.account}} : {"ark-plan": {
-          "account-id": draft.account, "access-key-env": draft.accessEnv, "secret-key-env": draft.secretEnv,
-          "unknown-quota": draft.unknown, "snapshot-ttl-seconds": Number(draft.ttl),
-        }}),
-      });
-    } catch (error) {
-      setError(error.message || arkText("Could not save connection", "保存连接失败"));
+      await saveArkWorkbench({models: next}, expected, resource);
+    } catch (err) {
+      setError(err.message || arkText("Could not update the model", "更新模型失败"));
+    }
+    try {
+      await onRefresh();
+    } catch (err) {
+      setError(previous => previous || err.message || arkText("Could not refresh models", "刷新模型失败"));
+    } finally {
+      setSavingModel(false);
     }
   };
-  return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit},
-    input("name", arkText("Connection name", "连接名称"), {required: true}),
-    create("label", {className: "console-field"}, arkText("Billing mode", "计费方式"),
-      create("select", {className: "input", value: draft.protocol, disabled: mutating || !!saved,
-        onChange: event => {
-          const protocol = event.target.value;
-          setDraft(old => ({...old, protocol, base: protocol === arkPAYG ? arkEmbeddingBase : arkBaseURL,
-            account: "", keys: [{apiKey: ""}]}));
-        }},
-        create("option", {value: arkProtocol}, "Agent Plan / AFP"),
-        create("option", {value: arkPAYG}, arkText("PAYG / CNY", "按量 / CNY")))),
-    input("base", "Base URL", {required: true, type: "url"}),
-    create("p", {className: "console-help"}, arkText(
-      "Voice requests use openspeech.bytedance.com with the same Agent Plan API key.",
-      "语音请求使用 openspeech.bytedance.com 和同一 Agent Plan 专属 API Key。")),
-    input("prefix", consoleText("providers.prefix")),
-    ...draft.keys.map((key, index) => create("div", {className: "console-form", key: index},
-      create("label", {className: "console-field"}, (payg ? arkText("Standard Ark API key", "Ark 标准 API Key") : arkText("Agent Plan API key", "Agent Plan 专属 API Key")) + " " + (index + 1),
-        create("input", {className: "input", type: "password", value: key.apiKey, required: true, disabled: mutating,
-          autoComplete: "new-password", onChange: event => {
-            const value = event.target.value;
-            setDraft(old => ({...old, keys: old.keys.map((key, i) => i === index ? {...key, apiKey: value} : key)}));
-          }})),
-      draft.keys.length > 1 && create("button", {type: "button", className: "btn", disabled: mutating,
-        onClick: () => set("keys", draft.keys.filter((_, i) => i !== index))}, arkText("Remove key", "移除凭据")))),
-    create("button", {type: "button", className: "btn", disabled: mutating,
-      onClick: () => set("keys", [...draft.keys, {apiKey: ""}])}, arkText("Add key", "添加凭据")),
-    create("fieldset", {className: "console-form"},
-      create("legend", null, payg ? arkText("Ark PAYG / CNY", "Ark 按量 / CNY") : "Ark Agent Plan · Personal Large"),
-      input("account", arkText("Account binding ID", "账号绑定 ID"), {required: true, disabled: mutating || (payg && !!saved)}),
-      !payg && input("accessEnv", arkText("Read-only AK environment variable", "只读 AK 环境变量")),
-      !payg && input("secretEnv", arkText("Read-only SK environment variable", "只读 SK 环境变量")),
-      !payg && input("ttl", arkText("Quota snapshot TTL in seconds", "额度快照有效秒数"), {type: "number", min: 0, max: 3600, placeholder: "300"}),
-      !payg && create("label", {className: "console-field"}, arkText("Missing or stale quota", "额度未知或过期"),
-        create("select", {className: "input", disabled: mutating, value: draft.unknown, onChange: event => set("unknown", event.target.value)},
-          create("option", {value: "deny"}, arkText("Block requests", "阻止调用")),
-          create("option", {value: "allow"}, arkText("Allow requests within local allocation", "按本地分配允许调用"))))),
-    create("label", null, create("input", {type: "checkbox", checked: draft.disabled, disabled: mutating,
-      onChange: event => set("disabled", event.target.checked)}), " ", arkText("Disabled", "停用")),
-    error && create("p", {role: "alert"}, error));
+  const action = (label, Icon, run, attributes) => create("button", {type: "button", className: Sw.iconBtn,
+    disabled, "aria-label": label, title: label, onClick: run, ...attributes}, create(Icon, {size: 16}));
+  return create("section", {className: "ark-connection-resources", "aria-label": entry.name, "data-ark-connection-id": resource.id},
+    create("div", {className: "ark-connection-header"},
+      create("div", {className: Sw.primaryCell},
+        create("strong", null, entry.name),
+        entry.providerID && create(Yi, {to: arkQuotaLink(entry.providerID)}, arkText("Manage allocations", "管理额度分配"))),
+      create("div", {className: Sw.actions},
+        create(hw, {checked: !entry.disabled, disabled, onChange: checked => onToggle(resource, !checked),
+          ariaLabel: entry.disabled ? arkText("Enable connection", "启用连接") : arkText("Disable connection", "停用连接")}),
+        action(arkText("Add model", "添加模型"), ks, event => onAdd(resource, family, event.currentTarget), {"data-ark-add-model": true}),
+        action(arkText("Edit connection", "编辑连接"), As, () => onEdit(resource)),
+        action(arkText("Delete connection", "删除连接"), Es, () => onDelete(resource)))),
+    error && create(PanelNote, {error: true}, error),
+    !models.length ? create("div", {className: jw.empty},
+      arkText("No models to display.", "没有可显示的模型。")) :
+      create("ul", {className: "ark-model-list", role: "list"}, models.map(({model, index, alias, operations}) => {
+          const operation = operations[0];
+          const ready = data && ({
+            image: () => arkRateText(data.rate),
+            embedding: () => arkEmbeddingRateText(data.rate),
+            video: () => arkVideoRateText(data.video_rate, model.name),
+            audio: () => arkAudioRateText(data.audio_rates?.[model.name], model.name),
+          })[operation.family]();
+          const blocked = entry.disabled || model.disabled;
+          return create("li", {key: index, className: "ark-model-row", "data-ark-model": alias},
+            create("div", {className: "ark-model-identity"},
+              create("strong", null, alias),
+              create("code", {title: arkText("Upstream model ID", "上游模型 ID")}, model.name)),
+            create("span", null, operations.map(item => item.label()).join(" · ")),
+            create("div", {className: Sw.statusCell, "data-ark-model-status": true},
+              create("span", {role: "status", className: Sw.statusBadge + " " + (blocked ? Sw.statusDisabled : Sw.statusActive)},
+                create(blocked ? js : Ms, {size: 14}), model.disabled ? arkText("Disabled", "已停用") :
+                  entry.disabled ? arkText("Connection disabled", "连接已停用") : arkText("Configured", "已配置")),
+              ready && create("small", {className: "console-help"}, ready)),
+            create("div", {className: "ark-model-actions"},
+              create("button", {type: "button", className: "btn", disabled: disabled || blocked || savingModel,
+                "aria-label": arkText("Test model", "测试模型"), onClick: event => onModel(resource, index, "detail", event.currentTarget)},
+                arkText("Test", "测试")),
+              create("button", {type: "button", className: "btn", disabled: disabled || savingModel,
+                "aria-label": arkText("Edit model", "编辑模型"), onClick: event => onModel(resource, index, "edit", event.currentTarget)},
+                arkText("Edit", "编辑")),
+              create("button", {type: "button", className: "btn", "aria-disabled": disabled || savingModel,
+                "aria-label": model.disabled ? arkText("Enable model", "启用模型") : arkText("Disable model", "停用模型"),
+                onClick: () => changeModelState(index)}, model.disabled ? arkText("Enable", "启用") : arkText("Disable", "停用"))));
+        })));
 }
 
-function ArkModelEditor({resource, modelIndex, formId, mutating, onSubmit, onDirtyChange}) {
+function arkConnectionDraft(protocol, entry) {
+  return {
+    name: entry?.name || "",
+    base: entry?.baseUrl || (protocol === arkPAYG ? arkEmbeddingBase : arkBaseURL),
+    prefix: entry?.prefix || "",
+    disabled: entry?.disabled || false,
+    key: "",
+  };
+}
+
+function arkConnectionFields(draft) {
+  return {name: draft.name.trim(), "base-url": draft.base.trim(), prefix: draft.prefix.trim(), disabled: draft.disabled};
+}
+
+function arkConnectionPatch(original, draft) {
+  const previous = arkConnectionFields(original);
+  const patch = Object.fromEntries(Object.entries(arkConnectionFields(draft)).filter(([key, value]) => previous[key] !== value));
+  const key = draft.key.trim();
+  if (key) patch["primary-api-key"] = key;
+  return patch;
+}
+
+function ArkUpstreamEditor({resource, resources = [], family: initialFamily, modelIndex, formId, mutating, onSubmit, onDirtyChange}) {
   useConsoleLocale();
   const create = y.createElement;
-  const entry = resource.raw;
-  const models = entry.arkModels || [];
-  const saved = models[modelIndex];
-  const choices = arkOperationsFor(entry.protocol);
-  const [operationID, setOperation] = y.useState(() => saved ? modelOperations(saved)[0] : choices[0].id);
-  const operation = choices.find(item => item.id === operationID);
-  const [name, setName] = y.useState(saved?.name || operation?.model || "");
-  const [alias, setAlias] = y.useState(saved?.alias || "");
+  const entry = resource?.raw;
+  const editing = modelIndex >= 0;
+  const settings = !!entry && modelIndex === undefined;
+  const saved = editing ? entry.arkModels[modelIndex] : undefined;
+  const savedOperation = saved && arkOperationsFor(entry.protocol).find(operation => modelOperations(saved).includes(operation.id));
+  const [family, setFamily] = y.useState(savedOperation?.family || initialFamily ||
+    (modelIndex === -1 ? arkOperationsFor(entry?.protocol || arkProtocol)[0].family : ""));
+  const [mode, setMode] = y.useState(entry?.protocol || arkProtocol);
+  const [drafts, setDrafts] = y.useState({});
+  const [picked, setPicked] = y.useState({});
+  const [operationIDs, setOperationIDs] = y.useState({});
+  const [modelDrafts, setModelDrafts] = y.useState({});
   const [remove, setRemove] = y.useState(false);
   const [error, setError] = y.useState("");
-  const dirty = !saved ? Boolean(alias || name !== choices[0].model || operationID !== choices[0].id) :
-    remove || name !== saved.name || alias !== saved.alias || operationID !== modelOperations(saved)[0];
+  const modelError = y.useRef(null);
+  const [replaceKey, setReplaceKey] = y.useState(false);
+  const choices = arkOperations.filter(operation => operation.family === family);
+  const operation = choices.find(operation => operation.id === operationIDs[family]) || savedOperation || choices[0];
+  const protocol = settings ? entry.protocol : operation ? arkProtocolFor(operation) : mode;
+  const matching = resources.filter(item => item.raw.protocol === protocol &&
+    !item.raw.disabled && item.raw.arkProbeKeySlots?.length);
+  const preferred = matching.find(item => item.id === resource?.id) || matching[0];
+  const source = operation ? picked[protocol] ?? preferred?.id ?? "" : "";
+  const reused = editing ? resource : matching.find(item => item.id === source);
+  const original = arkConnectionDraft(protocol, settings ? entry : undefined);
+  const draft = drafts[protocol] || original;
+  const connectionPatch = settings && arkConnectionPatch(original, draft);
+  const model = modelDrafts[operation?.id] || {
+    name: operation?.id === savedOperation?.id ? saved?.name || "" : operation?.model || "",
+    alias: saved?.alias || "",
+  };
+  const dirty = Object.keys(settings ? connectionPatch : drafts).length > 0 || Object.keys(modelDrafts).length > 0 || remove ||
+    (editing && operation?.id !== savedOperation?.id);
   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  y.useEffect(() => { modelError.current?.scrollIntoView({block: "nearest"}); }, [error]);
+
+  const field = (title, value, onChange, props = {}) => create("label", {className: "console-field"},
+    title, create("input", {className: "input", value, disabled: mutating,
+      onChange: event => onChange(event.target.value), ...props}));
+  const set = (key, value) => setDrafts(old => ({...old, [protocol]: {...(old[protocol] || original), [key]: value}}));
+  const setModel = (key, value) => {
+    setError("");
+    setModelDrafts(old => ({...old, [operation.id]: {...model, [key]: value}}));
+  };
+  const billingChoice = create("label", {className: "console-field"}, arkText("Billing mode", "计费方式"),
+    create("select", {className: "input", value: mode, disabled: mutating, onChange: event => setMode(event.target.value)},
+      [arkProtocol, arkPAYG].map(id => create("option", {key: id, value: id}, arkBillingLabel(id)))));
+  const keySaved = settings && entry.arkPrimaryKeySaved;
   const submit = async event => {
     event.preventDefault();
     setError("");
-    const model = {...saved, name: name.trim(), alias: alias.trim(), operations: [operationID]};
-    const next = saved ? (remove ? models.filter((_, index) => index !== modelIndex) :
-      models.map((old, index) => index === modelIndex ? model : old)) : [...models, model];
     try {
-      await onSubmit({models: next}, models);
+      const models = reused?.raw.arkModels || [];
+      const row = operation && {...saved, name: model.name.trim(), alias: model.alias.trim(),
+        operations: saved && operation.id === savedOperation?.id ? saved.operations : [operation.id]};
+      if (reused) {
+        const next = remove ? models.filter((_, index) => index !== modelIndex) :
+          editing ? models.map((old, index) => index === modelIndex ? row : old) : [...models, row];
+        await onSubmit({models: next}, models, reused);
+      } else {
+        const fields = arkConnectionFields(draft);
+        if (!fields.name || !fields["base-url"]) {
+          setError(arkText("Enter a name and service URL.", "请填写名称和服务地址。"));
+          return;
+        }
+        if ((!settings || replaceKey) && !draft.key.trim()) {
+          setError(arkText("Enter an API key.", "请填写 API Key。"));
+          return;
+        }
+        if (settings) {
+          await onSubmit(connectionPatch);
+        } else {
+          await onSubmit({...fields, protocol, "api-key-entries": [{"api-key": draft.key.trim()}],
+            ...(operation ? {models: [row]} : {})});
+        }
+      }
     } catch (error) {
-      setError(error.message || arkText("Could not save model", "保存模型失败"));
+      setError(error.message || arkText("Could not save Ark configuration", "保存 Ark 配置失败"));
     }
   };
-  return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit, "data-ark-model-editor": true},
-    create("strong", null, entry.name),
-    create("label", {className: "console-field"}, arkText("Operation", "操作"),
-      create("select", {className: "input", value: operationID, disabled: mutating || remove, onChange: event => {
-        setOperation(event.target.value);
-        setName(choices.find(item => item.id === event.target.value)?.model || "");
-      }}, choices.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
-    create("label", {className: "console-field"}, consoleText("providers.rawModel"),
-      create("input", {className: "input", value: name, disabled: mutating || remove, required: true, onChange: event => setName(event.target.value)})),
-    create("label", {className: "console-field"}, arkText("Model alias", "模型别名"),
-      create("input", {className: "input", value: alias, disabled: mutating || remove, onChange: event => setAlias(event.target.value)})),
-    create("p", {className: "console-help"}, consoleText("providers.publicModel") + " " + modelPublicName(entry.prefix, {name, alias})),
-    !remove && operation && create(ArkModelProbe, {key: operationID, resource, operation,
-      disabled: mutating, onDiscovered: setName}),
+
+  return create("form", {id: formId, className: "console-provider-editor console-form", onSubmit: submit,
+    "data-ark-model-editor": operation ? true : undefined},
+    !settings && !editing && create(ArkCategoryPicker, {family, disabled: mutating,
+      emptyLabel: modelIndex === undefined ? () => arkText("Connection only", "仅连接") : undefined,
+      onChange: id => { setFamily(id); setError(""); }}),
+    operation && create("label", {className: "console-field"}, arkText("Operation", "操作"),
+      create("select", {className: "input", value: operation.id, disabled: mutating || remove, "data-ark-operation": true,
+        "aria-label": arkText("Operation", "操作"),
+        onChange: event => {
+          setOperationIDs(old => ({...old, [family]: event.target.value}));
+          setError("");
+        }},
+        choices.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
+    !settings && !editing && !operation && billingChoice,
+    !editing && operation && matching.length > 0 &&
+      create("label", {className: "console-field"}, arkText("Connection", "连接") + " · " + arkBillingLabel(protocol),
+        create("select", {className: "input", value: reused?.id || "", disabled: mutating,
+          "aria-label": arkText("Connection", "连接") + " · " + arkBillingLabel(protocol),
+          onChange: event => {
+            setPicked(old => ({...old, [protocol]: event.target.value}));
+            setError("");
+          }},
+          matching.map(item => create("option", {key: item.id, value: item.id}, item.raw.name)),
+          create("option", {value: ""}, arkText("New connection", "新连接")))),
+    editing && create("p", {className: "console-help"},
+      arkText("Connection", "连接") + " · " + entry.name),
+    operation && create("section", {className: "console-form", "aria-label": operation.familyLabel()},
+      field(consoleText("providers.rawModel"), model.name, value => setModel("name", value),
+        {required: true, pattern: ".*\\S.*", disabled: mutating || remove, "data-ark-upstream-id": true}),
+      field(arkText("Public alias", "公开别名"), model.alias, value => setModel("alias", value),
+        {disabled: mutating || remove, "data-ark-alias": true}),
+      create("p", {className: "console-help"}, consoleText("providers.publicModel") + " " +
+        modelPublicName(reused?.raw.prefix ?? draft.prefix, model)),
+      !remove && reused && create(ArkModelProbe, {key: reused.id + ":" + operation.id, resource: reused, operation,
+        disabled: mutating, onDiscovered: value => setModel("name", value)})),
+    operation && !reused && create("p", {className: "console-help"},
+      arkText("Add a connection for this operation.", "请为此操作添加连接。")),
+    !reused && create("div", {className: "console-form", "data-ark-connection-fields": true},
+      field(arkText("Name", "名称"), draft.name, value => set("name", value), {required: true}),
+      field(arkText("Base URL", "服务地址"), draft.base, value => set("base", value), {required: true, type: "url"}),
+      keySaved && !replaceKey ?
+        create("label", {className: "console-field"}, "API Key",
+          create("input", {className: "input", type: "password", value: "••••••••", readOnly: true, disabled: mutating})) :
+        field("API Key", draft.key, value => set("key", value), {
+          key: replaceKey ? "replacement" : "new-key", type: "password", required: !settings || replaceKey,
+          autoComplete: "new-password", autoFocus: replaceKey,
+        }),
+      keySaved && create("button", {type: "button", className: "btn", disabled: mutating, onClick: () => {
+        setReplaceKey(!replaceKey);
+        if (replaceKey) set("key", "");
+      }}, replaceKey ? arkText("Keep saved API key", "保留已保存的 API Key") : arkText("Replace API key", "替换 API Key")),
+      field(consoleText("providers.prefix"), draft.prefix, value => set("prefix", value)),
+      create("label", null, create("input", {type: "checkbox", checked: draft.disabled, disabled: mutating,
+        onChange: event => set("disabled", event.target.checked)}), " ", arkText("Disabled", "停用"))),
     saved && create("label", null, create("input", {type: "checkbox", checked: remove, disabled: mutating,
       onChange: event => setRemove(event.target.checked)}), " ", arkText("Remove model on save", "保存时移除模型")),
-    error && create("p", {role: "alert"}, error));
+    error && create("p", {role: "alert", ref: operation ? modelError : undefined}, error));
 }
 
 function ArkModelProbe({resource, model, operation, disabled, onDiscovered}) {
   useConsoleLocale();
   const create = y.createElement;
   const [results, setResults] = y.useState({});
-  const [keyIndex, setKeyIndex] = y.useState(0);
+  const [selectedSlot, setSelectedSlot] = y.useState();
   const [busy, setBusy] = y.useState("");
   const entry = resource.raw;
   if (!operation) return null;
-  const blocked = disabled || !!busy || entry.disabled || !entry.providerID || !entry.apiKeyEntries.length;
+  const slots = entry.arkProbeKeySlots || [];
+  const keyIndex = slots.includes(selectedSlot) ? selectedSlot : slots[0];
+  const blocked = disabled || !!busy || entry.disabled || !entry.providerID || keyIndex === undefined;
   const run = async (id, body = {}) => {
     setBusy(id);
     try {
       const result = await op.post("/ark-upstreams/" + encodeURIComponent(entry.providerID) + "/" + id,
-        {...body, key_index: keyIndex, ...(id === "catalog" ? {} : {model: model.name})});
+        {...body, key_index: keyIndex, ...(id === "catalog" ? {} : {model: model.name, model_alias: modelPublicName(entry.prefix, model)})});
       setResults(old => ({...old, [id]: result}));
     } catch (error) {
       setResults(old => ({...old, [id]: {error: error.message}}));
@@ -294,19 +425,28 @@ function ArkModelProbe({resource, model, operation, disabled, onDiscovered}) {
     };
     return (labels[row.state] || row.state) + (row.status ? " · HTTP " + row.status : "");
   };
+  const inference = results[operation.id];
+  const authState = inference?.state || results.catalog?.state;
+  const unverified = arkText("Not verified", "未核验");
+  const authentication = authState === "authentication_error" ? arkText("Rejected", "鉴权失败") :
+    authState === "available" ? arkText("Accepted", "鉴权通过") : unverified;
+  const quota = inference?.state === "quota_error" ? arkText("Quota or rate limit", "额度或频率限制") :
+    inference?.state === "available" ? arkText("Upstream accepted this probe", "上游已接受本次测试") : unverified;
   return create("section", {className: "console-form", "data-ark-model-probe": true},
     create("label", {className: "console-field"}, arkText("Test credential", "测试凭据"),
-      create("select", {className: "input", value: keyIndex, disabled: blocked, onChange: event => {
-        setKeyIndex(Number(event.target.value)); setResults({});
-      }}, entry.apiKeyEntries.map((_, index) => create("option", {key: index, value: index}, "#" + (index + 1))))),
+      create("select", {className: "input", value: keyIndex ?? "", disabled: blocked, onChange: event => {
+        setSelectedSlot(Number(event.target.value)); setResults({});
+      }}, slots.map(index => create("option", {key: index, value: index}, "#" + (index + 1))))),
     create("p", {role: "status"}, arkText("Catalog", "目录") + " · " + result("catalog")),
+    create("p", {role: "status"}, arkText("Authentication", "鉴权") + " · " + authentication),
     create("button", {className: "btn", type: "button", disabled: blocked, onClick: () => run("catalog")},
       arkText("Check catalog", "查询目录")),
     onDiscovered && results.catalog?.models?.includes(operation.model) && create("button", {className: "btn", type: "button",
       disabled: blocked, onClick: () => onDiscovered(operation.model)}, operation.model),
     model && create(y.Fragment, null,
       create("p", null, modelPublicName(entry.prefix, model)),
-      create("p", {role: "status"}, operation.label() + " · " + result(operation.id)),
+      create("p", {role: "status"}, arkText("Upstream quota", "上游额度") + " · " + quota),
+      create("p", {role: "status"}, arkText("Inference", "推理") + " · " + operation.label() + " · " + result(operation.id)),
       create(operation.Probe, {disabled: blocked, result: results[operation.id], run: body => run(operation.id, body)})));
 }
 

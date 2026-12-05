@@ -65,7 +65,7 @@ try {
   })()`);
   const click = (selector, pattern) => waitFor(pattern, () => evaluate(`(() => {
     const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(element =>
-      element.getClientRects().length && !element.disabled && ${pattern}.test(element.textContent.trim()));
+      element.getClientRects().length && !element.disabled && ${pattern}.test((element.getAttribute('aria-label') || element.textContent).trim()));
     if (!button) return false;
     button.click();
     return true;
@@ -78,12 +78,12 @@ try {
   await evaluate("location.hash = '/ai-providers'");
   await click("aside button", /Volcengine Ark|火山方舟 Ark/i);
   const connection = '[data-ark-resources] section[aria-label="video-fixture"]';
-  const form = "[data-ark-model-editor]";
   await click(connection + " button", /^(添加模型|Add model)$/i);
+  await waitFor("model category", () => evaluate("!!document.querySelector('[data-ark-category=video]')"));
+  await evaluate("document.querySelector('[data-ark-category=video]').click()");
   await waitFor("operation editor", () => evaluate("!!document.querySelector('option[value=video-generation]')"));
-  await set(form + " > label:first-of-type select", "video-generation");
-  await set(form + " > label:nth-of-type(3) input", "browser-video");
-  await click("[role=dialog] button[type=submit]", /^(保存|Save)$/i);
+  await set("[data-ark-alias]", "browser-video");
+  await click("[role=dialog] button[type=submit]", /^(创建|Create)$/i);
   const model = '[data-ark-model="studio-browser-video"]';
   await click(model + " button", /^(测试模型|Test model)$/i);
   await waitFor("video probe", () => evaluate("!!document.querySelector('[data-ark-model-probe] textarea')"));

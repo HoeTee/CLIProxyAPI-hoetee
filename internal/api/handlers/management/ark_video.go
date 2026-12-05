@@ -3,7 +3,6 @@ package management
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -15,10 +14,11 @@ import (
 
 func (h *Handler) probeArkVideo(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
 	var input struct {
-		Model    string `json:"model"`
-		Prompt   string `json:"prompt"`
-		KeyIndex int    `json:"key_index"`
-		TaskID   string `json:"task_id"`
+		Model      string `json:"model"`
+		ModelAlias string `json:"model_alias"`
+		Prompt     string `json:"prompt"`
+		KeyIndex   int    `json:"key_index"`
+		TaskID     string `json:"task_id"`
 	}
 	if c.ShouldBindJSON(&input) != nil || input.KeyIndex < 0 || input.KeyIndex >= len(entry.APIKeyEntries) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved Ark credential"})
@@ -29,10 +29,11 @@ func (h *Handler) probeArkVideo(c *gin.Context, cfg *config.Config, entry *confi
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Ark credential is unavailable"})
 		return
 	}
-	if !arkplan.SupportsVideoModel(input.Model) || !slices.ContainsFunc(entry.Models, func(model config.OpenAICompatibilityModel) bool {
-		return input.Model == model.Name && model.SupportsOperation(config.OperationVideoGeneration)
-	}) {
+	if !arkplan.SupportsVideoModel(input.Model) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "video model operation is not configured"})
+		return
+	}
+	if !checkArkProbeModel(c, entry, input.Model, input.ModelAlias, config.OperationVideoGeneration, input.TaskID != "") {
 		return
 	}
 	var payload []byte

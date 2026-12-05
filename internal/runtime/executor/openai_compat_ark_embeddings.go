@@ -39,7 +39,7 @@ func (e *OpenAICompatExecutor) executeArkEmbedding(ctx context.Context, auth *cl
 		if alias == "" {
 			alias = model.Name
 		}
-		return model.Name == req.Model && model.SupportsOperation(config.ModelOperation(op)) &&
+		return model.Name == req.Model && model.AllowsOperation(config.ModelOperation(op)) &&
 			config.PublicModelName(entry.Prefix, alias) == request.Model
 	}) {
 		return resp, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "The public model and operation are not configured for this credential")

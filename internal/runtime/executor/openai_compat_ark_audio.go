@@ -35,7 +35,7 @@ func (e *OpenAICompatExecutor) executeArkAudio(ctx context.Context, auth *clipro
 	}
 	model := thinking.ParseSuffix(req.Model).ModelName
 	if !arkplan.SupportsAudioModel(model, string(operation)) || !slices.ContainsFunc(entry.Models, func(row config.OpenAICompatibilityModel) bool {
-		return row.Name == model && row.SupportsOperation(operation)
+		return row.Name == model && row.AllowsOperation(operation)
 	}) {
 		return resp, arkStop{arkAudioGatewayError(http.StatusBadRequest, "model_operation_not_supported", "The selected credential does not expose this Ark voice operation")}
 	}

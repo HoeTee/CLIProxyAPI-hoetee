@@ -3,7 +3,6 @@ package management
 import (
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,18 +28,20 @@ func arkAudioRateStatus(runtime *arkplan.Runtime, at time.Time) map[string]arkpl
 func (h *Handler) probeArkAudio(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility, operation config.ModelOperation) {
 	var input struct {
 		arkplan.SpeechInput
-		WAV      []byte `json:"wav"`
-		KeyIndex *int   `json:"key_index"`
+		WAV        []byte `json:"wav"`
+		KeyIndex   *int   `json:"key_index"`
+		ModelAlias string `json:"model_alias"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 3<<20)
 	if c.ShouldBindJSON(&input) != nil || input.KeyIndex == nil || *input.KeyIndex < 0 || *input.KeyIndex >= len(entry.APIKeyEntries) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "provide voice input and select a saved Ark credential"})
 		return
 	}
-	if !arkplan.SupportsAudioModel(input.Model, string(operation)) || !slices.ContainsFunc(entry.Models, func(row config.OpenAICompatibilityModel) bool {
-		return row.Name == input.Model && row.SupportsOperation(operation)
-	}) {
+	if !arkplan.SupportsAudioModel(input.Model, string(operation)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "model operation is not configured"})
+		return
+	}
+	if !checkArkProbeModel(c, entry, input.Model, input.ModelAlias, operation, false) {
 		return
 	}
 	credential := entry.APIKeyEntries[*input.KeyIndex]

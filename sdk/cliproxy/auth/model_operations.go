@@ -34,7 +34,7 @@ func (m *Manager) withModelOperation(ctx context.Context, req cliproxyexecutor.R
 		model := rewriteModelForAuth(route, auth)
 		_, keys := modelAliasLookupCandidates(model)
 		for _, configured := range entry.Models {
-			if !configured.SupportsOperation(operation) {
+			if !configured.AllowsOperation(operation) {
 				continue
 			}
 			if upstream != "" && !strings.EqualFold(upstream, configured.Name) && !configuredUpstreamFallbackMatches(configured.Name, upstream) {

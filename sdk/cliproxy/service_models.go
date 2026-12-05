@@ -833,7 +833,7 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 	now := time.Now().Unix()
 	imageAliases := map[string]bool{}
 	for _, model := range compat.Models {
-		if model.SupportsImages() {
+		if !model.Disabled && model.SupportsImages() {
 			alias := strings.TrimSpace(model.Alias)
 			if alias == "" {
 				alias = strings.TrimSpace(model.Name)
@@ -844,6 +844,9 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 	models := make([]*ModelInfo, 0, len(compat.Models))
 	for i := range compat.Models {
 		model := compat.Models[i]
+		if model.Disabled {
+			continue
+		}
 		modelType := "openai-compatibility"
 		alias := strings.TrimSpace(model.Alias)
 		if alias == "" {

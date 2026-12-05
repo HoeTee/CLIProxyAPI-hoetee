@@ -36,7 +36,7 @@ func (e *OpenAICompatExecutor) arkVideoEntry(provider string) *config.OpenAIComp
 func (e *OpenAICompatExecutor) SupportsArkVideoAlias(provider, alias string) bool {
 	entry := e.arkVideoEntry(provider)
 	return entry != nil && slices.ContainsFunc(entry.Models, func(model config.OpenAICompatibilityModel) bool {
-		return model.SupportsOperation(config.OperationVideoGeneration) && arkplan.SupportsVideoModel(model.Name) &&
+		return model.AllowsOperation(config.OperationVideoGeneration) && arkplan.SupportsVideoModel(model.Name) &&
 			strings.EqualFold(config.PublicModelName(entry.Prefix, videoAlias(model)), alias)
 	})
 }
@@ -75,7 +75,7 @@ func (e *OpenAICompatExecutor) executeArkVideo(ctx context.Context, auth *coreau
 		return response, videoGatewayError(http.StatusServiceUnavailable, "ark_video_credential_unavailable", "Ark video credential is unavailable")
 	}
 	if !slices.ContainsFunc(entry.Models, func(model config.OpenAICompatibilityModel) bool {
-		return model.Name == req.Model && model.SupportsOperation(config.OperationVideoGeneration) &&
+		return model.Name == req.Model && model.AllowsOperation(config.OperationVideoGeneration) &&
 			strings.EqualFold(config.PublicModelName(entry.Prefix, videoAlias(model)), task.Model)
 	}) {
 		return response, arkStop{videoGatewayError(http.StatusBadRequest, "model_operation_not_supported", "The configured credential does not support this Ark video model")}
