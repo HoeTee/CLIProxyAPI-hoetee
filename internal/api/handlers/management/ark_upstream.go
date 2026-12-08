@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/providerrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/usagehistory"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -199,8 +200,31 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 	h.mu.Lock()
 	store := h.officialRateStore
 	h.mu.Unlock()
+	defaultSource := providerrates.DefaultSourceURL(arkplan.Protocol)
+	configuredSource := ""
 	if store != nil {
-		status["latest_rate_check"] = store.Snapshot(arkplan.Protocol)
+		configuredSource = store.ConfiguredSources()[arkplan.Protocol]
+	}
+	if configuredSource == "" && cfg != nil {
+		configuredSource = cfg.OfficialRateSources.ProviderOverrides()[arkplan.Protocol]
+	}
+	activeSource := defaultSource
+	if store != nil {
+		activeSource = store.SourceURL(arkplan.Protocol)
+	} else if configuredSource != "" {
+		activeSource = configuredSource
+	}
+	status["source"] = activeSource
+	status["default_source"] = defaultSource
+	if configuredSource != "" {
+		status["configured_source"] = configuredSource
+	}
+	if store != nil {
+		snapshot := store.Snapshot(arkplan.Protocol)
+		if snapshot.Source == "" {
+			snapshot.Source = activeSource
+		}
+		status["latest_rate_check"] = snapshot
 		status["modality_rates"] = store.ArkModalityRatesAt(now)
 	}
 	c.JSON(http.StatusOK, status)

@@ -33,13 +33,16 @@ type officialRateRule struct {
 }
 
 type officialRateStatus struct {
-	Profile      string                  `json:"profile,omitempty"`
-	Snapshot     *providerrates.Snapshot `json:"snapshot,omitempty"`
-	MissingRates []string                `json:"missing_rates,omitempty"`
-	CanSync      bool                    `json:"can_sync"`
-	Bootstrap    bool                    `json:"bootstrap,omitempty"`
-	Models       []glmModelStatus        `json:"models,omitempty"`
-	Rules        []officialRateRule      `json:"rules,omitempty"`
+	Profile          string                  `json:"profile,omitempty"`
+	Source           string                  `json:"source,omitempty"`
+	ConfiguredSource string                  `json:"configured_source,omitempty"`
+	DefaultSource    string                  `json:"default_source,omitempty"`
+	Snapshot         *providerrates.Snapshot `json:"snapshot,omitempty"`
+	MissingRates     []string                `json:"missing_rates,omitempty"`
+	CanSync          bool                    `json:"can_sync"`
+	Bootstrap        bool                    `json:"bootstrap,omitempty"`
+	Models           []glmModelStatus        `json:"models,omitempty"`
+	Rules            []officialRateRule      `json:"rules,omitempty"`
 }
 
 // SetOfficialRateStore connects the console to the same rate snapshots as the meter.
@@ -79,15 +82,43 @@ func officialRatePolicyStatus(store *providerrates.Store, cfg *config.Config, ma
 		return nil
 	}
 	profile, auth := officialRateConnection(cfg, manager, provider)
-	if profile == "" || store == nil {
+	if profile == "" {
 		return &officialRateStatus{Profile: profile}
 	}
+	defaultSource := providerrates.DefaultSourceURL(profile)
+	configuredSource := ""
+	if store != nil {
+		configuredSource = store.ConfiguredSources()[profile]
+	}
+	if configuredSource == "" && cfg != nil {
+		configuredSource = cfg.OfficialRateSources.ProviderOverrides()[profile]
+	}
+	activeSource := defaultSource
+	if store != nil {
+		activeSource = store.SourceURL(profile)
+	} else if configuredSource != "" {
+		activeSource = configuredSource
+	}
+	if store == nil {
+		return &officialRateStatus{
+			Profile:          profile,
+			Source:           activeSource,
+			ConfiguredSource: configuredSource,
+			DefaultSource:    defaultSource,
+		}
+	}
 	snapshot := store.Snapshot(profile)
+	if snapshot.Source == "" {
+		snapshot.Source = activeSource
+	}
 	status := &officialRateStatus{
-		Profile:  profile,
-		Snapshot: &snapshot,
-		CanSync:  manager != nil && !cfg.Home.Enabled,
-		Rules:    officialRateRules(store, cfg, auth, provider, profile),
+		Profile:          profile,
+		Source:           activeSource,
+		ConfiguredSource: configuredSource,
+		DefaultSource:    defaultSource,
+		Snapshot:         &snapshot,
+		CanSync:          manager != nil && !cfg.Home.Enabled,
+		Rules:            officialRateRules(store, cfg, auth, provider, profile),
 	}
 	if auth != nil {
 		policy, errPolicy := cfg.QuotaPolicy(provider)

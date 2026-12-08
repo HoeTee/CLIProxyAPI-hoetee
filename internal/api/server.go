@@ -230,6 +230,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 			cfg.OfficialRateSource = s.officialRateStore.RatesAt
 		}
 	}
+	s.applyOfficialRateSources(cfg)
 	s.arkRuntime = &arkplan.Runtime{}
 	if s.usageHistory != nil {
 		s.arkRuntime.Ledger = s.usageHistory

@@ -64,6 +64,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/provider-quota-policies/:provider/setup", s.mgmt.SetupProviderQuota)
 		mgmt.GET("/provider-quota-policies/glm-coding-plan/rates", s.mgmt.GetGLMRates)
 		mgmt.POST("/provider-quota-policies/glm-coding-plan/rates/sync", s.mgmt.SyncGLMRates)
+		mgmt.GET("/official-rate-sources", s.mgmt.GetOfficialRateSources)
+		mgmt.PUT("/official-rate-sources", s.mgmt.PutOfficialRateSources)
 		mgmt.PATCH("/provider-quota-policies/:provider", s.mgmt.PatchProviderQuotaPolicy)
 		mgmt.PATCH("/codex-client-quotas", s.mgmt.PatchCodexClientQuota)
 		mgmt.GET("/deepseek-balance", s.mgmt.GetDeepSeekBalance)

@@ -40,6 +40,26 @@ func (s *Server) applyAccessConfig(oldCfg, newCfg *config.Config) bool {
 	return true
 }
 
+func (s *Server) applyOfficialRateSources(cfg *config.Config) {
+	if s == nil || cfg == nil {
+		return
+	}
+	sources := cfg.OfficialRateSources.Normalize()
+	if s.glmRateStore != nil {
+		if err := s.glmRateStore.SetSourceURL(sources.GLMCodingPlan); err != nil {
+			log.WithError(err).Warn("invalid GLM official rate source URL")
+		}
+		if err := s.glmRateStore.SetExtractorURL(sources.ExtractorURL); err != nil {
+			log.WithError(err).Warn("invalid GLM rate extractor URL")
+		}
+	}
+	if s.officialRateStore != nil {
+		if err := s.officialRateStore.SetSources(sources.ProviderOverrides(), sources.ExtractorURL); err != nil {
+			log.WithError(err).Warn("invalid official rate source URLs")
+		}
+	}
+}
+
 // UpdateClients updates the server's client list and configuration.
 // This method is called when the configuration or authentication tokens change.
 //
@@ -90,6 +110,7 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 		log.WithError(errTransition).Warn("rejected quota ledger binding change")
 		return false
 	}
+	s.applyOfficialRateSources(cfg)
 
 	// Update request logger enabled state if it has changed
 	previousRequestLog := false

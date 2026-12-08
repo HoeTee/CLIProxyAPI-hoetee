@@ -34,19 +34,19 @@ func (h *Handler) GetGLMRates(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, glmRateResponse(store.Snapshot(), cfg, false))
+	c.JSON(http.StatusOK, glmRateResponseWithStore(store.Snapshot(), store, cfg, false))
 }
 
 func (h *Handler) SyncGLMRates(c *gin.Context) {
 	h.mu.Lock()
-	cfg := h.cfg.CloneForRuntime()
+	store, cfg := h.glmRateStore, h.cfg.CloneForRuntime()
 	h.mu.Unlock()
 	snapshot, errSync := h.refreshGLMRates(c.Request.Context(), cfg)
 	if errors.Is(errSync, errGLMRateCatalogUnavailable) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errSync.Error()})
 		return
 	}
-	result := glmRateResponse(snapshot, cfg, errSync == nil)
+	result := glmRateResponseWithStore(snapshot, store, cfg, errSync == nil)
 	if errSync != nil {
 		result["error"] = "Official rate synchronization failed; previously verified rates remain active"
 	}
@@ -75,13 +75,39 @@ func glmOfficialSnapshot(snapshot glmrates.Snapshot) providerrates.Snapshot {
 	}
 }
 
+func glmRateSources(store *glmrates.Store, cfg *config.Config) (active, configured, builtIn string) {
+	builtIn = glmrates.DocumentURL
+	if store != nil {
+		configured = store.ConfiguredSourceURL()
+	}
+	if configured == "" && cfg != nil {
+		configured = cfg.OfficialRateSources.Normalize().GLMCodingPlan
+	}
+	active = builtIn
+	if store != nil {
+		active = store.SourceURL()
+	} else if configured != "" {
+		active = configured
+	}
+	return active, configured, builtIn
+}
+
 func glmOfficialRateStatus(store *glmrates.Store, cfg *config.Config) *officialRateStatus {
-	status := &officialRateStatus{Profile: glmquota.ProviderName}
+	activeSource, configuredSource, defaultSource := glmRateSources(store, cfg)
+	status := &officialRateStatus{
+		Profile:          glmquota.ProviderName,
+		Source:           activeSource,
+		ConfiguredSource: configuredSource,
+		DefaultSource:    defaultSource,
+	}
 	if store == nil {
 		return status
 	}
 	snapshot := store.Snapshot()
 	view := glmOfficialSnapshot(snapshot)
+	if snapshot.Bootstrap || view.Source == "" {
+		view.Source = activeSource
+	}
 	status.Snapshot = &view
 	status.Bootstrap = snapshot.Bootstrap
 	status.CanSync = !cfg.Home.Enabled
@@ -134,6 +160,14 @@ func trimDecimalZeros(value string) string {
 }
 
 func glmRateResponse(snapshot glmrates.Snapshot, cfg *config.Config, synced bool) gin.H {
+	return glmRateResponseWithStore(snapshot, nil, cfg, synced)
+}
+
+func glmRateResponseWithStore(snapshot glmrates.Snapshot, store *glmrates.Store, cfg *config.Config, synced bool) gin.H {
+	activeSource, configuredSource, defaultSource := glmRateSources(store, cfg)
+	if snapshot.Bootstrap || snapshot.Catalog.Source == "" {
+		snapshot.Catalog.Source = activeSource
+	}
 	names := make([]string, 0, len(snapshot.Catalog.Models))
 	for name := range snapshot.Catalog.Models {
 		names = append(names, name)
@@ -142,8 +176,13 @@ func glmRateResponse(snapshot glmrates.Snapshot, cfg *config.Config, synced bool
 	policy, errPolicy := cfg.QuotaPolicy(glmquota.ProviderName)
 	configured := errPolicy == nil
 	models := glmModelReadiness(snapshot, cfg, policy, configured)
-	return gin.H{"snapshot": snapshot, "synced": synced, "available_models": names, "models": models,
-		"policy_configured": configured, "revision": quotaConfigRevision(cfg), "enabled_models": append([]string{}, policy.AllowedModels...)}
+	resp := gin.H{"snapshot": snapshot, "synced": synced, "available_models": names, "models": models,
+		"policy_configured": configured, "revision": quotaConfigRevision(cfg), "enabled_models": append([]string{}, policy.AllowedModels...),
+		"source": activeSource, "default_source": defaultSource}
+	if configuredSource != "" {
+		resp["configured_source"] = configuredSource
+	}
+	return resp
 }
 
 type glmModelStatus struct {
