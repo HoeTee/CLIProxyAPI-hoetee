@@ -97,6 +97,10 @@ consoleRegisterRows({
   "rates.source": ["Rate source", "费率来源", "費率來源", "Источник тарифов"],
   "rates.bootstrap": ["Using the previously verified built-in rates", "使用此前核验的内置费率", "使用先前核驗的內建費率", "Используются ранее проверенные тарифы"],
   "quota.editPlanLimits": ["Edit limits & policy", "编辑上限与策略", "編輯上限與策略", "Изменить лимиты и политику"],
+  "quota.connectionUnbound": ["Configured · pending quota binding", "已配置凭证 · 待绑定额度", "已設定憑證 · 待綁定額度", "Настроено · ожидает привязки квоты"],
+  "quota.bindAndEnable": ["Bind & enable quota", "绑定并启用额度", "綁定並啟用額度", "Привязать и включить квоту"],
+  "quota.readyToBindHelp": ["An upstream connection is already configured. Click \"Bind & enable quota\" to verify its package/balance and activate quota control.", "已检测到已配置的上游连接，点击「绑定并启用额度」读取套餐/余额并启用额度控制。", "已偵測到已設定的上游連線，點擊「綁定並啟用額度」讀取方案/餘額並啟用額度控制。", "Подключение уже настроено. Нажмите «Привязать и включить квоту» для проверки тарифа и включения квот."],
+  "quota.codexBudgetRequired": ["OAuth connection is ready. Click \"Edit limits & policy\" to set a weekly Credits budget and enable quota control.", "OAuth 连接已就绪，请点击「编辑上限与策略」设置每周预算（Credits）以启用额度控制。", "OAuth 連線已就緒，請點擊「編輯上限與策略」設定每週預算（Credits）以啟用額度控制。", "Подключение OAuth готово. Нажмите «Изменить лимиты и политику», чтобы задать недельный бюджет Credits."],
   "quota.planSummaryTitle": ["Plan & policy", "套餐与策略", "方案與策略", "Тариф и политика"],
   "quota.allocationAndUsage": ["Allocation & usage", "额度与当期已用", "額度與當期已用", "Лимит и расход"],
   "quota.allocated": ["Allocated", "已分配", "已分配", "Выделено"],
@@ -612,6 +616,22 @@ function ManagedClientTable({provider, clients, onEdit, checked, toggle, canSele
       }))));
 }
 
+function resolveQuotaConnection(provider, data) {
+  const configuredList = data?.configured_connections || [];
+  const selectedConn = configuredList.find(c => c.selected);
+  const availableConn = configuredList.find(c => !c.disabled);
+  const hasCatalogConn = Boolean(provider?.entries?.some(entry => !entry.disabled && entry.connections?.some(Boolean)));
+  const isBound = Boolean(provider?.connectionId || data?.policy?.["account-id"]);
+  const connectionDisplay = isBound
+    ? (selectedConn?.label || provider?.connectionId || data?.policy?.["account-id"] || data?.upstream?.account_id)
+    : availableConn
+      ? availableConn.label + " · " + consoleText("quota.connectionUnbound")
+      : hasCatalogConn
+        ? (provider?.name || provider?.id) + " · " + consoleText("quota.connectionUnbound")
+        : consoleText("quota.not_provided");
+  return {configuredList, selectedConn, availableConn, hasCatalogConn, isBound, connectionDisplay};
+}
+
 function PanelManagedQuotaPage() {
   const create = y.createElement;
   useConsoleLocale();
@@ -628,12 +648,17 @@ function PanelManagedQuotaPage() {
   const [includeDisabled, setIncludeDisabled] = y.useState(false);
   const [showBulk, setShowBulk] = y.useState(false);
   const [policySheetOpen, setPolicySheetOpen] = y.useState(false);
+  const [refreshingUpstream, setRefreshingUpstream] = y.useState(false);
+  const [upstreamNotice, setUpstreamNotice] = y.useState(null);
   const sheetOpener = y.useRef(null);
+  const activeProviderRef = y.useRef("");
   function clearSelection() {setChecked(new Set()); setShowBulk(false);}
   const providers = catalog.providers;
   const item = selection.provider ? providers.find(provider => provider.id === selection.provider) : providers[0];
   const providerID = item?.id || "";
+  activeProviderRef.current = providerID;
   const carriedClients = location.state?.quotaClients;
+  y.useEffect(() => {setUpstreamNotice(null);}, [providerID]);
   y.useEffect(() => {
     setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false);
     if (providerID && providerID === selection.provider && selection.view === "users" && Array.isArray(carriedClients)) {
@@ -687,13 +712,50 @@ function PanelManagedQuotaPage() {
   const kind = provider ? quotaProviderKind(provider) : "";
   const modeLabel = kind === "codex" ? consoleText("quota.local_allocation") :
     kind === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan");
-  const boundConnection = provider?.connectionId || state.data?.policy?.["account-id"] || state.data?.upstream?.account_id || "";
+  const {availableConn, hasCatalogConn, isBound, connectionDisplay} = resolveQuotaConnection(provider, state.data);
+  const needsBind = Boolean(state.data && !state.data.active && !isBound && (availableConn || hasCatalogConn));
+  const codexNeedsBudget = Boolean(state.data && !state.data.active && kind === "codex" && isBound && (quotaNano(state.data.policy?.["weekly-credits"] ?? "0") ?? 0n) <= 0n);
+  async function refreshQuota() {
+    if (!provider || !isBound) {
+      refresh();
+      return;
+    }
+    if (refreshingUpstream) return;
+    const targetID = provider.id;
+    setRefreshingUpstream(true);
+    setUpstreamNotice(null);
+    try {
+      const res = await op.post("/provider-quota-policies/" + encodeURIComponent(targetID) + "/setup", {operation: "refresh-upstream"});
+      if (activeProviderRef.current === targetID) {
+        if (res?.refreshed === false) {
+          setUpstreamNotice({tone: "warning", message: res.refresh_error || consoleText("quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection")});
+        } else if (res?.refreshed === true) {
+          setUpstreamNotice(null);
+        }
+      }
+      await refreshAndNotify();
+      void catalog.refresh();
+    } catch (err) {
+      if (activeProviderRef.current === targetID) {
+        setUpstreamNotice({tone: "error", message: err?.data?.error || err?.response?.data?.error || err?.message || consoleText("quota.readFailed")});
+      }
+    } finally {
+      setRefreshingUpstream(false);
+    }
+  }
   const policyBrief = state.data && provider?.fields?.length ?
     provider.fields.map(([field, , label]) => state.data.policy?.[field] != null ? label + ": " + quotaPretty(state.data.policy[field]) + " " + provider.unit : null).filter(Boolean).join(" · ") : "";
   const summaryAlerts = [];
+  if (upstreamNotice?.message) {
+    summaryAlerts.push(create("div", {key: "upstream-refresh", className: "console-status", "data-tone": upstreamNotice.tone === "warning" ? "warning" : "error", role: "status"}, upstreamNotice.message));
+  }
   if (state.data && !state.data.active) {
-    summaryAlerts.push(create("div", {key: "inactive", className: "console-status", "data-tone": "warning", role: "status"},
-      quotaMessage(Object.keys(state.data.policy || {}).length ? state.data.reason : "quota policy is not configured", state.data.reason_code)));
+    const inactiveMessage = needsBind
+      ? consoleText("quota.readyToBindHelp")
+      : codexNeedsBudget
+        ? consoleText("quota.codexBudgetRequired")
+        : quotaMessage(Object.keys(state.data.policy || {}).length ? state.data.reason : "quota policy is not configured", state.data.reason_code);
+    summaryAlerts.push(create("div", {key: "inactive", className: "console-status", "data-tone": "warning", role: "status"}, inactiveMessage));
   }
   if (state.data?.assessment?.warnings?.length) {
     summaryAlerts.push(create(ProviderQuotaWarnings, {key: "warnings", provider, warnings: state.data.assessment.warnings}));
@@ -732,14 +794,14 @@ function PanelManagedQuotaPage() {
             statusLabel: state.data.active ? consoleText("quota.card.active") : consoleText("quota.card.pending"),
             statusTone: state.data.active ? "success" : "warning",
             modeLabel,
-            connectionLabel: boundConnection || consoleText("quota.not_provided"),
+            connectionLabel: connectionDisplay,
             connectionTo: kind === "codex" ? "/auth-files?setup=codex" : "/ai-providers",
             policySummary: policyBrief,
             actions: create(y.Fragment, null,
-              create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected}),
+              create(PanelRefresh, {onClick: refreshQuota, disabled: refreshingUpstream || state.pending || catalog.pending || !connected}),
               create("button", {type: "button", className: "console-primary", disabled: !connected,
                 onClick: event => {sheetOpener.current = event.currentTarget; setPolicySheetOpen(true);}},
-                consoleText("quota.editPlanLimits"))),
+                consoleText(needsBind ? "quota.bindAndEnable" : "quota.editPlanLimits"))),
             alert: summaryAlerts.length ? summaryAlerts : null
           }),
           create(ManagedQuotaSummary, {provider, state: state.data}),
@@ -863,6 +925,8 @@ function QuotaDetailCard({title, badge, badgeTone, rows, reason}) {
 }
 
 function quotaLocalCards(provider, state) {
+  const conn = resolveQuotaConnection(provider, state);
+  const connectionValue = conn.isBound || conn.availableConn || conn.hasCatalogConn ? conn.connectionDisplay : (state.upstream?.account_id || consoleText("quota.not_provided"));
   return provider.fields.map(([field, , title]) => {
     const allocated = (state.clients || []).reduce((sum, client) => sum + (quotaNano(client.policy?.[field]) ?? 0n), 0n);
     const configured = quotaProviderKind(provider) === "deepseek" ? quotaDecimal(allocated) : state.policy?.[field];
@@ -873,7 +937,7 @@ function quotaLocalCards(provider, state) {
     return {key: field, title, reason: !state.active && state.reason ? quotaMessage(state.reason, state.reason_code) : null,
       rows: [
         {id: "provider", label: "quota.card.provider", value: provider.name || provider.id},
-        {id: "connection", label: "quota.card.connection", value: provider.connectionId || state.policy?.["account-id"] || state.upstream?.account_id || consoleText("quota.not_provided")},
+        {id: "connection", label: "quota.card.connection", value: connectionValue},
         {id: "status", label: "quota.card.status", value: consoleText(state.active === true ? "quota.card.active" : "quota.card.pending"), tone: state.active === true ? "success" : "warning"},
         {id: "upstream", label: "quota.card.upstream", value: state.assessment?.upstream_verified === false ? consoleText("quota.not_provided") : quotaCardUpstream(provider, field, state.upstream, assessed)},
         {id: "limit", label: "quota.card.local", value: quotaCardAmount(configured, provider.unit)},
@@ -1110,10 +1174,10 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
   const [errors, setErrors] = y.useState({});
   const [notice, setNotice] = y.useState(null);
   const [saving, setSaving] = y.useState(false);
-  const sequence = y.useRef(0), selected = y.useRef(""), revision = y.useRef(state.revision), initialized = y.useRef("");
+  const sequence = y.useRef(0), selected = y.useRef(""), revision = y.useRef(state.revision), initialized = y.useRef(""), autoPreviewed = y.useRef("");
   const unavailable = y.useRef(false);
   const scope = y.useRef(provider.id);
-  if (scope.current !== provider.id) {scope.current = provider.id; sequence.current++; selected.current = "";}
+  if (scope.current !== provider.id) {scope.current = provider.id; sequence.current++; selected.current = ""; autoPreviewed.current = "";}
   unavailable.current = disabled || saving;
   useConsoleReadNotice(sources.error, "quota.readFailed");
   const connections = sources.data?.connections || [];
@@ -1136,6 +1200,13 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
     if (!codexQuotaSnapshot(state, sources.data?.selected_connection_id, connectionID)) void readPackage(true);
     return () => {sequence.current++;};
   }, [manualBudget, connectionID, provider.id, disabled, connection?.disabled]);
+  y.useEffect(() => {
+    if (!inSheet || manualBudget || !connectionID || disabled || !connection || connection.disabled || preview.status !== "idle") return;
+    const autoKey = provider.id + ":" + connectionID;
+    if (autoPreviewed.current === autoKey) return;
+    autoPreviewed.current = autoKey;
+    void readPackage(true);
+  }, [inSheet, manualBudget, connectionID, provider.id, disabled, Boolean(connection), connection?.disabled, preview.status]);
   async function readPackage(automatic = false) {
     automatic = automatic === true;
     if (!connection || connection.disabled || unavailable.current) return;
@@ -1163,7 +1234,7 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
       if (request !== sequence.current || selected.current !== id || scope.current !== providerID) return;
       if (!automatic) consoleNotify("quota.readFailed", {}, "error");
       setPreview({status: "error", data: null});
-      if (!automatic) setNotice({error: true, key: manualBudget ? "quota.could_not_refresh_upstream_status_you_can_still_save_the_weekly_budget" : "quota.could_not_read_the_package_check_the_upstream_connection_and_retry", detail: error?.data?.error || error?.response?.data?.error || error?.message});
+      if (!automatic || !manualBudget) setNotice({error: true, key: manualBudget ? "quota.could_not_refresh_upstream_status_you_can_still_save_the_weekly_budget" : "quota.could_not_read_the_package_check_the_upstream_connection_and_retry", detail: error?.data?.error || error?.response?.data?.error || error?.message});
     }
   }
   const matches = preview.status === "ready" && preview.data?.connection_id === connectionID;

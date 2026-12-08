@@ -577,3 +577,243 @@ func TestGLMModelAccessHasSingleEditableIntentAndRateFallback(t *testing.T) {
 		t.Fatalf("GLM model access failed: %v\n%s", err, output)
 	}
 }
+
+func TestManagedQuotaUXBindingAndUpstreamRefresh(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is unavailable for embedded JavaScript interaction checks")
+	}
+	fixture := `
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const hooks = []; let index = 0;
+let effects = [];
+const blank = new Proxy({}, {get: () => ''});
+const posts = [];
+let postImpl = async () => ({refreshed: true});
+let policyRefreshCount = 0, catalogRefreshCount = 0;
+let currentData = {};
+const providers = [
+  {id: 'deepseek', kind: 'deepseek', tab: 'DeepSeek', name: 'DeepSeek', icon: 'D', unit: 'CNY',
+    fields: [['limit-cny', 'limit-cny', 'quota.lifetime_limit_cny']], entries: [{disabled: false, connections: [true]}]},
+  {id: 'codex-pool-business', kind: 'codex', tab: 'codex', name: 'Codex Business', icon: 'C', unit: 'Credits',
+    connectionId: 'codex-biz.json', fields: [['weekly-credits', 'weekly-credits', 'quota.weekly_limit_credits']], entries: []}
+];
+const context = {
+  Intl, URLSearchParams, BigInt, Date, Set, Map, console,
+  window: {location: {hash: '#/quota?provider=deepseek&view=overall'}, dispatchEvent(){}},
+  CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
+  dr: () => ({search: context.window.location.hash.split('?')[1] ?? ''}),
+  mr: () => path => { context.window.location.hash = '#' + path; },
+  Om: fn => fn({connectionStatus: 'connected'}),
+  ng(){}, Yi: 'link', E9: blank, eN: blank, PN: blank, tN: blank,
+  historyStamp: value => value || '—',
+  op: {
+    post: async (path, body) => {
+      posts.push({path, body});
+      return postImpl(path, body);
+    }
+  },
+  y: {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) {
+      const key = index++;
+      if (!(key in hooks)) hooks[key] = typeof initial === 'function' ? initial() : initial;
+      return [hooks[key], value => { hooks[key] = typeof value === 'function' ? value(hooks[key]) : value; }];
+    },
+    useRef(value) { const key = index++; return hooks[key] ?? (hooks[key] = {current: value}); },
+    useEffect(fn, deps) {
+      const key = index++;
+      const prev = hooks[key];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]));
+      hooks[key] = deps;
+      if (changed) effects.push(fn);
+    },
+    useCallback: fn => fn
+  }
+};
+vm.createContext(context);
+const rows = {};
+context.consoleRegisterRows = entries => Object.assign(rows, entries);
+context.consoleText = (key, params={}) => (rows[key]?.[1] ?? key).replace(/{{(\w+)}}/g, (_, name) => params[name] ?? '');
+context.consoleLocale = context.useConsoleLocale = () => 'zh-CN';
+context.consoleNumber = value => new Intl.NumberFormat('zh-CN').format(value);
+context.consoleNotify = () => {};
+context.useConsoleReadNotice = () => {};
+for (const file of ['quota_locale.js', 'quota_bulk_panel.js', 'provider_catalog.js']) {
+  vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+}
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);
+vm.runInContext('useProviderCatalog = () => ({providers: fixtureProviders, runtime: {}, pending: false, error: false, refresh: () => { fixtureCatalogRefresh(); }});',
+  Object.assign(context, {fixtureProviders: providers, fixtureCatalogRefresh: () => { catalogRefreshCount++; }}));
+vm.runInContext('usePanelRead = (path) => ({pending: false, error: false, refresh: async () => { fixturePolicyRefresh(); return fixtureData(); }, data: fixtureData()});',
+  Object.assign(context, {fixtureData: () => currentData, fixturePolicyRefresh: () => { policyRefreshCount++; }}));
+
+function expand(value) {
+  if (Array.isArray(value)) return value.flatMap(expand);
+  if (!value || typeof value !== 'object') return value;
+  if (typeof value.type === 'function' && ['QuotaSummaryBar', 'PanelRefresh', 'ManagedQuotaSummary', 'QuotaCards', 'QuotaDetailCard', 'PanelSection', 'PanelNote'].includes(value.type.name)) {
+    return expand(value.type(value.props));
+  }
+  return {...value, props: {...value.props, children: expand(value.props?.children)}};
+}
+function walk(node) {
+  if (Array.isArray(node)) return node.flatMap(walk);
+  if (!node || typeof node !== 'object') return [];
+  return [node, ...walk(node.props?.children)];
+}
+function text(node) {
+  if (Array.isArray(node)) return node.map(text).join('');
+  return node && typeof node === 'object' ? text(node.props?.children) : node == null ? '' : String(node);
+}
+function renderPage() {
+  index = 0; effects = [];
+  const tree = vm.runInContext('PanelManagedQuotaPage()', context);
+  const pending = effects; effects = [];
+  for (const fn of pending) fn();
+  return tree;
+}
+
+(async () => {
+  // 1. Unbound DeepSeek with configured_connections must show connection label + unbound suffix (NOT 未提供) and 绑定并启用额度 CTA.
+  currentData = {
+    provider: 'deepseek',
+    revision: 'r1',
+    active: false,
+    policy: {},
+    configured_connections: [
+      {id: 'openai-compatible:deepseek:0', label: 'DeepSeek 主账号', models: ['deepseek-chat'], disabled: false, selected: false}
+    ],
+    clients: [],
+    summary: {},
+    upstream: {}
+  };
+  let tree = renderPage();
+  let summaryNode = walk(tree).find(n => n.type?.name === 'QuotaSummaryBar');
+  assert.ok(summaryNode, 'QuotaSummaryBar must render for DeepSeek');
+  assert.equal(summaryNode.props.connectionLabel, 'DeepSeek 主账号 · 已配置凭证 · 待绑定额度');
+  assert.ok(!summaryNode.props.connectionLabel.includes('未提供'), 'configured DeepSeek must never display 未提供');
+  const expandedSummary = expand(summaryNode);
+  const summaryButtons = walk(expandedSummary).filter(n => n.type === 'button');
+  assert.deepEqual(summaryButtons.map(b => text(b)), ['刷新额度', '绑定并启用额度']);
+  assert.ok(text(expandedSummary).includes('已检测到已配置的上游连接，点击「绑定并启用额度」读取套餐/余额并启用额度控制。'));
+  const expandedPage = expand(tree);
+  const connRow = walk(expandedPage).find(n => n.props?.['data-quota-row'] === 'connection');
+  assert.ok(text(connRow).includes('DeepSeek 主账号 · 已配置凭证 · 待绑定额度'));
+
+  // Clicking 刷新额度 when unbound reloads policy/catalog without calling refresh-upstream.
+  await summaryButtons[0].props.onClick();
+  assert.equal(posts.length, 0, 'unbound provider refresh must not post refresh-upstream');
+  assert.equal(policyRefreshCount, 1);
+  assert.equal(catalogRefreshCount, 1);
+
+  // Fallback to catalog connection when configured_connections is empty.
+  currentData = {...currentData, configured_connections: []};
+  tree = renderPage();
+  summaryNode = walk(tree).find(n => n.type?.name === 'QuotaSummaryBar');
+  assert.equal(summaryNode.props.connectionLabel, 'DeepSeek · 已配置凭证 · 待绑定额度');
+
+  // 2. Bound Codex with unset weekly budget shows codexBudgetRequired guidance and runs live refresh-upstream.
+  context.window.location.hash = '#/quota?provider=codex-pool-business&view=overall';
+  currentData = {
+    provider: 'codex-pool-business',
+    revision: 'r2',
+    active: false,
+    policy: {'account-id': 'codex-biz.json'},
+    configured_connections: [
+      {id: 'codex-biz.json', label: 'business@example.com', models: ['gpt-5'], disabled: false, selected: true}
+    ],
+    clients: [],
+    summary: {},
+    upstream: {}
+  };
+  tree = renderPage();
+  summaryNode = walk(tree).find(n => n.type?.name === 'QuotaSummaryBar');
+  assert.equal(summaryNode.props.connectionLabel, 'business@example.com');
+  let expandedCodex = expand(summaryNode);
+  let codexButtons = walk(expandedCodex).filter(n => n.type === 'button');
+  assert.deepEqual(codexButtons.map(b => text(b)), ['刷新额度', '编辑上限与策略']);
+  assert.ok(text(expandedCodex).includes('OAuth 连接已就绪，请点击「编辑上限与策略」设置每周预算（Credits）以启用额度控制。'));
+
+  // Clicking 刷新额度 on a bound provider posts {operation: "refresh-upstream"} and surfaces refresh_error inline.
+  postImpl = async () => ({refreshed: false, refresh_error: 'upstream 401 invalid token'});
+  await codexButtons[0].props.onClick();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, '/provider-quota-policies/codex-pool-business/setup');
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[0].body)), {operation: 'refresh-upstream'});
+  tree = renderPage();
+  assert.ok(text(expand(walk(tree).find(n => n.type?.name === 'QuotaSummaryBar'))).includes('upstream 401 invalid token'));
+
+  // Successful refresh clears the upstream notice.
+  postImpl = async () => ({refreshed: true});
+  codexButtons = walk(expand(walk(tree).find(n => n.type?.name === 'QuotaSummaryBar'))).filter(n => n.type === 'button');
+  await codexButtons[0].props.onClick();
+  tree = renderPage();
+  assert.ok(!text(expand(walk(tree).find(n => n.type?.name === 'QuotaSummaryBar'))).includes('upstream 401 invalid token'));
+
+  // Request throw surfaces error inline, and switching providers clears upstreamNotice.
+  postImpl = async () => { throw {data: {error: 'upstream gateway 502'}}; };
+  codexButtons = walk(expand(walk(tree).find(n => n.type?.name === 'QuotaSummaryBar'))).filter(n => n.type === 'button');
+  await codexButtons[0].props.onClick();
+  tree = renderPage();
+  assert.ok(text(expand(walk(tree).find(n => n.type?.name === 'QuotaSummaryBar'))).includes('upstream gateway 502'));
+  context.window.location.hash = '#/quota?provider=deepseek&view=overall';
+  currentData = {provider: 'deepseek', revision: 'r1', active: false, policy: {}, configured_connections: [], clients: [], summary: {}, upstream: {}};
+  renderPage(); // runs providerID change effect to reset upstreamNotice
+  tree = renderPage();
+  assert.ok(!text(expand(walk(tree).find(n => n.type?.name === 'QuotaSummaryBar'))).includes('upstream gateway 502'));
+
+  // 3. ManagedPolicyEditor auto-previews once when opened inSheet for DeepSeek (non-Codex).
+  hooks.length = 0; index = 0; posts.length = 0;
+  postImpl = async (path, body) => ({
+    connection_id: body.connection_id,
+    verified: true,
+    allowed: true,
+    capacity: {'balance-cny': '88.5', 'limit-cny': '88.5'},
+    observed_at: new Date().toISOString()
+  });
+  currentData = {
+    selected_connection_id: '',
+    connections: [{id: 'ds-conn-1', label: 'DeepSeek 主账号', models: ['deepseek-chat'], disabled: false}]
+  };
+  context.editorProps = {
+    provider: providers[0],
+    state: {revision: 'r1', policy: {}},
+    refresh: async () => {},
+    disabled: false,
+    inSheet: true,
+    onClose: () => {}
+  };
+  function renderEditor() {
+    index = 0; effects = [];
+    const out = vm.runInContext('ManagedPolicyEditor(editorProps)', context);
+    const pending = effects; effects = [];
+    for (const fn of pending) fn();
+    return out;
+  }
+  renderEditor(); // initial render selects ds-conn-1 via useEffect
+  renderEditor(); // next render has connectionID='ds-conn-1' and auto-triggers preview
+  await new Promise(setImmediate);
+  const editorTree = renderEditor();
+  const previewCalls = posts.filter(p => p.path === '/provider-quota-policies/deepseek/preview');
+  assert.equal(previewCalls.length, 1, 'opening sheet for DeepSeek must auto-preview once');
+  assert.equal(previewCalls[0].body.connection_id, 'ds-conn-1');
+  const saveButton = walk(editorTree).find(n => n.type === 'button' && n.props.type === 'submit');
+  assert.equal(saveButton.props.disabled, false, 'auto-preview must make Save immediately clickable in one click');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "quota-ux-binding-refresh.cjs")
+	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("client_quota_panel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(node, path, script).CombinedOutput(); err != nil {
+		t.Fatalf("quota UX binding & refresh interaction failed: %v\n%s", err, output)
+	}
+}
