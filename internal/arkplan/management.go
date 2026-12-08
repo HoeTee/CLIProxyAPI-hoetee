@@ -45,8 +45,8 @@ func readObservation(ctx context.Context, client *http.Client, ak, sk string) (O
 	if err := managementCall(ctx, client, ak, sk, "GetAFPUsage", `{}`, collected, &windows); err != nil {
 		return Observation{}, err
 	}
-	if windows.PlanType != o.Tier {
-		return Observation{}, errors.New("GetPersonalPlan and GetAFPUsage returned different plan tiers")
+	if !strings.EqualFold(strings.TrimSpace(windows.PlanType), o.Tier) {
+		return Observation{}, fmt.Errorf("GetPersonalPlan (%q) and GetAFPUsage (%q) returned different plan tiers", o.Tier, windows.PlanType)
 	}
 	o.Daily, o.Monthly, o.Weekly, o.FiveHour = windows.AFPDaily, windows.AFPMonthly, windows.AFPWeekly, windows.AFPFiveHour
 	return o, nil

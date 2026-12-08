@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -326,6 +328,46 @@ func TestQuotaStatusAcceptsEveryPersonalTier(t *testing.T) {
 		renewal := runtime.observations[key].nextRefresh(settings.ttl()).Sub(now)
 		if expected == "fresh" && renewal != 5*time.Minute-30*time.Second || expected != "fresh" && renewal != refreshBackoff {
 			t.Errorf("tier %s scheduled renewal after %s", tier, renewal)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReadObservationMatchesCaseInsensitiveAFPPlanType(t *testing.T) {
+	now := time.Now().UTC()
+	endTime := now.Add(24 * time.Hour).Format(time.RFC3339)
+	subMs, resetMs := now.Add(-time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli()
+	makeClient := func(afpPlanType string) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			action := r.URL.Query().Get("Action")
+			var body string
+			switch action {
+			case "GetPersonalPlan":
+				body = fmt.Sprintf(`{"Result":{"PlanType":"Large","Status":"Running","EndTime":%q}}`, endTime)
+			case "GetAFPUsage":
+				body = fmt.Sprintf(`{"Result":{"PlanType":%q,"AFPDaily":{"Quota":125000,"Used":0,"SubscribeTime":%d,"ResetTime":%d},"AFPMonthly":{"Quota":250000,"Used":815.4083,"SubscribeTime":%d,"ResetTime":%d}}}`,
+					afpPlanType, subMs, resetMs, subMs, resetMs)
+			default:
+				t.Fatalf("unexpected management action %q", action)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+	}
+
+	obs, err := readObservation(context.Background(), makeClient("large"), "test-ak", "test-sk")
+	if err != nil {
+		t.Fatalf("lowercase GetAFPUsage PlanType failed: %v", err)
+	}
+	if obs.Tier != "Large" || obs.Daily == nil || obs.Monthly == nil || obs.Monthly.Used.String() != "815.4083" {
+		t.Fatalf("unexpected observation: %+v", obs)
+	}
+
+	for _, bad := range []string{"medium", ""} {
+		if _, err := readObservation(context.Background(), makeClient(bad), "test-ak", "test-sk"); err == nil {
+			t.Fatalf("mismatched GetAFPUsage PlanType %q was accepted", bad)
 		}
 	}
 }
