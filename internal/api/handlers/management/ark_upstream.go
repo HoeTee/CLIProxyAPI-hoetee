@@ -732,6 +732,92 @@ func (h *Handler) probeArkChat(c *gin.Context, cfg *config.Config, entry *config
 	c.JSON(http.StatusOK, result)
 }
 
+// arkDiscoveredModel describes one official Ark model and the operations it supports.
+type arkDiscoveredModel struct {
+	ID         string   `json:"id"`
+	Operations []string `json:"operations"`
+}
+
+func (h *Handler) arkOfficialCatalogModelsForEntry(entry *config.OpenAICompatibility, now time.Time) []arkDiscoveredModel {
+	if entry == nil {
+		return []arkDiscoveredModel{}
+	}
+	h.mu.Lock()
+	store := h.officialRateStore
+	h.mu.Unlock()
+	return arkOfficialCatalogModels(store, entry.Protocol, now)
+}
+
+func arkOfficialCatalogModels(store *providerrates.Store, protocol string, now time.Time) []arkDiscoveredModel {
+	opsByModel := make(map[string]map[string]struct{})
+	add := func(id string, ops ...string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		set := opsByModel[id]
+		if set == nil {
+			set = make(map[string]struct{}, len(ops))
+			opsByModel[id] = set
+		}
+		for _, op := range ops {
+			if op != "" {
+				set[op] = struct{}{}
+			}
+		}
+	}
+
+	switch protocol {
+	case arkplan.EmbeddingProtocol:
+		add(arkplan.EmbeddingModel, string(config.OperationEmbeddings), string(config.OperationMultimodalEmbeddings))
+		if store != nil {
+			if rate, ok := store.ArkEmbeddingRateAt(now); ok {
+				add(rate.Model, string(config.OperationEmbeddings), string(config.OperationMultimodalEmbeddings))
+			}
+		}
+	case arkplan.Protocol:
+		if store != nil {
+			modalityRates := store.ArkModalityRatesAt(now)
+			for _, row := range modalityRates.Chat {
+				add(row.Model, string(config.OperationChat))
+			}
+			for _, row := range modalityRates.Image {
+				add(row.Model, string(config.OperationImageGeneration))
+			}
+			for _, row := range modalityRates.Embedding {
+				add(row.Model, string(config.OperationEmbeddings), string(config.OperationMultimodalEmbeddings))
+			}
+			for _, row := range modalityRates.Video {
+				add(row.Model, string(config.OperationVideoGeneration))
+			}
+			for _, row := range modalityRates.Audio {
+				if strings.Contains(strings.ToLower(row.Model), "asr") || row.Basis == "per_hour" {
+					add(row.Model, string(config.OperationTranscription), string(config.OperationRealtimeAudio))
+				} else {
+					add(row.Model, string(config.OperationSpeech))
+				}
+			}
+		}
+	}
+
+	models := make([]arkDiscoveredModel, 0, len(opsByModel))
+	for id, opSet := range opsByModel {
+		ops := make([]string, 0, len(opSet))
+		for op := range opSet {
+			ops = append(ops, op)
+		}
+		slices.Sort(ops)
+		models = append(models, arkDiscoveredModel{
+			ID:         id,
+			Operations: ops,
+		})
+	}
+	slices.SortFunc(models, func(a, b arkDiscoveredModel) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	return models
+}
+
 func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
 	var input arkProbeInput
 	if c.ShouldBindJSON(&input) != nil {
@@ -745,6 +831,7 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 	method, path := http.MethodGet, "/models"
 	var body []byte
 	isImage := c.Param("operation") == "image-generation"
+	var officialModels []arkDiscoveredModel
 	if isImage {
 		if !checkArkProbeModel(c, entry, input.Model, input.ModelAlias, config.OperationImageGeneration, false) {
 			return
@@ -756,6 +843,8 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 			return
 		}
 		method, path = http.MethodPost, "/images/generations"
+	} else {
+		officialModels = h.arkOfficialCatalogModelsForEntry(entry, time.Now())
 	}
 	ctx := c.Request.Context()
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(entry.BaseURL, "/")+path, bytes.NewReader(body))
@@ -768,12 +857,19 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 	req.GetBody = nil
 	resp, err := client.Do(req)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"state": "network_error"})
+		out := gin.H{"state": "network_error"}
+		if !isImage {
+			out["official_models"] = officialModels
+		}
+		c.JSON(http.StatusOK, out)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	state := "upstream_error"
 	result := gin.H{"status": resp.StatusCode}
+	if !isImage {
+		result["official_models"] = officialModels
+	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		state = "authentication_error"
