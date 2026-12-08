@@ -194,6 +194,56 @@ func TestBusinessRatesIgnoreOtherProductTables(t *testing.T) {
 	}
 }
 
+func TestBusinessRatesUsuallyFastModeWording(t *testing.T) {
+	page := `<h1>ChatGPT Work and Codex</h1>` + ordinaryTable +
+		`<h2>Notes</h2><p>Fast mode: When using credits, Fast mode is usually charged at 2× the Standard rate for the same model. Supported models include GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra, GPT-6.1 Sol, GPT-6 Astra, GPT-6 Sol, and GPT-6 Luna, where available.</p>`
+	doc, err := readDocument(CodexBusiness, []byte(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rates, err := parseCodex(CodexBusiness, doc)
+	if err != nil {
+		t.Fatalf("parseCodex failed on updated business Fast mode wording: %v", err)
+	}
+	for _, model := range []string{"gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-luna"} {
+		price, ok := rates[model+":fast"]
+		if !ok || price.Multiplier != "2" {
+			t.Fatalf("missing or wrong fast price for %s: ok=%v price=%+v", model, ok, price)
+		}
+	}
+}
+
+func TestCodexFallbackDoesNotDuplicateIdenticalError(t *testing.T) {
+	t.Setenv("DEEPSEEK_EXTRACTOR_API_KEY", "environment-test-key")
+	t.Setenv("DEEPSEEK_EXTRACTOR_MODEL", "fixture-model")
+
+	page := `<h1>ChatGPT Work and Codex</h1>` + ordinaryTable
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case officialURLs[CodexBusiness]:
+			return testResponse(req, http.StatusOK, page), nil
+		case extractionURL:
+			payload := `{"choices":[{"finish_reason":"stop","message":{"content":"{\"table\":0,\"model\":0,\"input\":1,\"cached\":2,\"output\":3}"}}]}`
+			return testResponse(req, http.StatusOK, payload), nil
+		default:
+			return nil, fmt.Errorf("unexpected test URL: %s", req.URL)
+		}
+	})}
+
+	snapshot, errSync := store.Sync(t.Context(), CodexBusiness, client)
+	if errSync == nil {
+		t.Fatal("expected sync to fail when Fast mode multipliers are missing")
+	}
+	const want = "official Codex Fast credit multipliers could not be verified"
+	if errSync.Error() != want || snapshot.LastError != want {
+		t.Fatalf("error = %q (snapshot.LastError = %q), want %q", errSync.Error(), snapshot.LastError, want)
+	}
+}
+
 func TestDeepSeekSnapshotKeepsPeakScheduleAndCalendar(t *testing.T) {
 	page := `<p>北京时间周一至周五（不含中国法定节假日）9:00 - 12:00、14:00 - 18:00 为高峰时段。</p><table>
 <tr><th>模型</th><th>deepseek-flash<sup>(1)</sup></th><th>deepseek-v4-pro</th></tr>

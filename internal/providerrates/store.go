@@ -338,6 +338,9 @@ func (s *Store) extractCodex(ctx context.Context, client *http.Client, profile s
 	}
 	prices, errExtract := extractCodex(ctx, client, profile, doc, apiKey, model)
 	if errExtract != nil {
+		if errExtract.Error() == parseErr.Error() {
+			return nil, parseErr
+		}
 		return nil, fmt.Errorf("%v (%v)", parseErr, errExtract)
 	}
 	return prices, nil

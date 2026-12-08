@@ -22,7 +22,7 @@ type sourceDocument struct {
 var codexTextModel = regexp.MustCompile(`^gpt-[0-9]+(?:\.[0-9]+)?(?:-[a-z0-9]+)*$`)
 var deepSeekModel = regexp.MustCompile(`^deepseek-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 var decimal = regexp.MustCompile(`^(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?$`)
-var businessFast = regexp.MustCompile(`(?i)Fast mode: When using credits, Fast mode is charged at ([0-9]+(?:\.[0-9]+)?)\s*[x×] the Standard rate for the same model\. Supported models include ([^.;]+(?:\.[0-9][^.;]*)*)`)
+var businessFast = regexp.MustCompile(`(?i)Fast mode: When using credits, Fast mode is (?:usually\s+)?charged at ([0-9]+(?:\.[0-9]+)?)\s*[x×] the Standard rate for the same model\. Supported models include ([^.;]+(?:\.[0-9][^.;]*)*)`)
 var codexNameInText = regexp.MustCompile(`(?i)GPT-[0-9]+(?:\.[0-9]+)? [a-z0-9]+`)
 var officialVersion = regexp.MustCompile(`^official-[a-f0-9]{64}$`)
 var sha256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
