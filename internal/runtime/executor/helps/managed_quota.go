@@ -83,6 +83,35 @@ func CloseManagedQuotaLedgers() error {
 	}
 	return all
 }
+
+type billingSequenceReader interface {
+	BillingSequence() uint64
+	BillingIncomplete() bool
+}
+
+func replayManagedBilling(j *quotameter.Journal, r interface {
+	RecordBilling(quotameter.AttemptSnapshot) error
+}) {
+	if j == nil || r == nil {
+		return
+	}
+	var minSeq uint64
+	if sr, ok := r.(billingSequenceReader); ok && !sr.BillingIncomplete() && sr.BillingSequence() > 0 {
+		minSeq = sr.BillingSequence()
+	}
+	if err := j.ReplaySnapshotsAfter(minSeq, func(a quotameter.AttemptSnapshot) error {
+		if a.State == "binding" {
+			return nil
+		}
+		if errReplay := r.RecordBilling(a); errReplay != nil {
+			log.WithError(errReplay).Error("quota billing projection replay failed")
+		}
+		return nil
+	}); err != nil {
+		log.WithError(err).Error("quota billing projection replay failed")
+	}
+}
+
 func SetManagedBillingRecorder(r interface {
 	RecordBilling(quotameter.AttemptSnapshot) error
 }) {
@@ -96,13 +125,7 @@ func SetManagedBillingRecorder(r interface {
 	}
 	managedMeters.Unlock()
 	for _, j := range journals {
-		if r != nil {
-			for _, a := range j.Snapshots() {
-				if err := r.RecordBilling(a); err != nil {
-					log.WithError(err).Error("quota billing projection replay failed")
-				}
-			}
-		}
+		replayManagedBilling(j, r)
 	}
 }
 func ObserveManagedUpstreamState(s ManagedUpstreamState) error {
@@ -149,16 +172,7 @@ func managedJournal(path string) (*quotameter.Journal, error) {
 	managedMeters.journals[path] = &managedRuntime{j, err}
 	recorder := managedMeters.recorder
 	managedMeters.Unlock()
-	if j != nil && recorder != nil {
-		for _, a := range j.Snapshots() {
-			if a.State == "binding" {
-				continue
-			}
-			if errReplay := recorder.RecordBilling(a); errReplay != nil {
-				log.WithError(errReplay).Error("quota billing projection replay failed")
-			}
-		}
-	}
+	replayManagedBilling(j, recorder)
 	return j, err
 }
 
@@ -533,8 +547,9 @@ func (a *ManagedAttempt) observeJSON(raw []byte, terminal bool) error {
 	if !u.Exists() || u.Type == gjson.Null {
 		return nil
 	}
+	rawUsage := quotameter.SanitizeRawUsage(json.RawMessage(u.Raw))
 	a.revision++
-	if err := a.journal.Observe(a.snapshot.AttemptID, quotameter.Usage{Model: a.responseModel, Mode: "cumulative", Revision: a.revision, EventID: a.snapshot.AttemptID + ":usage", Raw: json.RawMessage(u.Raw)}, time.Now()); err != nil {
+	if err := a.journal.Observe(a.snapshot.AttemptID, quotameter.Usage{Model: a.responseModel, Mode: "cumulative", Revision: a.revision, EventID: a.snapshot.AttemptID + ":usage", Raw: rawUsage}, time.Now()); err != nil {
 		return err
 	}
 	if !terminal {
@@ -552,7 +567,7 @@ func (a *ManagedAttempt) observeJSON(raw []byte, terminal bool) error {
 			return a.journal.Pending(a.snapshot.AttemptID, "served GLM model is not allowed by the frozen policy", time.Now())
 		}
 	}
-	usage := quotameter.Usage{Model: a.responseModel, Speed: "standard", Mode: "cumulative", Complete: terminal, Tools: map[string]int64{}, Raw: json.RawMessage(u.Raw)}
+	usage := quotameter.Usage{Model: a.responseModel, Speed: "standard", Mode: "cumulative", Complete: terminal, Tools: map[string]int64{}, Raw: rawUsage}
 	if a.snapshot.Provider == "codex" {
 		tier := root.Get("response.service_tier")
 		if !tier.Exists() || tier.Type == gjson.Null {

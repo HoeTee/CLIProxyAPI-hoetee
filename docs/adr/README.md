@@ -28,5 +28,6 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0022](0022-scope-managed-codex-capabilities-to-dispatch.md) | Scope managed Codex capabilities to the selected dispatch target | Accepted | 2026-12-04 |
 | [0023](0023-validate-managed-codex-options-and-media.md) | Validate managed Codex options and media before admission | Accepted | 2026-12-04 |
 | [0024](0024-adapt-ark-agent-plan-full-modalities.md) | Adapt the Ark Agent Plan to every personal tier and modality | Accepted | 2026-12-07 |
+| [0025](0025-bound-quota-journal-memory-and-billing-snapshots.md) | Bound quota journal memory and billing snapshots | Accepted | 2026-12-08 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

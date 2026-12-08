@@ -64,7 +64,7 @@ func (j *Journal) ConfirmCodexCycle(account, pool, scope string, start, end, obs
 	}
 	c := CodexCycle{ID: start.Format(time.RFC3339), Scope: scope, Start: start, End: end, ObservedAt: observed.UTC()}
 	if !exists {
-		var latest time.Time
+		latest := j.foldedLatestCodexCycle[account+":"+pool]
 		for _, a := range j.attempts {
 			if a.Provider != "codex" || a.AccountID != account || a.PoolID != pool || a.State == "binding" {
 				continue

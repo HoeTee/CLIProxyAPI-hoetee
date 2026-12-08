@@ -176,7 +176,7 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 		}
 		clientWindows[client.ID] = w
 	}
-	for _, a := range j.Snapshots() {
+	for _, a := range j.QuotaViewEntries() {
 		if a.Provider != provider || a.AccountID != p.AccountID || a.PoolID != p.PoolID {
 			continue
 		}

@@ -1,6 +1,7 @@
 package quotameter
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,98 @@ import (
 	"strings"
 	"time"
 )
+
+const maxUnsanitizedRawUsageBytes = 4096
+
+// SanitizeRawUsage strips unrecognized keys (such as large attribution payloads)
+// from raw upstream usage JSON while preserving every billing evidence field
+// checked by invalidUsageEvidence and keeping null/malformed non-object values
+// intact for integrity and legacy replay handling.
+func SanitizeRawUsage(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		if bytes.Equal(trimmed, []byte("null")) {
+			return json.RawMessage("null")
+		}
+		if len(trimmed) > maxUnsanitizedRawUsageBytes {
+			return json.RawMessage("[]")
+		}
+		out := make(json.RawMessage, len(trimmed))
+		copy(out, trimmed)
+		return out
+	}
+	cleaned := make(map[string]json.RawMessage, 9)
+	copyBounded := func(v json.RawMessage) json.RawMessage {
+		tv := bytes.TrimSpace(v)
+		if len(tv) > maxUnsanitizedRawUsageBytes {
+			return json.RawMessage("[]")
+		}
+		out := make(json.RawMessage, len(tv))
+		copy(out, tv)
+		return out
+	}
+	for _, key := range []string{
+		"prompt_tokens",
+		"completion_tokens",
+		"input_tokens",
+		"output_tokens",
+		"prompt_cache_hit_tokens",
+		"prompt_cache_miss_tokens",
+	} {
+		if v, ok := obj[key]; ok {
+			cleaned[key] = copyBounded(v)
+		}
+	}
+	for _, detailKey := range []string{"prompt_tokens_details", "input_tokens_details"} {
+		v, ok := obj[detailKey]
+		if !ok {
+			continue
+		}
+		var detailObj map[string]json.RawMessage
+		if err := json.Unmarshal(v, &detailObj); err != nil || detailObj == nil {
+			cleaned[detailKey] = copyBounded(v)
+			continue
+		}
+		filteredDetail := make(map[string]json.RawMessage, 1)
+		if cached, hasCached := detailObj["cached_tokens"]; hasCached {
+			filteredDetail["cached_tokens"] = copyBounded(cached)
+		}
+		b, err := json.Marshal(filteredDetail)
+		if err != nil {
+			cleaned[detailKey] = json.RawMessage("[]")
+			continue
+		}
+		cleaned[detailKey] = b
+	}
+	if v, ok := obj["server_tool_use"]; ok {
+		var toolObj map[string]json.RawMessage
+		if err := json.Unmarshal(v, &toolObj); err != nil || toolObj == nil {
+			cleaned["server_tool_use"] = copyBounded(v)
+		} else if len(toolObj) > 64 {
+			cleaned["server_tool_use"] = json.RawMessage("[]")
+		} else {
+			filteredTools := make(map[string]json.RawMessage, len(toolObj))
+			for name, countRaw := range toolObj {
+				filteredTools[name] = copyBounded(countRaw)
+			}
+			b, err := json.Marshal(filteredTools)
+			if err != nil {
+				cleaned["server_tool_use"] = json.RawMessage("[]")
+			} else {
+				cleaned["server_tool_use"] = b
+			}
+		}
+	}
+	out, err := json.Marshal(cleaned)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return out
+}
 
 const ContractVersion = 2
 const CurrentRateVersion = "official-2026-11-16"

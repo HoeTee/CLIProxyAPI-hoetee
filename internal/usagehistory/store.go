@@ -234,6 +234,20 @@ func openStore(db *sql.DB) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) BillingSequence() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.billingSequence.Load()
+}
+
+func (s *Store) BillingIncomplete() bool {
+	if s == nil {
+		return false
+	}
+	return s.billingIncompleteSince.Load() != 0
+}
+
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.stop)

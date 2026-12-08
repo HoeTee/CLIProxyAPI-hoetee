@@ -250,3 +250,148 @@ func TestSummaryChargesUseHistoricalTenantAndRequestBucket(t *testing.T) {
 		t.Fatalf("comparison escaped requested tenant, unit or status: users %+v, timeline %+v", users, timeline)
 	}
 }
+
+func TestRecordBillingProjectsSlimSnapshotAndReadsLegacyBloatedRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	ctx := context.Background()
+
+	rates := quotameter.Rates{Provider: "codex", Version: quotameter.CurrentRateVersion, DispatchAt: at}
+	if err := rates.Freeze(); err != nil {
+		t.Fatal(err)
+	}
+	inTokens, cachedTokens, outTokens := int64(2000), int64(500), int64(400)
+	bloatedRaw := json.RawMessage(`{"input_tokens":2000,"output_tokens":400,"attribution":{"items":["` + strings.Repeat("x", 200*1024) + `"]}}`)
+	usageObj := quotameter.Usage{
+		Input: &inTokens, Cached: &cachedTokens, Output: &outTokens,
+		Complete: true, ToolsComplete: true, Model: "gpt-6.2-sol",
+		Mode: "cumulative", EventID: "slim-att:usage", Revision: 2, Raw: bloatedRaw,
+	}
+	charged, err := quotameter.ParseAmount("1.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := usage.BillingSnapshot{
+		ContractVersion: quotameter.ContractVersion,
+		Sequence:        5,
+		AttemptID:       "slim-att",
+		ExecutionID:     "req-slim",
+		TraceID:         "trace-slim",
+		ClientID:        "alice",
+		Provider:        "codex",
+		AccountID:       "acct",
+		PoolID:          "pool-codex",
+		Unit:            "credits",
+		State:           "settled",
+		Charged:         charged,
+		AdmittedAt:      at,
+		DispatchAt:      at,
+		BillingAt:       at,
+		UpdatedAt:       at,
+		Policy:          quotameter.Policy{Provider: "codex", AccountID: "acct", PoolID: "pool-codex", Unit: "credits", Rates: rates},
+		Usage:           &usageObj,
+		Observation:     &usageObj,
+		Components:      map[string]quotameter.Usage{"slim-att:usage": usageObj},
+		Covered:         map[string]bool{"other": true},
+	}
+	s.RecordRequest(usage.HistoryResult{ID: "req-slim", At: at, ClientID: "alice", Provider: "codex", Model: "gpt-6.2-sol", Outcome: "succeeded", StatusCode: 200})
+	if err := s.RecordBilling(snap); err != nil {
+		t.Fatal(err)
+	}
+	if s.BillingSequence() != 5 || s.BillingIncomplete() {
+		t.Fatalf("billing metadata mismatch: seq=%d incomplete=%v", s.BillingSequence(), s.BillingIncomplete())
+	}
+
+	// Verify stored snapshot stripped journal-only fields and raw_usage while keeping usage tokens and policy rates.
+	var stored string
+	if err := s.db.QueryRow(`SELECT snapshot FROM history_billing WHERE attempt_id = 'slim-att'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"attribution", `"components"`, `"covered"`, `"observation"`, `"raw_usage"`} {
+		if strings.Contains(stored, forbidden) {
+			t.Fatalf("slim snapshot persisted %s (len=%d)", forbidden, len(stored))
+		}
+	}
+	if !strings.Contains(stored, `"pool_id":"pool-codex"`) || !strings.Contains(stored, `"catalog"`) || !strings.Contains(stored, `"input_tokens":2000`) {
+		t.Fatalf("slim snapshot dropped required console fields: %s", stored)
+	}
+
+	// Directly insert a legacy bloated row (200 KB attribution x3) to simulate an unmigrated production DB.
+	legacyCharged, err := quotameter.ParseAmount("2.25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacySnap := snap
+	legacySnap.Sequence = 4
+	legacySnap.AttemptID = "legacy-bloated-att"
+	legacySnap.ExecutionID = "req-legacy"
+	legacySnap.Charged = legacyCharged
+	legacyJSON, err := json.Marshal(legacySnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(legacyJSON), "attribution") {
+		t.Fatal("legacy fixture did not contain attribution")
+	}
+	s.RecordRequest(usage.HistoryResult{ID: "req-legacy", At: at.Add(time.Second), ClientID: "alice", Provider: "codex", Model: "gpt-6.2-sol", Outcome: "succeeded", StatusCode: 200})
+	if _, err := s.db.Exec(
+		`INSERT INTO history_billing VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		legacySnap.AttemptID, legacySnap.Sequence, "live:"+legacySnap.ExecutionID, at.Add(time.Second).UnixMilli(),
+		legacySnap.ClientID, providerID(legacySnap.Provider), legacySnap.State, legacySnap.Unit, string(legacyJSON),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Summary (billingTotals) must sum both slim and legacy bloated rows accurately via SQLite json_extract.
+	f := Filter{From: at.Add(-time.Minute), To: at.Add(time.Minute), Bucket: "hour", Limit: 50}
+	summary, err := s.Summary(ctx, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTotal, _ := quotameter.ParseAmount("3.75")
+	if len(summary.Billing) != 1 || summary.Billing[0].Charged != wantTotal {
+		t.Fatalf("summary billing totals across slim+legacy = %+v, want %s", summary.Billing, wantTotal)
+	}
+	if len(summary.TenantClients) != 1 || summary.TenantClients[0].ChargedByUnit["credits"] != wantTotal {
+		t.Fatalf("tenant client totals = %+v, want %s", summary.TenantClients, wantTotal)
+	}
+
+	// Requests (attachBilling) must strip legacy bloated fields before returning row.Billing to management clients.
+	rows, err := s.Requests(ctx, f)
+	if err != nil || len(rows.Rows) != 2 {
+		t.Fatalf("requests = %+v err=%v", rows, err)
+	}
+	for _, r := range rows.Rows {
+		if len(r.Billing) != 1 {
+			t.Fatalf("row %s missing billing: %+v", r.RequestID, r.Billing)
+		}
+		b := r.Billing[0]
+		if b.Components != nil || b.Covered != nil || b.Observation != nil {
+			t.Fatalf("row %s leaked journal-only fields: %+v", r.RequestID, b)
+		}
+		if b.Usage == nil || b.Usage.Raw != nil || b.Usage.Input == nil || *b.Usage.Input != 2000 {
+			t.Fatalf("row %s usage projection mismatch: %+v", r.RequestID, b.Usage)
+		}
+		if len(b.Policy.Rates.Catalog) == 0 {
+			t.Fatalf("row %s lost policy.rates catalog needed by console", r.RequestID)
+		}
+	}
+
+	// Verify BillingSequence persists across Close/Open.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.BillingSequence() != 5 || reopened.BillingIncomplete() {
+		t.Fatalf("reopened billing state mismatch: seq=%d incomplete=%v", reopened.BillingSequence(), reopened.BillingIncomplete())
+	}
+}

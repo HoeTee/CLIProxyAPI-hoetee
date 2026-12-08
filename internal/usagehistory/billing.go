@@ -59,6 +59,21 @@ func (charges *chargedByUnit) add(unit string, charged quotameter.Amount) error 
 	return nil
 }
 
+// projectBillingSnapshot trims journal-only evidence fields from a billing
+// snapshot before storing it in SQLite or returning it to management clients,
+// while preserving structured token counts, policy rates, and billing totals.
+func projectBillingSnapshot(snapshot usage.BillingSnapshot) usage.BillingSnapshot {
+	snapshot.Components = nil
+	snapshot.Covered = nil
+	snapshot.Observation = nil
+	if snapshot.Usage != nil {
+		u := *snapshot.Usage
+		u.Raw = nil
+		snapshot.Usage = &u
+	}
+	return snapshot
+}
+
 // billingTotals attributes each committed attempt target once. Prefer the
 // request's provider group when both a request and token observations match.
 func billingTotals(ctx context.Context, db rowQueryer, f Filter, format string, users map[tenantClientKey]*TenantClientTotals, timeline map[string]*TimeTotals) ([]BillingTotal, error) {
@@ -68,7 +83,10 @@ func billingTotals(ctx context.Context, db rowQueryer, f Filter, format string, 
  COALESCE(MAX(provider) FILTER (WHERE primary_row = 1), MIN(provider)) AS provider
  FROM filtered GROUP BY id, at, client_id, tenant_id, attribution
 )
-SELECT b.snapshot, r.provider, r.client_id, r.tenant_id, r.attribution,
+SELECT b.provider, b.client_id, b.unit, b.state,
+ COALESCE(CAST(json_extract(b.snapshot, '$.charged') AS TEXT), '0'),
+ COALESCE(CAST(json_extract(b.snapshot, '$.reserved') AS TEXT), '0'),
+ r.provider, r.client_id, r.tenant_id, r.attribution,
  strftime(?, r.at / 1000, 'unixepoch', '+8 hours')
 FROM history_billing b JOIN billed_requests r ON r.id = b.request_id`
 	args = append(args, format)
@@ -76,40 +94,43 @@ FROM history_billing b JOIN billed_requests r ON r.id = b.request_id`
 	type key struct{ provider, client, unit string }
 	totals := map[key]BillingTotal{}
 	err := eachRow(ctx, db, query+" WHERE "+where, append(args, values...), func(rows *sql.Rows) error {
-		var raw, bucket string
+		var provider, clientID, unit, state, chargedText, reservedText, bucket string
 		var group tenantClientKey
-		if err := rows.Scan(&raw, &group.provider, &group.id, &group.tenant, &group.attribution, &bucket); err != nil {
+		if err := rows.Scan(&provider, &clientID, &unit, &state, &chargedText, &reservedText, &group.provider, &group.id, &group.tenant, &group.attribution, &bucket); err != nil {
 			return err
 		}
-		var a usage.BillingSnapshot
-		if err := json.Unmarshal([]byte(raw), &a); err != nil {
-			return err
+		charged, err := quotameter.ParseAmount(chargedText)
+		if err != nil {
+			return fmt.Errorf("parse billing charged amount: %w", err)
 		}
-		k := key{providerID(a.Provider), a.ClientID, a.Unit}
+		reserved, err := quotameter.ParseAmount(reservedText)
+		if err != nil {
+			return fmt.Errorf("parse billing reserved amount: %w", err)
+		}
+		k := key{providerID(provider), clientID, unit}
 		t := totals[k]
 		t.Provider, t.ClientID, t.Unit = k.provider, k.client, k.unit
-		var err error
-		if t.Charged, err = quotameter.Add(t.Charged, a.Charged); err != nil {
+		if t.Charged, err = quotameter.Add(t.Charged, charged); err != nil {
 			return err
 		}
-		if t.Reserved, err = quotameter.Add(t.Reserved, a.Reserved); err != nil {
+		if t.Reserved, err = quotameter.Add(t.Reserved, reserved); err != nil {
 			return err
 		}
-		if a.State == "pending" {
+		if state == "pending" {
 			t.Pending++
 		}
 		totals[k] = t
-		if !hasRecordedCharge(a.State, a.Charged) {
+		if !hasRecordedCharge(state, charged) {
 			return nil
 		}
 		user, timeGroup := users[group], timeline[bucket]
 		if user == nil || timeGroup == nil {
 			return errors.New("billing attempt has no matching usage summary group")
 		}
-		if err := user.ChargedByUnit.add(a.Unit, a.Charged); err != nil {
+		if err := user.ChargedByUnit.add(unit, charged); err != nil {
 			return err
 		}
-		return timeGroup.ChargedByUnit.add(a.Unit, a.Charged)
+		return timeGroup.ChargedByUnit.add(unit, charged)
 	})
 	result := make([]BillingTotal, 0, len(totals))
 	for _, t := range totals {
@@ -181,7 +202,7 @@ func (s *Store) RecordBilling(snapshot usage.BillingSnapshot) (err error) {
 	if snapshot.Sequence > uint64(1<<63-1) {
 		return errors.New("billing projection sequence overflow")
 	}
-	raw, err := json.Marshal(snapshot)
+	raw, err := json.Marshal(projectBillingSnapshot(snapshot))
 	if err != nil {
 		return fmt.Errorf("encode billing projection: %w", err)
 	}
@@ -269,7 +290,7 @@ func attachBilling(ctx context.Context, db rowQueryer, result *Requests, filter 
 			if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
 				return err
 			}
-			row.Billing = append(row.Billing, snapshot)
+			row.Billing = append(row.Billing, projectBillingSnapshot(snapshot))
 			return nil
 		}); err != nil {
 			return err
