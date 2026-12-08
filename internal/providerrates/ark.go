@@ -1,6 +1,7 @@
 package providerrates
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -187,4 +188,152 @@ func (s *Store) ArkVideoRateAt(at time.Time) (arkplan.VideoRates, bool) {
 
 func rateWindowValid(from, until, at time.Time) bool {
 	return !at.Before(from) && at.Before(until)
+}
+
+type ArkChatModalityRule struct {
+	Model      string    `json:"model"`
+	Input      string    `json:"input"`
+	Output     string    `json:"output"`
+	ValidUntil time.Time `json:"valid_until,omitzero"`
+}
+
+type ArkEmbeddingModalityRule struct {
+	Model           string    `json:"model"`
+	Input           string    `json:"input,omitempty"`
+	Output          string    `json:"output,omitempty"`
+	TextPerMillion  string    `json:"text_per_million,omitempty"`
+	ImagePerMillion string    `json:"image_per_million,omitempty"`
+	Unit            string    `json:"unit,omitempty"`
+	ValidUntil      time.Time `json:"valid_until,omitzero"`
+}
+
+type ArkImageModalityRule struct {
+	Model      string    `json:"model"`
+	PerOutput  string    `json:"per_output"`
+	ValidUntil time.Time `json:"valid_until,omitzero"`
+}
+
+type ArkAudioModalityRule struct {
+	Model       string    `json:"model"`
+	Coefficient string    `json:"coefficient"`
+	Basis       string    `json:"basis"`
+	ValidUntil  time.Time `json:"valid_until,omitzero"`
+}
+
+type ArkVideoModalityRule struct {
+	Model        string `json:"model"`
+	Resolution   string `json:"resolution"`
+	WithVideo    int64  `json:"with_video"`
+	WithoutVideo int64  `json:"without_video"`
+}
+
+type ArkModalityRates struct {
+	Chat      []ArkChatModalityRule      `json:"chat,omitempty"`
+	Embedding []ArkEmbeddingModalityRule `json:"embedding,omitempty"`
+	Image     []ArkImageModalityRule     `json:"image,omitempty"`
+	Audio     []ArkAudioModalityRule     `json:"audio,omitempty"`
+	Video     []ArkVideoModalityRule     `json:"video,omitempty"`
+}
+
+// ArkModalityRatesAt returns the verified Agent Plan tariffs across all five modalities at the given time.
+func (s *Store) ArkModalityRatesAt(at time.Time) ArkModalityRates {
+	if s == nil {
+		return ArkModalityRates{}
+	}
+	var out ArkModalityRates
+	for model := range bootstrapArkChatTable {
+		rate, ok := s.ArkChatRateAt(model, at)
+		if !ok {
+			continue
+		}
+		if arkplan.SupportsEmbeddingModel(arkplan.Protocol, model) {
+			out.Embedding = append(out.Embedding, ArkEmbeddingModalityRule{
+				Model:      model,
+				Input:      rate.Input.String(),
+				Output:     rate.Output.String(),
+				ValidUntil: rate.ValidUntil,
+			})
+			continue
+		}
+		out.Chat = append(out.Chat, ArkChatModalityRule{
+			Model:      model,
+			Input:      rate.Input.String(),
+			Output:     rate.Output.String(),
+			ValidUntil: rate.ValidUntil,
+		})
+	}
+	slices.SortFunc(out.Chat, func(a, b ArkChatModalityRule) int {
+		return strings.Compare(a.Model, b.Model)
+	})
+	slices.SortFunc(out.Embedding, func(a, b ArkEmbeddingModalityRule) int {
+		return strings.Compare(a.Model, b.Model)
+	})
+	for model := range bootstrapArkImageTable {
+		if rate, ok := s.ArkImageRateAt(model, at); ok {
+			out.Image = append(out.Image, ArkImageModalityRule{
+				Model:      model,
+				PerOutput:  rate.PerOutput.String(),
+				ValidUntil: rate.ValidUntil,
+			})
+		}
+	}
+	slices.SortFunc(out.Image, func(a, b ArkImageModalityRule) int {
+		return strings.Compare(a.Model, b.Model)
+	})
+	for model := range bootstrapArkAudioTable {
+		if rate, ok := s.ArkAudioRateAt(model, at); ok {
+			basis := "per_10k_chars"
+			if model == arkplan.ASRModel {
+				basis = "per_hour"
+			}
+			out.Audio = append(out.Audio, ArkAudioModalityRule{
+				Model:       model,
+				Coefficient: rate.Coefficient.String(),
+				Basis:       basis,
+				ValidUntil:  rate.ValidUntil,
+			})
+		}
+	}
+	slices.SortFunc(out.Audio, func(a, b ArkAudioModalityRule) int {
+		return strings.Compare(a.Model, b.Model)
+	})
+	if video, ok := s.ArkVideoRateAt(at); ok {
+		for key, price := range video.Prices {
+			model, resolution, found := strings.Cut(key, ":")
+			if !found {
+				continue
+			}
+			out.Video = append(out.Video, ArkVideoModalityRule{
+				Model:        model,
+				Resolution:   resolution,
+				WithVideo:    price.WithVideo,
+				WithoutVideo: price.WithoutVideo,
+			})
+		}
+		slices.SortFunc(out.Video, func(a, b ArkVideoModalityRule) int {
+			if c := strings.Compare(a.Model, b.Model); c != 0 {
+				return c
+			}
+			if r := cmp.Compare(videoResolutionOrder(a.Resolution), videoResolutionOrder(b.Resolution)); r != 0 {
+				return r
+			}
+			return strings.Compare(a.Resolution, b.Resolution)
+		})
+	}
+	return out
+}
+
+func videoResolutionOrder(resolution string) int {
+	switch resolution {
+	case "480p":
+		return 1
+	case "720p":
+		return 2
+	case "1080p":
+		return 3
+	case "4k":
+		return 4
+	default:
+		return 99
+	}
 }

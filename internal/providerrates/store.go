@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,6 +117,20 @@ func (s *Store) Snapshot(profile string) Snapshot {
 		snapshot.LastSuccessAt = snapshot.UpdatedAt
 	}
 	return snapshot
+}
+
+// RatePrices returns cloned copies of the verified standard and peak price maps for a profile.
+func (s *Store) RatePrices(profile string) (standard map[string]quotameter.Price, peak map[string]quotameter.Price, ok bool) {
+	if s == nil {
+		return nil, nil, false
+	}
+	s.mu.RLock()
+	record, exists := s.rates[profile]
+	s.mu.RUnlock()
+	if !exists || len(record.Standard) == 0 {
+		return nil, nil, false
+	}
+	return maps.Clone(record.Standard), maps.Clone(record.Peak), true
 }
 
 func (s *Store) RatesAt(profile string, base quotameter.Rates) (quotameter.Rates, bool) {

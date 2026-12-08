@@ -201,6 +201,7 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 	h.mu.Unlock()
 	if store != nil {
 		status["latest_rate_check"] = store.Snapshot(arkplan.Protocol)
+		status["modality_rates"] = store.ArkModalityRatesAt(now)
 	}
 	c.JSON(http.StatusOK, status)
 }

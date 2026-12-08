@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -85,7 +87,50 @@ func glmOfficialRateStatus(store *glmrates.Store, cfg *config.Config) *officialR
 	status.CanSync = !cfg.Home.Enabled
 	policy, errPolicy := cfg.QuotaPolicy(glmquota.ProviderName)
 	status.Models = glmModelReadiness(snapshot, cfg, policy, errPolicy == nil)
+	status.Rules = glmOfficialRateRules(snapshot.Catalog, time.Now())
 	return status
+}
+
+func glmOfficialRateRules(catalog glmrates.Catalog, now time.Time) []officialRateRule {
+	if len(catalog.Models) == 0 {
+		return nil
+	}
+	unit := catalog.Unit
+	if unit == "" {
+		unit = "points"
+	}
+	basis := rateBasis(catalog.Divisor)
+	note := ""
+	if mult := trimDecimalZeros(catalog.OffPeakMultiplier); mult != "" && mult != "1" {
+		note = "off-peak: " + mult + "x"
+	}
+	rules := make([]officialRateRule, 0, len(catalog.Models))
+	for model, rate := range catalog.Models {
+		if promotion := rate.Promotion; promotion != nil && (now.Before(promotion.StartsAt) || !now.Before(promotion.EndsAt)) {
+			rate.Input, rate.Cached, rate.Output = promotion.OriginalInput, promotion.OriginalCached, promotion.OriginalOutput
+		}
+		rules = append(rules, officialRateRule{
+			Model:       model,
+			Unit:        unit,
+			Basis:       basis,
+			Input:       rate.Input,
+			CachedInput: rate.Cached,
+			Output:      rate.Output,
+			Note:        note,
+		})
+	}
+	slices.SortFunc(rules, func(a, b officialRateRule) int {
+		return strings.Compare(a.Model, b.Model)
+	})
+	return rules
+}
+
+func trimDecimalZeros(value string) string {
+	if !strings.Contains(value, ".") {
+		return value
+	}
+	trimmed := strings.TrimRight(value, "0")
+	return strings.TrimRight(trimmed, ".")
 }
 
 func glmRateResponse(snapshot glmrates.Snapshot, cfg *config.Config, synced bool) gin.H {

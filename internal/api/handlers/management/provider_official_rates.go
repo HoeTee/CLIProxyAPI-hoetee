@@ -2,7 +2,10 @@ package management
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,6 +19,19 @@ import (
 
 const syncOfficialRatesOperation = "sync-official-rates"
 
+type officialRateRule struct {
+	Model       string `json:"model"`
+	Unit        string `json:"unit"`
+	Basis       string `json:"basis,omitempty"`
+	Input       string `json:"input,omitempty"`
+	CachedInput string `json:"cached_input,omitempty"`
+	Output      string `json:"output,omitempty"`
+	PeakInput   string `json:"peak_input,omitempty"`
+	PeakCached  string `json:"peak_cached_input,omitempty"`
+	PeakOutput  string `json:"peak_output,omitempty"`
+	Note        string `json:"note,omitempty"`
+}
+
 type officialRateStatus struct {
 	Profile      string                  `json:"profile,omitempty"`
 	Snapshot     *providerrates.Snapshot `json:"snapshot,omitempty"`
@@ -23,6 +39,7 @@ type officialRateStatus struct {
 	CanSync      bool                    `json:"can_sync"`
 	Bootstrap    bool                    `json:"bootstrap,omitempty"`
 	Models       []glmModelStatus        `json:"models,omitempty"`
+	Rules        []officialRateRule      `json:"rules,omitempty"`
 }
 
 // SetOfficialRateStore connects the console to the same rate snapshots as the meter.
@@ -66,7 +83,12 @@ func officialRatePolicyStatus(store *providerrates.Store, cfg *config.Config, ma
 		return &officialRateStatus{Profile: profile}
 	}
 	snapshot := store.Snapshot(profile)
-	status := &officialRateStatus{Profile: profile, Snapshot: &snapshot, CanSync: manager != nil && !cfg.Home.Enabled}
+	status := &officialRateStatus{
+		Profile:  profile,
+		Snapshot: &snapshot,
+		CanSync:  manager != nil && !cfg.Home.Enabled,
+		Rules:    officialRateRules(store, cfg, auth, provider, profile),
+	}
 	if auth != nil {
 		policy, errPolicy := cfg.QuotaPolicy(provider)
 		if errPolicy != nil {
@@ -83,6 +105,99 @@ func officialRatePolicyStatus(store *providerrates.Store, cfg *config.Config, ma
 		}
 	}
 	return status
+}
+
+func rateBasis(divisor int64) string {
+	switch divisor {
+	case 1_000_000:
+		return "per_1m_tokens"
+	case 10_000:
+		return "per_10k_tokens"
+	default:
+		if divisor > 0 {
+			return fmt.Sprintf("per_%d_tokens", divisor)
+		}
+		return ""
+	}
+}
+
+func officialRateRules(store *providerrates.Store, cfg *config.Config, auth *coreauth.Auth, provider, profile string) []officialRateRule {
+	standard, peak, ok := store.RatePrices(profile)
+	if !ok {
+		switch provider {
+		case "codex":
+			base := quotameter.Rates{Provider: provider, Version: quotameter.CurrentRateVersion, DispatchAt: time.Now()}
+			rates := helps.OfficialProviderRates(cfg, auth, base)
+			if len(rates.Catalog) == 0 {
+				_ = rates.Freeze()
+			}
+			standard = rates.Catalog
+		case "deepseek":
+			shanghai := time.FixedZone("Asia/Shanghai", 8*60*60)
+			offPeakAt := time.Date(2026, 11, 15, 10, 0, 0, 0, shanghai)
+			peakAt := time.Date(2026, 11, 16, 10, 0, 0, 0, shanghai)
+			resolve := func(at time.Time) map[string]quotameter.Price {
+				base := quotameter.Rates{
+					Provider:           provider,
+					Version:            quotameter.CurrentRateVersion,
+					DispatchAt:         at,
+					CalendarVersion:    "builtin",
+					CalendarSource:     "builtin",
+					CalendarValidFrom:  at.Add(-24 * time.Hour),
+					CalendarValidUntil: at.Add(24 * time.Hour),
+				}
+				rates := helps.OfficialProviderRates(cfg, auth, base)
+				if len(rates.Catalog) == 0 {
+					_ = rates.Freeze()
+				}
+				return rates.Catalog
+			}
+			standard = resolve(offPeakAt)
+			peak = resolve(peakAt)
+		}
+	}
+	if len(standard) == 0 {
+		return nil
+	}
+	unit := "Credits"
+	if provider == "deepseek" {
+		unit = "CNY"
+	}
+	rules := make([]officialRateRule, 0, len(standard))
+	for key, price := range standard {
+		model, speed, found := strings.Cut(key, ":")
+		if found && speed != "standard" {
+			continue
+		}
+		basis := rateBasis(price.Divisor)
+		if basis == "" {
+			basis = "per_1m_tokens"
+		}
+		rule := officialRateRule{
+			Model:       model,
+			Unit:        unit,
+			Basis:       basis,
+			Input:       price.Input,
+			CachedInput: price.Cached,
+			Output:      price.Output,
+		}
+		if provider == "codex" {
+			if fast, hasFast := standard[model+":fast"]; hasFast && fast.Multiplier != "" && fast.Multiplier != "1" {
+				rule.Note = "fast: " + fast.Multiplier + "x"
+			}
+		} else if provider == "deepseek" {
+			if peakPrice, hasPeak := peak[key]; hasPeak {
+				rule.PeakInput = peakPrice.Input
+				rule.PeakCached = peakPrice.Cached
+				rule.PeakOutput = peakPrice.Output
+			}
+		}
+		rules = append(rules, rule)
+	}
+	slices.SortFunc(rules, func(a, b officialRateRule) int {
+		return strings.Compare(a.Model, b.Model)
+	})
+	return rules
 }
 
 func (h *Handler) syncOfficialProviderRates(c *gin.Context, cfg *config.Config, manager *coreauth.Manager, provider string) {

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/providerrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
@@ -28,6 +29,15 @@ func (h *Handler) arkEmbeddingStatus(c *gin.Context, entry *config.OpenAICompati
 		status["latest_rate_check"] = store.Snapshot(arkplan.EmbeddingProtocol)
 		if rate, ok := store.ArkEmbeddingRateAt(now); ok {
 			status["rate"] = rate
+			status["modality_rates"] = providerrates.ArkModalityRates{
+				Embedding: []providerrates.ArkEmbeddingModalityRule{{
+					Model:           rate.Model,
+					TextPerMillion:  rate.Text.String(),
+					ImagePerMillion: rate.Image.String(),
+					Unit:            arkplan.EmbeddingUnit,
+					ValidUntil:      rate.ValidUntil,
+				}},
+			}
 		}
 	}
 	c.JSON(http.StatusOK, status)
