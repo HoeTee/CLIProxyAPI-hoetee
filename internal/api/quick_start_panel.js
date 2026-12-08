@@ -11,12 +11,21 @@ const quickStartStrings = [
   ["settings", "Connection", "连接设置", "連線設定", "Подключение"],
   ["provider", "Provider", "供应商", "供應商", "Провайдер"],
   ["model", "Model ID", "模型 ID", "模型 ID", "ID модели"],
+  ["operation", "API capability", "接口类型", "介面類型", "Тип API"],
+  ["opChat", "Chat Completions", "对话补全", "對話補全", "Чат (Chat Completions)"],
+  ["opEmbeddings", "Text Embeddings", "文本向量", "文字向量", "Текстовые эмбеддинги"],
+  ["opMultimodalEmbeddings", "Multimodal Embeddings", "多模态向量", "多模態向量", "Мультимодальные эмбеддинги"],
+  ["opImageGeneration", "Image Generation", "图像生成", "圖像生成", "Генерация изображений"],
+  ["opVideoGeneration", "Video Tasks", "视频生成任务", "影片生成任務", "Видеозадачи"],
+  ["opSpeech", "Audio Speech (TTS)", "语音合成 (TTS)", "語音合成 (TTS)", "Синтез речи (TTS)"],
+  ["opTranscriptions", "Audio Transcriptions (ASR)", "语音转写 (ASR)", "語音轉寫 (ASR)", "Распознавание речи (ASR)"],
+  ["opRealtime", "Realtime Audio (WebSocket)", "实时语音 (WebSocket)", "即時語音 (WebSocket)", "Аудио в реальном времени (WebSocket)"],
   ["modelPlaceholder", "Choose or enter a configured model", "选择或填写已配置的模型", "選擇或輸入已設定的模型", "Выберите или введите настроенную модель"],
   ["modelLoading", "Loading available models…", "正在读取可用模型…", "正在讀取可用模型…", "Загрузка доступных моделей…"],
   ["modelReadError", "Could not load model suggestions. You can enter a configured model ID.", "无法读取模型建议，可以手动填写已配置的模型 ID。", "無法讀取模型建議，可以手動輸入已設定的模型 ID。", "Не удалось загрузить список моделей. Введите ID настроенной модели."],
   ["requiredModel", "Choose or enter the model ID to generate an example.", "选择或填写模型 ID 后生成示例。", "選擇或輸入模型 ID 後產生範例。", "Укажите ID модели, чтобы получить пример."],
   ["invalidModel", "Use a model ID without control characters.", "模型 ID 不能包含控制字符。", "模型 ID 不可包含控制字元。", "ID модели не должен содержать управляющих символов."],
-  ["baseHint", "Enter the API address reachable from your client. The management address is an unverified suggestion.", "填写客户端能访问的模型 API 地址。预填的管理页面地址未经验证。", "填寫用戶端可存取的模型 API 網址。預填的管理頁面網址未經驗證。", "Укажите доступный клиенту адрес API. Адрес панели подставлен без проверки."],
+  ["baseHint", "Always enter the shared gateway /v1 Base URL (for example http://127.0.0.1:8317/v1). The Request endpoint below automatically appends the exact path for the selected capability (/chat/completions, /embeddings, /embeddings/multimodal, /images/generations, /video/tasks, /audio/speech, /audio/transcriptions, or /audio/realtime). The prefilled management address is unverified.", "请统一填写网关共享的 /v1 Base URL（例如 http://127.0.0.1:8317/v1）。下方的“请求端点”会根据当前模型的接口类型自动拼接对应路径（/chat/completions、/embeddings、/embeddings/multimodal、/images/generations、/video/tasks、/audio/speech、/audio/transcriptions 或 /audio/realtime）。预填的管理页面地址未经验证。", "請統一填寫閘道共用的 /v1 Base URL（例如 http://127.0.0.1:8317/v1）。下方的「請求端點」會依目前模型的介面類型自動拼接對應路徑（/chat/completions、/embeddings、/embeddings/multimodal、/images/generations、/video/tasks、/audio/speech、/audio/transcriptions 或 /audio/realtime）。預填的管理頁面網址未經驗證。", "Всегда указывайте общий Base URL шлюза /v1 (например, http://127.0.0.1:8317/v1). Поле «Адрес запроса» ниже автоматически добавляет нужный путь для выбранного интерфейса (/chat/completions, /embeddings, /embeddings/multimodal, /images/generations, /video/tasks, /audio/speech, /audio/transcriptions или /audio/realtime). Подставленный адрес панели не проверялся."],
   ["invalidBase", "Enter an HTTP or HTTPS Base URL without credentials, a query, a fragment or a request endpoint.", "填写 HTTP 或 HTTPS Base URL，去掉凭据、查询参数、片段和具体接口路径。", "填寫 HTTP 或 HTTPS Base URL，移除憑證、查詢參數、片段及具體端點路徑。", "Введите Base URL HTTP или HTTPS без учётных данных, параметров, фрагмента или пути запроса."],
   ["endpoint", "Request endpoint", "请求端点", "請求端點", "Адрес запроса"],
   ["stream", "Stream responses", "流式返回", "串流回傳", "Потоковый ответ"],
@@ -29,8 +38,16 @@ const quickStartStrings = [
   ["copied", "Copied to clipboard.", "已复制到剪贴板。", "已複製到剪貼簿。", "Скопировано в буфер обмена."],
   ["copyFailed", "Clipboard unavailable. Select the code and copy it manually.", "无法访问剪贴板，请选中代码并手动复制。", "無法存取剪貼簿，請選取程式碼並手動複製。", "Буфер обмена недоступен. Выделите и скопируйте код вручную."],
   ["downloadReady", "Download prepared.", "已生成下载文件。", "已產生下載檔案。", "Файл подготовлен к скачиванию."],
+  ["clientChatOnly", "WorkBuddy / CodeBuddy models.json only supports Chat Completions models. Switch to API examples for this capability.", "WorkBuddy / CodeBuddy 的 models.json 仅适用于对话补全（Chat Completions）模型。请切换到“API 调用示例”查看当前接口的调用方式。", "WorkBuddy / CodeBuddy 的 models.json 僅適用於對話補全（Chat Completions）模型。請切換到「API 呼叫範例」查看目前介面的呼叫方式。", "Файл models.json для WorkBuddy / CodeBuddy поддерживает только модели Chat Completions. Переключитесь на «Примеры API» для этого интерфейса."],
   ["protocol", "Protocol details", "协议说明", "通訊協定說明", "Подробности протокола"],
-  ["chatDetail", "Send the model ID shown in the gateway model list.", "使用网关模型列表中显示的模型 ID。", "使用閘道模型清單中顯示的模型 ID。", "Используйте ID модели из списка шлюза."],
+  ["chatDetail", "Send the model ID shown in the gateway model list to /v1/chat/completions.", "使用网关模型列表中显示的模型 ID 调用 /v1/chat/completions。", "使用閘道模型清單中顯示的模型 ID 呼叫 /v1/chat/completions。", "Отправьте ID модели из списка шлюза на /v1/chat/completions."],
+  ["embeddingsDetail", "All capabilities share the same /v1 Base URL. Send text strings to /v1/embeddings, or switch to /v1/embeddings/multimodal for joint text and image inputs.", "所有接口共用同一个 /v1 Base URL。纯文本向量请调用 /v1/embeddings；多模态图文联合向量可切换到 /v1/embeddings/multimodal。", "所有介面共用同一個 /v1 Base URL。純文字向量請呼叫 /v1/embeddings；多模態圖文聯合向量可切換到 /v1/embeddings/multimodal。", "Все интерфейсы используют общий Base URL /v1. Отправляйте тексты на /v1/embeddings или переключитесь на /v1/embeddings/multimodal для текста и изображений."],
+  ["multimodalEmbeddingsDetail", "Send an array of typed text or image_url parts to /v1/embeddings/multimodal. For plain text batches, you can also switch to /v1/embeddings.", "向 /v1/embeddings/multimodal 发送包含 text 或 image_url 类型的数组。若仅需纯文本向量，也可切换到 /v1/embeddings。", "向 /v1/embeddings/multimodal 傳送包含 text 或 image_url 類型的陣列。若僅需純文字向量，也可切換到 /v1/embeddings。", "Отправляйте массив элементов text или image_url на /v1/embeddings/multimodal. Для обычного текста можно переключиться на /v1/embeddings."],
+  ["imageDetail", "Send the configured public model ID and prompt to /v1/images/generations using the shared /v1 Base URL.", "使用同一个 /v1 Base URL 向 /v1/images/generations 发送已配置的公开模型 ID 和提示词。", "使用同一個 /v1 Base URL 向 /v1/images/generations 傳送已設定的公開模型 ID 與提示詞。", "Отправьте публичный ID модели и промпт на /v1/images/generations по общему Base URL /v1."],
+  ["videoDetail", "Video generation is asynchronous: include a unique Idempotency-Key header on POST /v1/video/tasks, then poll GET /v1/video/tasks/{id} with the returned task ID.", "视频生成为异步任务：POST /v1/video/tasks 必须携带唯一的 Idempotency-Key 请求头，随后使用返回的任务 ID 轮询 GET /v1/video/tasks/{id}。", "影片生成為非同步任務：POST /v1/video/tasks 必須攜帶唯一的 Idempotency-Key 請求標頭，隨後使用回傳的任務 ID 輪詢 GET /v1/video/tasks/{id}。", "Генерация видео асинхронна: передайте уникальный заголовок Idempotency-Key в POST /v1/video/tasks, затем опрашивайте GET /v1/video/tasks/{id} по ID задачи."],
+  ["speechDetail", "POST /v1/audio/speech returns binary audio bytes (mp3, wav, pcm, or opus). Save the response body directly to a file rather than printing it as UTF-8 text.", "POST /v1/audio/speech 返回二进制音频数据（支持 mp3、wav、pcm、opus），请将响应体直接写入音频文件，不要按文本输出。", "POST /v1/audio/speech 回傳二進位音訊資料（支援 mp3、wav、pcm、opus），請將回應內容直接寫入音訊檔案，不要以文字輸出。", "POST /v1/audio/speech возвращает бинарное аудио (mp3, wav, pcm или opus). Сохраните тело ответа в файл вместо вывода в консоль."],
+  ["transcriptionsDetail", "POST /v1/audio/transcriptions expects multipart/form-data with model and a 16 kHz mono PCM16 WAV file (up to 60 seconds) in the file field.", "POST /v1/audio/transcriptions 需要使用 multipart/form-data 上传 model 字段以及 16 kHz 单声道 PCM16 格式的 WAV 文件（最长 60 秒）到 file 字段。", "POST /v1/audio/transcriptions 需要使用 multipart/form-data 上傳 model 欄位以及 16 kHz 單聲道 PCM16 格式的 WAV 檔案（最長 60 秒）到 file 欄位。", "POST /v1/audio/transcriptions принимает multipart/form-data с полем model и WAV-файлом 16 кГц моно PCM16 (до 60 с) в поле file."],
+  ["realtimeDetail", "Connect over WebSocket (ws:// or wss://) to /v1/audio/realtime with model and max_duration_ms query parameters and an Authorization: Bearer header. Stream 16 kHz mono PCM16 binary frames, then send {\"type\":\"finish\"}.", "通过 WebSocket（ws:// 或 wss://）连接 /v1/audio/realtime，携带 model 和 max_duration_ms 查询参数以及 Authorization: Bearer 请求头。发送 16 kHz 单声道 PCM16 二进制音频帧后，发送 {\"type\":\"finish\"} 结束会话。", "透過 WebSocket（ws:// 或 wss://）連線 /v1/audio/realtime，攜帶 model 與 max_duration_ms 查詢參數以及 Authorization: Bearer 請求標頭。傳送 16 kHz 單聲道 PCM16 二進位音訊幀後，傳送 {\"type\":\"finish\"} 結束工作階段。", "Подключитесь по WebSocket (ws:// или wss://) к /v1/audio/realtime с параметрами model и max_duration_ms и заголовком Authorization: Bearer. Отправьте бинарные фреймы PCM16 16 кГц моно, затем {\"type\":\"finish\"}."],
 ];
 
 consoleRegister(Object.fromEntries(["en", "zh-CN", "zh-TW", "ru"].map((locale, index) => [locale,
@@ -43,6 +60,82 @@ const quickStartLanguages = [
   {id: "go", label: "Go", filename: "request.go"},
 ];
 
+const quickStartOperationMeta = {
+  "chat": {path: "/chat/completions", labelKey: "opChat", detailKey: "chatDetail"},
+  "embeddings": {path: "/embeddings", labelKey: "opEmbeddings", detailKey: "embeddingsDetail"},
+  "multimodal-embeddings": {path: "/embeddings/multimodal", labelKey: "opMultimodalEmbeddings", detailKey: "multimodalEmbeddingsDetail"},
+  "image-generation": {path: "/images/generations", labelKey: "opImageGeneration", detailKey: "imageDetail"},
+  "video-generation": {path: "/video/tasks", labelKey: "opVideoGeneration", detailKey: "videoDetail"},
+  "speech": {path: "/audio/speech", labelKey: "opSpeech", detailKey: "speechDetail"},
+  "transcriptions": {path: "/audio/transcriptions", labelKey: "opTranscriptions", detailKey: "transcriptionsDetail"},
+  "realtime": {path: "/audio/realtime", labelKey: "opRealtime", detailKey: "realtimeDetail"},
+};
+
+function quickStartNormalizeOperation(raw) {
+  const value = String(raw || "").trim().toLowerCase();
+  switch (value) {
+    case "chat":
+      return "chat";
+    case "embedding":
+    case "embeddings":
+      return "embeddings";
+    case "multimodal-embeddings":
+      return "multimodal-embeddings";
+    case "image-generation":
+    case "image-edit":
+    case "images":
+      return "image-generation";
+    case "video-generation":
+      return "video-generation";
+    case "speech":
+      return "speech";
+    case "transcription":
+    case "transcriptions":
+      return "transcriptions";
+    case "realtime":
+    case "realtime-audio":
+      return "realtime";
+    default:
+      return "chat";
+  }
+}
+
+function quickStartModelOperations(providerRow, model) {
+  const target = String(model || "").trim();
+  if (!target) return ["chat"];
+  const matchedRoutes = (providerRow?.credentials ?? [])
+    .filter(cred => !cred.disabled)
+    .flatMap(cred => cred.model_routes ?? [])
+    .filter(route => route && route.public === target);
+  const upstreams = matchedRoutes.map(route => String(route.upstream || "").trim()).filter(Boolean);
+  const isVisionOrMultimodal = /vision|multimodal/i.test(target) || upstreams.some(id => /vision|multimodal/i.test(id));
+  const explicit = [];
+  const add = op => {
+    const normalized = quickStartNormalizeOperation(op);
+    if (!explicit.includes(normalized)) explicit.push(normalized);
+  };
+  for (const route of matchedRoutes) {
+    for (const rawOp of route.operations ?? []) {
+      const normalized = quickStartNormalizeOperation(rawOp);
+      add(normalized);
+      if (normalized === "embeddings" && isVisionOrMultimodal) {
+        add("multimodal-embeddings");
+      }
+    }
+  }
+  if (explicit.length) return explicit;
+  const probe = [target, ...upstreams].join(" ");
+  if (/embedding/i.test(probe)) {
+    return /vision|multimodal/i.test(probe) ? ["embeddings", "multimodal-embeddings"] : ["embeddings"];
+  }
+  if (/seedream|dall-e|imagen|imagine/i.test(probe)) return ["image-generation"];
+  if (/seedance|sora|veo/i.test(probe)) return ["video-generation"];
+  if (/tts|speech/i.test(probe)) return ["speech"];
+  if (/realtime/i.test(probe)) return ["realtime"];
+  if (/asr|whisper|transcri/i.test(probe)) return ["transcriptions"];
+  return ["chat"];
+}
+
 function quickStartBase(rawBase) {
   const input = rawBase.trim();
   const absolute = /^https?:\/\/([^/]+)/i.exec(input);
@@ -51,25 +144,102 @@ function quickStartBase(rawBase) {
   try { url = new URL(input); } catch { return null; }
   if (!url.hostname || url.username || url.password) return null;
   const path = url.pathname.replace(/\/+$/, "").replace(/[\[\]{}]/g, char => "%" + char.charCodeAt(0).toString(16).toUpperCase());
-  if (/\/(?:chat\/completions|responses|models|management\.html|v0\/management)$/.test(path)) return null;
+  if (/\/(?:chat\/completions|responses|models|embeddings(?:\/multimodal)?|images\/(?:generations|edits)|video\/tasks|audio\/(?:speech|transcriptions|realtime)|management\.html|v0\/management)$/.test(path)) return null;
   return url.origin + (path.endsWith("/v1") ? path : path + "/v1");
 }
 
-function quickStartRequest(providerID, rawBase, model, useStream) {
-  if (!providerID) return {error: "requiredModel"};
+function quickStartRequest(providerID, rawBase, model, useStream, operation = "chat") {
+  const op = quickStartNormalizeOperation(operation);
+  if (!providerID) return {operation: op, error: "requiredModel"};
   const baseURL = quickStartBase(rawBase);
-  if (!baseURL) return {error: "invalidBase"};
-  const stream = Boolean(useStream);
-  const endpoint = baseURL + "/chat/completions";
-  model = model.trim();
-  if (!model) return {baseURL, endpoint, error: "requiredModel"};
-  if (/[\p{Cc}\p{Cs}]/u.test(model)) return {baseURL, endpoint, error: "invalidModel"};
-  const body = {
-    model, messages: [{role: "user", content: "Hello"}], stream,
-    ...(stream ? {stream_options: {include_usage: true}} : {}),
-  };
-  const headers = {"Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json"};
-  return {baseURL, endpoint, model, protocol: "Chat Completions", stream, body, headers};
+  if (!baseURL) return {operation: op, error: "invalidBase"};
+  const wsBaseURL = baseURL.replace(/^http/i, "ws");
+  const trimmedModel = model.trim();
+  const isChat = op === "chat";
+  const isRealtime = op === "realtime";
+  const method = isRealtime ? "GET" : "POST";
+  const endpoint = isRealtime
+    ? wsBaseURL + "/audio/realtime" + (trimmedModel ? "?model=" + encodeURIComponent(trimmedModel) + "&max_duration_ms=10000" : "")
+    : baseURL + quickStartOperationMeta[op].path;
+  const supportsStream = isChat;
+  const supportsClientConfig = isChat;
+  if (!trimmedModel) {
+    return {baseURL, endpoint, method, operation: op, supportsStream, supportsClientConfig, error: "requiredModel"};
+  }
+  if (/[\p{Cc}\p{Cs}]/u.test(trimmedModel)) {
+    return {baseURL, endpoint, method, operation: op, supportsStream, supportsClientConfig, error: "invalidModel"};
+  }
+  switch (op) {
+    case "embeddings":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Embeddings", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: {model: trimmedModel, input: "Hello world"},
+        headers: {"Content-Type": "application/json", Accept: "application/json"},
+        multipart: false, binaryOutput: "",
+      };
+    case "multimodal-embeddings":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Multimodal Embeddings", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: {model: trimmedModel, input: [{type: "text", text: "Hello world"}]},
+        headers: {"Content-Type": "application/json", Accept: "application/json"},
+        multipart: false, binaryOutput: "",
+      };
+    case "image-generation":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Image Generation", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: {model: trimmedModel, prompt: "A minimalist ceramic cup on a wooden desk"},
+        headers: {"Content-Type": "application/json", Accept: "application/json"},
+        multipart: false, binaryOutput: "",
+      };
+    case "video-generation":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Video Tasks", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: {model: trimmedModel, content: [{type: "text", text: "A calm ocean wave at sunrise"}], resolution: "720p"},
+        headers: {"Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": "video-task-example-001"},
+        multipart: false, binaryOutput: "",
+      };
+    case "speech":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Audio Speech (TTS)", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: {model: trimmedModel, input: "Hello from CLIProxyAPI.", voice: "zh_female_cancan_mars_bigtts", response_format: "mp3"},
+        headers: {"Content-Type": "application/json", Accept: "audio/mpeg"},
+        multipart: false, binaryOutput: "speech.mp3",
+      };
+    case "transcriptions":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Audio Transcriptions (ASR)", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: null,
+        headers: {Accept: "application/json"},
+        multipart: true, binaryOutput: "",
+      };
+    case "realtime":
+      return {
+        baseURL, endpoint, method, operation: op, model: trimmedModel,
+        protocol: "Realtime Audio (WebSocket)", stream: false, supportsStream: false, supportsClientConfig: false,
+        body: null,
+        headers: {},
+        multipart: false, binaryOutput: "",
+      };
+    default: {
+      const stream = Boolean(useStream);
+      const body = {
+        model: trimmedModel, messages: [{role: "user", content: "Hello"}], stream,
+        ...(stream ? {stream_options: {include_usage: true}} : {}),
+      };
+      const headers = {"Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json"};
+      return {
+        baseURL, endpoint, method, operation: "chat", model: trimmedModel,
+        protocol: "Chat Completions", stream, supportsStream: true, supportsClientConfig: true,
+        body, headers, multipart: false, binaryOutput: "",
+      };
+    }
+  }
 }
 
 function quickStartShellQuote(value) {
@@ -79,12 +249,219 @@ function quickStartShellQuote(value) {
 function quickStartExample(language, spec) {
   if (spec.error || !spec.endpoint) return "";
   const endpoint = JSON.stringify(spec.endpoint);
+  const headers = Object.entries(spec.headers || {});
+  const quote = quickStartShellQuote;
+
+  if (spec.operation === "realtime") {
+    const realtimePrograms = {
+      curl: () => [
+        '# Realtime audio uses WebSocket (requires websocat or another WebSocket client).',
+        'websocat \\',
+        '  -H "Authorization: Bearer YOUR_API_KEY" \\',
+        '  ' + quote(spec.endpoint),
+      ],
+      python: () => [
+        'import asyncio',
+        'import json',
+        'import websockets',
+        '',
+        'async def main():',
+        '    uri = ' + endpoint,
+        '    headers = {"Authorization": "Bearer YOUR_API_KEY"}',
+        '    async with websockets.connect(uri, additional_headers=headers) as ws:',
+        '        print(await ws.recv())',
+        '        # Send 16 kHz mono PCM16 binary frames, then finish:',
+        '        # await ws.send(pcm_bytes)',
+        '        await ws.send(json.dumps({"type": "finish"}))',
+        '        async for message in ws:',
+        '            print(message)',
+        '',
+        'asyncio.run(main())',
+      ],
+      typescript: () => [
+        'import { WebSocket } from "ws";',
+        '',
+        'const socket = new WebSocket(' + endpoint + ', {',
+        '  headers: { Authorization: "Bearer YOUR_API_KEY" },',
+        '});',
+        'socket.on("message", data => {',
+        '  console.log(data.toString());',
+        '});',
+        'socket.on("open", () => {',
+        '  // Send 16 kHz mono PCM16 binary frames, then finish:',
+        '  // socket.send(pcmBuffer);',
+        '  socket.send(JSON.stringify({ type: "finish" }));',
+        '});',
+      ],
+      go: () => [
+        'package main',
+        '',
+        'import (',
+        '\t"fmt"',
+        '\t"net/http"',
+        '\t"os"',
+        '',
+        '\t"github.com/gorilla/websocket"',
+        ')',
+        '',
+        'func main() {',
+        '\tif err := run(); err != nil {',
+        '\t\tfmt.Fprintln(os.Stderr, err)',
+        '\t\tos.Exit(1)',
+        '\t}',
+        '}',
+        '',
+        'func run() error {',
+        '\theaders := http.Header{"Authorization": {"Bearer YOUR_API_KEY"}}',
+        '\tconn, _, err := websocket.DefaultDialer.Dial(' + endpoint + ', headers)',
+        '\tif err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tdefer func() { _ = conn.Close() }()',
+        '\t// Send 16 kHz mono PCM16 binary frames, then send {"type":"finish"}.',
+        '\tif err := conn.WriteJSON(map[string]string{"type": "finish"}); err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tfor {',
+        '\t\t_, message, err := conn.ReadMessage()',
+        '\t\tif err != nil {',
+        '\t\t\treturn err',
+        '\t\t}',
+        '\t\tfmt.Println(string(message))',
+        '\t}',
+        '}',
+      ],
+    };
+    return realtimePrograms[language]().join("\n") + "\n";
+  }
+
+  if (spec.multipart) {
+    const modelLiteral = JSON.stringify(spec.model);
+    const multipartPrograms = {
+      curl: () => [
+        '',
+        'curl -X POST --fail-with-body \\',
+        '  ' + quote(spec.endpoint) + ' \\',
+        '  -H "Authorization: Bearer YOUR_API_KEY" \\',
+        ...headers.map(([name, value]) => '  -H ' + quote(name + ': ' + value) + ' \\'),
+        '  --form-string ' + quote('model=' + spec.model) + ' \\',
+        '  -F \'file=@sample.wav;type=audio/wav\'',
+      ],
+      python: () => [
+        'import requests',
+        '',
+        'with open("sample.wav", "rb") as audio_file:',
+        '    with requests.post(',
+        '        ' + endpoint + ',',
+        '        data={"model": ' + modelLiteral + '},',
+        '        files={"file": ("sample.wav", audio_file, "audio/wav")},',
+        '        headers={',
+        '            "Authorization": "Bearer YOUR_API_KEY",',
+        ...headers.map(([name, value]) => '            ' + JSON.stringify(name) + ': ' + JSON.stringify(value) + ','),
+        '        },',
+        '        allow_redirects=False,',
+        '    ) as response:',
+        '        if not 200 <= response.status_code < 300:',
+        '            raise SystemExit(f"HTTP {response.status_code}: {response.text}")',
+        '        print(response.text)',
+      ],
+      typescript: () => [
+        'import { openAsBlob } from "node:fs";',
+        'import { stdout } from "node:process";',
+        '',
+        'const form = new FormData();',
+        'form.append("model", ' + modelLiteral + ');',
+        'form.append("file", await openAsBlob("sample.wav", { type: "audio/wav" }), "sample.wav");',
+        '',
+        'const response: Response = await fetch(' + endpoint + ', {',
+        '  method: "POST",',
+        '  redirect: "manual",',
+        '  headers: {',
+        '    Authorization: "Bearer YOUR_API_KEY",',
+        ...headers.map(([name, value]) => '    ' + JSON.stringify(name) + ': ' + JSON.stringify(value) + ','),
+        '  },',
+        '  body: form,',
+        '});',
+        'if (!response.ok) {',
+        '  throw new Error("HTTP " + response.status + ": " + await response.text());',
+        '}',
+        'stdout.write(await response.text());',
+      ],
+      go: () => [
+        'package main',
+        '',
+        'import (',
+        '\t"bytes"',
+        '\t"fmt"',
+        '\t"io"',
+        '\t"mime/multipart"',
+        '\t"net/http"',
+        '\t"os"',
+        ')',
+        '',
+        'func main() {',
+        '\tif err := run(); err != nil {',
+        '\t\tfmt.Fprintln(os.Stderr, err)',
+        '\t\tos.Exit(1)',
+        '\t}',
+        '}',
+        '',
+        'func run() error {',
+        '\tvar body bytes.Buffer',
+        '\twriter := multipart.NewWriter(&body)',
+        '\tif err := writer.WriteField("model", ' + modelLiteral + '); err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tpart, err := writer.CreateFormFile("file", "sample.wav")',
+        '\tif err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\taudio, err := os.Open("sample.wav")',
+        '\tif err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tdefer func() { _ = audio.Close() }()',
+        '\tif _, err := io.Copy(part, audio); err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tif err := writer.Close(); err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\trequest, err := http.NewRequest(http.MethodPost, ' + endpoint + ', &body)',
+        '\tif err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\trequest.Header.Set("Authorization", "Bearer YOUR_API_KEY")',
+        ...headers.map(([name, value]) => '\trequest.Header.Set(' + JSON.stringify(name) + ', ' + JSON.stringify(value) + ')'),
+        '\trequest.Header.Set("Content-Type", writer.FormDataContentType())',
+        '\tclient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {',
+        '\t\treturn http.ErrUseLastResponse',
+        '\t}}',
+        '\tresponse, err := client.Do(request)',
+        '\tif err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tdefer func() { _ = response.Body.Close() }()',
+        '\tif response.StatusCode < 200 || response.StatusCode >= 300 {',
+        '\t\tfmt.Fprintln(os.Stderr, response.Status)',
+        '\t\t_, _ = io.Copy(os.Stderr, response.Body)',
+        '\t\treturn fmt.Errorf("request failed")',
+        '\t}',
+        '\t_, err = io.Copy(os.Stdout, response.Body)',
+        '\treturn err',
+        '}',
+      ],
+    };
+    return multipartPrograms[language]().join("\n") + "\n";
+  }
+
   const body = JSON.stringify(spec.body);
   const bodyLiteral = JSON.stringify(body);
   // ASCII JSON survives command-line code pages when Bash invokes Windows curl.
   const shellBody = body.replace(/[\u007f-\uffff]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
-  const headers = Object.entries(spec.headers);
-  const quote = quickStartShellQuote;
+  const binaryFile = spec.binaryOutput || "";
+  const binaryLiteral = JSON.stringify(binaryFile);
+
   const programs = {
     curl: () => [
       '',
@@ -92,7 +469,9 @@ function quickStartExample(language, spec) {
       '  ' + quote(spec.endpoint) + ' \\',
       '  -H "Authorization: Bearer YOUR_API_KEY" \\',
       ...headers.map(([name, value]) => '  -H ' + quote(name + ': ' + value) + ' \\'),
-      '  -d ' + quote(shellBody),
+      ...(binaryFile
+        ? ['  -d ' + quote(shellBody) + ' \\', '  -o ' + quote(binaryFile) + ' && printf \'Saved %s\\n\' ' + quote(binaryFile)]
+        : ['  -d ' + quote(shellBody)]),
     ],
     python: () => [
       'import requests',
@@ -109,9 +488,17 @@ function quickStartExample(language, spec) {
       ') as response:',
       '    if not 200 <= response.status_code < 300:',
       '        raise SystemExit(f"HTTP {response.status_code}: {response.text}")',
-      ...(spec.stream ? ['    for line in response.iter_lines(decode_unicode=True):', '        print(line if isinstance(line, str) else line.decode("utf-8"), flush=True)'] : ['    print(response.text)']),
+      ...(binaryFile ? [
+        '    with open(' + binaryLiteral + ', "wb") as output:',
+        '        output.write(response.content)',
+        '    print("Saved " + ' + binaryLiteral + ')',
+      ] : spec.stream ? [
+        '    for line in response.iter_lines(decode_unicode=True):',
+        '        print(line if isinstance(line, str) else line.decode("utf-8"), flush=True)',
+      ] : ['    print(response.text)']),
     ],
     typescript: () => [
+      ...(binaryFile ? ['import { writeFile } from "node:fs/promises";'] : []),
       'import { stdout } from "node:process";',
       '',
       '',
@@ -127,7 +514,10 @@ function quickStartExample(language, spec) {
       'if (!response.ok) {',
       '  throw new Error("HTTP " + response.status + ": " + await response.text());',
       '}',
-      ...(spec.stream ? [
+      ...(binaryFile ? [
+        'await writeFile(' + binaryLiteral + ', Buffer.from(await response.arrayBuffer()));',
+        'stdout.write("Saved " + ' + binaryLiteral + ' + "\\n");',
+      ] : spec.stream ? [
         'if (!response.body) throw new Error("Missing response stream");',
         'const reader = response.body.getReader();',
         'while (true) {',
@@ -176,8 +566,17 @@ function quickStartExample(language, spec) {
       '\t\t_, _ = io.Copy(os.Stderr, response.Body)',
       '\t\treturn fmt.Errorf("request failed")',
       '\t}',
-      '\t_, err = io.Copy(os.Stdout, response.Body)',
-      '\treturn err',
+      ...(binaryFile ? [
+        '\tdata, err := io.ReadAll(response.Body)',
+        '\tif err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tif err := os.WriteFile(' + binaryLiteral + ', data, 0o600); err != nil {',
+        '\t\treturn err',
+        '\t}',
+        '\tfmt.Println("Saved " + ' + binaryLiteral + ')',
+        '\treturn nil',
+      ] : ['\t_, err = io.Copy(os.Stdout, response.Body)', '\treturn err']),
       '}',
     ],
   };
@@ -185,7 +584,7 @@ function quickStartExample(language, spec) {
 }
 
 function quickStartClientConfig(spec, providerID, providerName = providerID) {
-  if (spec.error || !spec.endpoint) return "";
+  if (spec.error || !spec.endpoint || !spec.supportsClientConfig) return "";
   const provider = providerName;
   return JSON.stringify({models: [{id: spec.model, name: provider + " · " + spec.model, vendor: provider,
     url: spec.endpoint, apiKey: "YOUR_API_KEY", supportsToolCall: true}], availableModels: [spec.model]}, null, 2) + "\n";
@@ -210,6 +609,7 @@ function PanelQuickStart() {
   const [view, setView] = y.useState("api");
   const [languageID, setLanguageID] = y.useState("curl");
   const [modelInput, setModel] = y.useState(null);
+  const [selectedOperation, setOperation] = y.useState("");
   const [stream, setStream] = y.useState(false);
   const [baseInput, setBaseInput] = y.useState(() => {
     const origin = (configuredBase || window.location.origin).replace(/\/v0\/management\/?$/, "");
@@ -220,16 +620,23 @@ function PanelQuickStart() {
     .filter(provider => provider.credentials.some(item => !item.disabled && item.models.length))
     .map(provider => [provider.id, provider.name || provider.id]));
   const providerID = selectedProvider || Object.keys(providers)[0] || "";
-  const models = [...new Set((inventory.data?.providers?.find(row => row.id === providerID)?.credentials ?? [])
+  const providerRow = inventory.data?.providers?.find(row => row.id === providerID);
+  const models = [...new Set((providerRow?.credentials ?? [])
     .filter(row => !row.disabled).flatMap(row => row.models ?? []))].sort();
   const isClient = view === "client";
   const model = modelInput ?? quickStartDefaultModel(providerID, models);
-  const spec = quickStartRequest(providerID, baseInput, model, !isClient && stream);
+  const operations = quickStartModelOperations(providerRow, model);
+  const operation = operations.includes(selectedOperation) ? selectedOperation : operations[0];
+  const spec = quickStartRequest(providerID, baseInput, model, !isClient && stream, operation);
   const language = quickStartLanguages.find(row => row.id === languageID);
   const filename = isClient ? "models.json" : language.filename;
   const content = isClient ? quickStartClientConfig(spec, providerID, providers[providerID]) : quickStartExample(languageID, spec);
   const invalidBase = spec.error === "invalidBase";
-
+  const operationMeta = quickStartOperationMeta[spec.operation] || quickStartOperationMeta.chat;
+  const formatTag = spec.operation === "realtime" ? "WebSocket"
+    : spec.binaryOutput ? "MP3"
+    : spec.multipart ? "multipart/form-data"
+    : spec.stream ? "SSE" : "JSON";
 
   y.useEffect(() => {
     if (inventory.error) consoleNotify("quick.modelReadError", {}, "error");
@@ -261,19 +668,31 @@ function PanelQuickStart() {
     h("ol", {className: "quick-start-steps", "aria-label": t("steps")},
       h("li", null, h(Yi, {to: "/clients"}, t("keyStep"))),
       h("li", null, h(Yi, {to: "/quota"}, t("quotaStep"))),
-      h("li", null, t("copyStep"))),
+      h("li", null, h("span", null, t("copyStep")))),
     h("nav", {className: "console-tabs quick-start-tabs", "aria-label": t("views")},
       ["api", "client"].map(id => h("button", {key: id, type: "button", "aria-pressed": view === id, onClick: () => setView(id)}, t(id)))),
     h("div", {className: "quick-start-grid"},
       h("section", {className: "console-section quick-start-settings", "aria-label": t("settings")},
         h("h2", null, t("settings")),
         h("label", {className: "console-field"}, t("provider"),
-          h("select", {value: providerID, onChange: event => { setProviderID(event.target.value); setModel(null); }},
+          h("select", {value: providerID, onChange: event => { setProviderID(event.target.value); setModel(null); setOperation(""); }},
             Object.entries(providers).map(([id, label]) => h("option", {key: id, value: id}, label)))),
         h("label", {className: "console-field"}, t("model"),
           h("input", {value: model, list: "quick-start-models", placeholder: t("modelPlaceholder"), spellCheck: false,
-            "aria-invalid": spec.error === "invalidModel" || undefined, onChange: event => setModel(event.target.value)}),
+            "aria-invalid": spec.error === "invalidModel" || undefined,
+            onChange: event => { setModel(event.target.value); setOperation(""); }}),
           h("datalist", {id: "quick-start-models"}, models.map(id => h("option", {key: id, value: id})))),
+        operations.length > 1
+          ? h("label", {className: "console-field"}, t("operation"),
+            h("select", {value: operation, onChange: event => setOperation(event.target.value)},
+              operations.map(op => {
+                const meta = quickStartOperationMeta[op] || quickStartOperationMeta.chat;
+                return h("option", {key: op, value: op}, t(meta.labelKey) + " (/v1" + meta.path + ")");
+              })))
+          : h("div", {className: "console-field"}, h("span", null, t("operation")),
+            h("div", {className: "quick-start-operation-value"},
+              h("span", null, t(operationMeta.labelKey)),
+              h("code", null, "/v1" + operationMeta.path))),
         inventory.pending && !inventory.data && h("p", {className: "console-help"}, t("modelLoading")),
         inventory.error && h("p", {className: "console-help"}, t("modelReadError")),
         h("label", {className: "console-field"}, "API Base URL",
@@ -283,8 +702,8 @@ function PanelQuickStart() {
         h("p", {id: "quick-base-hint", className: "console-help"}, t("baseHint")),
         invalidBase && h("p", {className: "console-inline-error", id: "quick-base-error"}, t("invalidBase")),
         spec.endpoint && h("div", {className: "quick-start-endpoint"},
-          h("span", {className: "console-help"}, t("endpoint")), h("code", null, "POST " + spec.endpoint)),
-        !isClient && h("label", {className: "quick-start-stream"},
+          h("span", {className: "console-help"}, t("endpoint")), h("code", null, (spec.method || "POST") + " " + spec.endpoint)),
+        !isClient && spec.supportsStream && h("label", {className: "quick-start-stream"},
           h("input", {type: "checkbox", checked: stream, onChange: event => setStream(event.target.checked)}), t("stream")),
         h("details", {className: "console-diagnostics quick-start-details"},
           h("summary", null, t("connectionHelp")), h("p", {className: "console-help"}, t("addressHelp")),
@@ -300,12 +719,12 @@ function PanelQuickStart() {
         content ? h("div", {className: "quick-start-code"},
           h("div", {className: "quick-start-code-header"},
             h("code", null, isClient ? ".codebuddy/" + filename : filename),
-            !isClient && h("span", {className: "console-help"}, spec.protocol + (spec.stream ? " · SSE" : " · JSON"))),
+            !isClient && h("span", {className: "console-help"}, spec.protocol + " · " + formatTag)),
           h("pre", {tabIndex: 0, "aria-label": filename}, h("code", null, content)),
-          !isClient && h("footer", {className: "quick-start-code-footer"},
+          !isClient && (languageID === "typescript" || spec.stream) && h("footer", {className: "quick-start-code-footer"},
             languageID === "typescript" && h("span", {className: "console-help"}, "Node.js 22.18+"),
             spec.stream && h("span", {className: "console-help"}, t("streamHelp")))) :
-          h("div", {className: "console-empty quick-start-empty", role: "status"}, t(spec.error)),
+          h("div", {className: "console-empty quick-start-empty", role: "status"}, t(spec.error || "clientChatOnly")),
         h("details", {className: "console-diagnostics quick-start-details"},
-          h("summary", null, t("protocol")), h("p", {className: "console-help"}, t("chatDetail"))))));
+          h("summary", null, t("protocol")), h("p", {className: "console-help"}, t(operationMeta.detailKey))))));
 }

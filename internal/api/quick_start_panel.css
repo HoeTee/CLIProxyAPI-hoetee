@@ -3,25 +3,71 @@
 }
 
 .quick-start-steps {
+  list-style: none;
+  counter-reset: quick-start-step;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 30px;
+  align-items: center;
+  gap: 10px 20px;
   margin: 0 0 20px;
-  padding-inline-start: 24px;
+  padding: 10px 16px;
   font-size: 1rem;
   color: var(--console-muted);
+  background: var(--console-surface);
+  border: 1px solid var(--console-border);
+  border-radius: var(--console-radius, 12px);
 }
 
 .quick-start-steps li {
-  padding-inline-start: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  counter-increment: quick-start-step;
+  font-size: 0.875rem;
+  line-height: 1.4;
 }
 
-.quick-start-steps li::marker {
-  font-weight: 650;
+.quick-start-steps li::before {
+  content: counter(quick-start-step);
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--console-accent-soft);
+  color: var(--console-accent);
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.quick-start-steps li:not(:last-child)::after {
+  content: "›";
+  margin-inline-start: 10px;
+  color: var(--console-muted);
+  opacity: 0.65;
+  font-size: 16px;
+  line-height: 1;
+  user-select: none;
+}
+
+.quick-start .quick-start-steps a {
+  display: inline-flex;
+  align-items: center;
   color: var(--console-text);
+  font-weight: 600;
+  text-decoration: none;
+  text-underline-offset: 3px;
+  transition: color 140ms;
 }
 
-.quick-start-steps a { display: inline-flex; align-items: center; min-height: 44px; }
+.quick-start .quick-start-steps a:hover {
+  color: var(--console-accent);
+  text-decoration: underline;
+}
 
 .quick-start .quick-start-tabs {
   margin-block: 0 16px;
@@ -53,6 +99,29 @@
 
 .quick-start-settings :is(input:not([type="checkbox"]), select) {
   width: 100%;
+}
+
+.quick-start-operation-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-subtle);
+  color: var(--console-text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.quick-start-operation-value code {
+  font-size: 0.8125rem;
+  color: var(--console-muted);
+  overflow-wrap: anywhere;
 }
 
 .quick-start-endpoint {
@@ -161,5 +230,11 @@
 
   .quick-start-steps {
     display: grid;
+    gap: 6px;
+    padding: 10px 14px;
+  }
+
+  .quick-start-steps li:not(:last-child)::after {
+    display: none;
   }
 }

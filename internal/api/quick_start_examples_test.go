@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 )
@@ -26,10 +28,15 @@ import (
 type quickStartFixture struct {
 	Name string
 	Spec struct {
-		Endpoint string
-		Body     map[string]any
-		Headers  map[string]string
-		Stream   bool
+		Endpoint     string
+		Method       string
+		Operation    string
+		Model        string
+		Body         map[string]any
+		Headers      map[string]string
+		Stream       bool
+		Multipart    bool
+		BinaryOutput string
 	}
 	Examples map[string]string
 }
@@ -60,6 +67,7 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 			var active quickStartFixture
 			var fixtureMu sync.Mutex
 			requests := make(chan error, 2)
+			fixtureAudio := []byte("ID3fixture-audio")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fixtureMu.Lock()
 				fixture := active
@@ -74,6 +82,11 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 					w.WriteHeader(http.StatusUnprocessableEntity)
 					_, _ = io.WriteString(w, "fixture error")
 				default:
+					if fixture.Spec.BinaryOutput != "" {
+						w.Header().Set("Content-Type", "audio/mpeg")
+						_, _ = w.Write(fixtureAudio)
+						return
+					}
 					if fixture.Spec.Stream {
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = io.WriteString(w, "data: fixture SSE\n\n")
@@ -98,8 +111,13 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 				t.Run(fixture.Name, func(t *testing.T) {
 					t.Setenv("NO_PROXY", "127.0.0.1,localhost")
 					dir := t.TempDir()
+					if fixture.Spec.Multipart {
+						if errWav := os.WriteFile(filepath.Join(dir, "sample.wav"), quickStartFixtureWAV(), 0o600); errWav != nil {
+							t.Fatal(errWav)
+						}
+					}
 					example := strings.ReplaceAll(fixture.Examples[lang.id], "YOUR_API_KEY", "quick-start-fixture-user-key")
-					if errWrite := os.WriteFile(filepath.Join(dir, lang.filename), []byte(example), 0600); errWrite != nil {
+					if errWrite := os.WriteFile(filepath.Join(dir, lang.filename), []byte(example), 0o600); errWrite != nil {
 						t.Fatal(errWrite)
 					}
 					args := []string{lang.filename}
@@ -118,7 +136,9 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 					case "http-error":
 						want, wantFailure = "fixture error", true
 					default:
-						if fixture.Spec.Stream {
+						if fixture.Spec.BinaryOutput != "" {
+							want = "Saved " + fixture.Spec.BinaryOutput
+						} else if fixture.Spec.Stream {
 							want = "data: fixture SSE"
 						}
 					}
@@ -128,6 +148,12 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 					}
 					if (errRun != nil) != wantFailure || !bytes.Contains(output, []byte(want)) {
 						t.Fatalf("example: %v\n%s", errRun, output)
+					}
+					if fixture.Spec.BinaryOutput != "" {
+						gotAudio, errAudio := os.ReadFile(filepath.Join(dir, fixture.Spec.BinaryOutput))
+						if errAudio != nil || !bytes.Equal(gotAudio, fixtureAudio) {
+							t.Fatalf("binary output mismatch: err=%v got=%q want=%q", errAudio, gotAudio, fixtureAudio)
+						}
 					}
 					select {
 					case requestErr := <-requests:
@@ -161,8 +187,29 @@ func validateQuickStartRequest(request *http.Request, fixture quickStartFixture)
 	}
 	for name, expected := range fixture.Spec.Headers {
 		if request.Header.Get(name) != expected {
-			return fmt.Errorf("unexpected %s header", name)
+			return fmt.Errorf("unexpected %s header: got %q want %q", name, request.Header.Get(name), expected)
 		}
+	}
+	if fixture.Spec.Multipart {
+		if errParse := request.ParseMultipartForm(1 << 20); errParse != nil {
+			return fmt.Errorf("parse multipart form: %w", errParse)
+		}
+		if gotModel := request.PostFormValue("model"); gotModel != fixture.Spec.Model {
+			return fmt.Errorf("unexpected multipart model: got %q want %q", gotModel, fixture.Spec.Model)
+		}
+		file, _, errFile := request.FormFile("file")
+		if errFile != nil {
+			return fmt.Errorf("missing multipart audio file: %w", errFile)
+		}
+		defer func() { _ = file.Close() }()
+		wav, errRead := io.ReadAll(file)
+		if errRead != nil {
+			return errRead
+		}
+		if _, errDur := arkplan.WAVDurationMS(wav); errDur != nil {
+			return fmt.Errorf("invalid multipart WAV: %w", errDur)
+		}
+		return nil
 	}
 	raw, errRead := io.ReadAll(request.Body)
 	if errRead != nil {
@@ -182,7 +229,49 @@ func validateQuickStartRequest(request *http.Request, fixture quickStartFixture)
 			return fmt.Errorf("official Plan rejects the generated example: %w", errPrepare)
 		}
 	}
+	switch fixture.Spec.Operation {
+	case "embeddings":
+		if _, errEmbed := arkplan.ParseEmbeddingRequest(raw, arkplan.EmbeddingText); errEmbed != nil {
+			return fmt.Errorf("Ark text embeddings rejects the generated example: %w", errEmbed)
+		}
+	case "multimodal-embeddings":
+		if _, errEmbed := arkplan.ParseEmbeddingRequest(raw, arkplan.EmbeddingMultimodal); errEmbed != nil {
+			return fmt.Errorf("Ark multimodal embeddings rejects the generated example: %w", errEmbed)
+		}
+	case "video-generation":
+		if _, _, errVideo := arkplan.DecodeVideoRequest(raw); errVideo != nil {
+			return fmt.Errorf("Ark video tasks rejects the generated example: %w", errVideo)
+		}
+	case "speech":
+		var input arkplan.SpeechInput
+		if errUnmarshal := json.Unmarshal(raw, &input); errUnmarshal != nil {
+			return errUnmarshal
+		}
+		if errSpeech := input.Validate(); errSpeech != nil {
+			return fmt.Errorf("Ark speech rejects the generated example: %w", errSpeech)
+		}
+	}
 	return nil
+}
+
+// quickStartFixtureWAV builds a minimal 16 kHz mono PCM16 WAV clip (10 ms) for multipart ASR tests.
+func quickStartFixtureWAV() []byte {
+	const pcmBytes = 320
+	buf := bytes.NewBuffer(make([]byte, 0, 44+pcmBytes))
+	buf.WriteString("RIFF")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(36+pcmBytes))
+	buf.WriteString("WAVEfmt ")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(buf, binary.LittleEndian, uint32(16000))
+	_ = binary.Write(buf, binary.LittleEndian, uint32(32000))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(pcmBytes))
+	buf.Write(make([]byte, pcmBytes))
+	return buf.Bytes()
 }
 
 func quickStartFindRunner(names ...string) string {

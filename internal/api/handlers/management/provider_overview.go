@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -32,8 +33,9 @@ type overviewCredential struct {
 }
 
 type overviewModelRoute struct {
-	Upstream string `json:"upstream"`
-	Public   string `json:"public"`
+	Upstream   string   `json:"upstream"`
+	Public     string   `json:"public"`
+	Operations []string `json:"operations,omitempty"`
 }
 
 func (h *Handler) SetCodexCatalogRefreshHook(hook func(context.Context, string) error) {
@@ -77,11 +79,13 @@ func (h *Handler) GetProviderOverview(c *gin.Context) {
 func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager) []overviewProvider {
 	byID := make(map[string]*overviewProvider)
 	compatibility := make(map[string]*overviewProvider)
-	for _, entry := range cfg.OpenAICompatibility {
+	compatConfigs := make(map[string]*config.OpenAICompatibility)
+	for i := range cfg.OpenAICompatibility {
+		entry := &cfg.OpenAICompatibility[i]
 		if strings.TrimSpace(entry.BaseURL) == "" {
 			continue
 		}
-		id := usageBoardCompatibilityID(entry)
+		id := usageBoardCompatibilityID(*entry)
 		protocol := entry.BillingProvider()
 		if protocol == "" {
 			protocol = "openai-compatibility"
@@ -95,7 +99,8 @@ func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager
 			name = id
 		}
 		item := &overviewProvider{ID: id, Name: name, Protocol: protocol, Status: status, Credentials: []overviewCredential{}}
-		byID[id], compatibility[entry.ProviderKey()] = item, item
+		providerKey := entry.ProviderKey()
+		byID[id], compatibility[providerKey], compatConfigs[providerKey] = item, item, entry
 	}
 	var auths []*coreauth.Auth
 	if manager != nil {
@@ -167,6 +172,7 @@ func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager
 				credential.Name = auth.ID
 			}
 		}
+		compatEntry := resolveOverviewCompatEntry(cfg, compatConfigs, auth, providerKey)
 		for _, model := range reg.GetModelsForClient(auth.ID) {
 			credential.Models = append(credential.Models, model.ID)
 			upstream := model.MetadataModelID
@@ -176,8 +182,16 @@ func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager
 					upstream = model.ID
 				}
 			}
-			if upstream != "" {
-				credential.ModelRoutes = append(credential.ModelRoutes, overviewModelRoute{Upstream: upstream, Public: model.ID})
+			ops, compatUpstream := compatibilityModelOperations(compatEntry, auth.Prefix, model)
+			if upstream == "" && compatUpstream != "" {
+				upstream = compatUpstream
+			}
+			if upstream != "" || len(ops) > 0 {
+				credential.ModelRoutes = append(credential.ModelRoutes, overviewModelRoute{
+					Upstream:   upstream,
+					Public:     model.ID,
+					Operations: ops,
+				})
 			}
 		}
 		sort.Strings(credential.Models)
@@ -203,4 +217,85 @@ func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager
 	}
 	sort.Slice(providers, func(i, j int) bool { return providers[i].ID < providers[j].ID })
 	return providers
+}
+
+func resolveOverviewCompatEntry(cfg *config.Config, compatConfigs map[string]*config.OpenAICompatibility, auth *coreauth.Auth, providerKey string) *config.OpenAICompatibility {
+	if cfg == nil || auth == nil {
+		return nil
+	}
+	if idxStr := strings.TrimSpace(auth.Attributes["config_index"]); idxStr != "" {
+		if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(cfg.OpenAICompatibility) {
+			candidate := &cfg.OpenAICompatibility[idx]
+			if providerKey == "" || candidate.ProviderKey() == providerKey {
+				return candidate
+			}
+		}
+	}
+	if entry := compatConfigs[providerKey]; entry != nil {
+		return entry
+	}
+	return compatConfigs[strings.TrimSpace(auth.Provider)]
+}
+
+func compatibilityModelOperations(entry *config.OpenAICompatibility, authPrefix string, model *registry.ModelInfo) ([]string, string) {
+	if model == nil {
+		return nil, ""
+	}
+	if entry == nil {
+		if model.Type == registry.OpenAIImageModelType {
+			return []string{string(config.OperationImageGeneration)}, ""
+		}
+		return nil, ""
+	}
+	prefix := strings.TrimSpace(entry.Prefix)
+	if prefix == "" {
+		prefix = strings.TrimSpace(authPrefix)
+	}
+	seen := make(map[string]struct{})
+	var upstream string
+	for _, configured := range entry.Models {
+		if configured.Disabled {
+			continue
+		}
+		name := strings.TrimSpace(configured.Name)
+		alias := strings.TrimSpace(configured.Alias)
+		base := alias
+		if base == "" {
+			base = name
+		}
+		if base == "" {
+			continue
+		}
+		matched := model.ID == config.PublicModelName(prefix, base) ||
+			(prefix != "" && model.ID == prefix+"/"+base) ||
+			(model.RouteModelID != "" && model.RouteModelID == base) ||
+			(prefix == "" && model.ID == base)
+		if !matched {
+			continue
+		}
+		if upstream == "" && name != "" {
+			upstream = name
+		}
+		if len(configured.Operations) > 0 {
+			for _, op := range configured.Operations {
+				if normalized := strings.ToLower(strings.TrimSpace(string(op))); normalized != "" {
+					seen[normalized] = struct{}{}
+				}
+			}
+		} else if configured.Image {
+			seen[string(config.OperationImageGeneration)] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		if model.Type == registry.OpenAIImageModelType {
+			return []string{string(config.OperationImageGeneration)}, upstream
+		}
+		return nil, upstream
+	}
+	ops := make([]string, 0, len(seen))
+	for op := range seen {
+		ops = append(ops, op)
+	}
+	sort.Strings(ops)
+	return ops, upstream
 }
