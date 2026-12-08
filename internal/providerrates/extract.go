@@ -38,7 +38,7 @@ func extractCodex(ctx context.Context, client *http.Client, profile string, doc 
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&proposal) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
 		proposal.Table == nil || proposal.Model == nil || proposal.Input == nil || proposal.Cached == nil || proposal.Output == nil {
-		return nil, errors.New("DeepSeek official rate table proposal is invalid")
+		return nil, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) table proposal is invalid")
 	}
 	return verifyProposal(profile, doc, *proposal.Table, [4]int{*proposal.Model, *proposal.Input, *proposal.Cached, *proposal.Output})
 }
@@ -46,7 +46,7 @@ func extractCodex(ctx context.Context, client *http.Client, profile string, doc 
 func extractCandidate(ctx context.Context, client *http.Client, tables [][][]string, apiKey, model, prompt string) (string, error) {
 	source, err := json.Marshal(tables)
 	if err != nil || len(source) > maxExtractionBytes {
-		return "", errors.New("official rate source is too large for DeepSeek extraction")
+		return "", errors.New("official rate source is too large for optional AI rate-parser helper")
 	}
 	requestBody, err := json.Marshal(map[string]any{
 		"model": model, "stream": false, "max_tokens": 512, "temperature": 0,
@@ -73,15 +73,18 @@ func extractCandidate(ctx context.Context, client *http.Client, tables [][][]str
 	trusted.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := trusted.Do(req)
 	if err != nil {
-		return "", errors.New("DeepSeek official rate extraction request failed")
+		return "", errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", fmt.Errorf("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) authentication failed (HTTP %d); update or clear DEEPSEEK_EXTRACTOR_API_KEY in .env", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("DeepSeek official rate extraction returned HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) returned HTTP %d", resp.StatusCode)
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxExtractionBytes+1))
 	if err != nil || len(responseBody) > maxExtractionBytes {
-		return "", errors.New("DeepSeek official rate extraction result could not be read")
+		return "", errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response could not be read")
 	}
 	var response struct {
 		Choices []struct {
@@ -92,13 +95,13 @@ func extractCandidate(ctx context.Context, client *http.Client, tables [][][]str
 		} `json:"choices"`
 	}
 	if json.Unmarshal(responseBody, &response) != nil || len(response.Choices) != 1 || response.Choices[0].FinishReason != "stop" {
-		return "", errors.New("DeepSeek official rate extraction result is incomplete")
+		return "", errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response is incomplete")
 	}
 	return response.Choices[0].Message.Content, nil
 }
 
 func verifyProposal(profile string, doc sourceDocument, index int, columns [4]int) (map[string]quotameter.Price, error) {
-	invalid := errors.New("DeepSeek official rate table proposal does not match the downloaded page")
+	invalid := errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) table proposal does not match the downloaded page")
 	if index < 0 || index >= len(doc.tables) {
 		return nil, invalid
 	}

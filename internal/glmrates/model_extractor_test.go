@@ -298,6 +298,42 @@ func TestDeepSeekExtractionBlocksRedirectBeforeSendingCredential(t *testing.T) {
 	}
 }
 
+func TestDeepSeekExtractionAuthErrorClarity(t *testing.T) {
+	raw, _ := extractionFixture(t)
+	const secretKey = "fixture-secret-glm-extractor-key"
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		wantHTTP   string
+	}{
+		{name: "unauthorized", statusCode: http.StatusUnauthorized, wantHTTP: "HTTP 401"},
+		{name: "forbidden", statusCode: http.StatusForbidden, wantHTTP: "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doer := documentDoer(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.statusCode,
+					Body:       io.NopCloser(strings.NewReader("auth error: " + secretKey)),
+				}, nil
+			})
+			_, err := NewDeepSeekExtractor(secretKey, "deepseek-flash", doer).Extract(context.Background(), raw, time.Now())
+			if err == nil {
+				t.Fatal("expected auth failure to return an error")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "DEEPSEEK_EXTRACTOR_API_KEY") || !strings.Contains(msg, tc.wantHTTP) {
+				t.Fatalf("error %q must mention DEEPSEEK_EXTRACTOR_API_KEY and %s", msg, tc.wantHTTP)
+			}
+			if strings.Contains(msg, "DeepSeek official rate") || strings.Contains(msg, "DeepSeek rate extraction") {
+				t.Fatalf("error %q must not contain misleading DeepSeek rate wording", msg)
+			}
+			if strings.Contains(msg, secretKey) {
+				t.Fatalf("error %q leaked API key secret", msg)
+			}
+		})
+	}
+}
+
 type documentRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f documentRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

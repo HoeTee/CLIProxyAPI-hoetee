@@ -331,12 +331,16 @@ func download(ctx context.Context, client *http.Client, source string) ([]byte, 
 func (s *Store) extractCodex(ctx context.Context, client *http.Client, profile string, doc sourceDocument, parseErr error) (map[string]quotameter.Price, error) {
 	apiKey, model, enabled, err := glmrates.LoadDeepSeekExtractionConfig()
 	if err != nil {
-		return nil, errors.New("official rate parsing failed and DeepSeek configuration is invalid")
+		return nil, fmt.Errorf("%v (optional AI rate-parser helper DEEPSEEK_EXTRACTOR_API_KEY config is invalid)", parseErr)
 	}
 	if !enabled {
 		return nil, parseErr
 	}
-	return extractCodex(ctx, client, profile, doc, apiKey, model)
+	prices, errExtract := extractCodex(ctx, client, profile, doc, apiKey, model)
+	if errExtract != nil {
+		return nil, fmt.Errorf("%v (%v)", parseErr, errExtract)
+	}
+	return prices, nil
 }
 
 func persist(path string, records map[string]catalog) error {

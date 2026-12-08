@@ -74,6 +74,12 @@ consoleRegisterRows({
   "rates.lastSuccessAt": ["Last successful check", "最近成功", "最近成功", "Последняя успешная проверка"],
   "rates.holidayCalendarUntil": ["Holiday calendar coverage ends", "节假日日历覆盖至", "假日日曆涵蓋至", "Срок действия производственного календаря"],
   "rates.syncFailed": ["Rate sync failed. Existing verified rates remain active; new models without rates stay unavailable.", "费率同步失败，旧模型沿用有效费率；缺少费率的新模型暂不可用。", "費率同步失敗，舊模型沿用有效費率；缺少費率的新模型暫不可用。", "Сбой синхронизации. Проверенные тарифы сохранены; новые модели без тарифа недоступны."],
+  "rates.extractorAuthFailed": [
+    "Optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY in .env) failed authentication (HTTP {{status}}). This helper is unrelated to the current provider; update or clear DEEPSEEK_EXTRACTOR_API_KEY in .env.",
+    "可选辅助费率解析器（.env 中的 DEEPSEEK_EXTRACTOR_API_KEY）鉴权失败（HTTP {{status}}）。该配置仅用于官方网页改版时的辅助解析，与当前供应商账号无关；请更新或清空 .env 中的 DEEPSEEK_EXTRACTOR_API_KEY。",
+    "可選輔助費率解析器（.env 中的 DEEPSEEK_EXTRACTOR_API_KEY）驗證失敗（HTTP {{status}}）。此設定僅用於官方網頁改版時的輔助解析，與目前供應商帳號無關；請更新或清空 .env 中的 DEEPSEEK_EXTRACTOR_API_KEY。",
+    "Ошибка аутентификации опционального ИИ-парсера тарифов (DEEPSEEK_EXTRACTOR_API_KEY в .env, HTTP {{status}}). Этот ключ не относится к текущему провайдеру; обновите или очистите DEEPSEEK_EXTRACTOR_API_KEY в .env."
+  ],
   "rates.documentModels": ["The upstream has no model list. Showing models from the official rate document.", "上游未提供模型列表，现显示官方费率文档中的模型。", "上游未提供模型列表，現顯示官方費率文件中的模型。", "Список моделей получен из официальной документации тарифов."],
   "rates.pending": ["Waiting for verified rate", "费率待同步", "費率待同步", "Ожидание тарифа"],
   "rates.available": ["Rate verified", "费率已核验", "費率已核驗", "Тариф проверен"],
@@ -139,6 +145,14 @@ consoleRegisterRows({
   "rates.peakCachedShort": ["Cache ", "缓存 ", "快取 ", "Кэш "],
   "rates.peakOutputShort": ["Out ", "出 ", "出 ", "Вых "],
   "providers.runtimeModels": ["{{count}} configured models", "已配置 {{count}} 个模型", "已設定 {{count}} 個模型", "Настроено моделей: {{count}}"],
+  "providers.runtimeModelsMissingRate": ["{{ready}} active · {{unavailable}} missing rates", "已配置 {{ready}} 个可用 · {{unavailable}} 个缺少费率", "已設定 {{ready}} 個可用 · {{unavailable}} 個缺少費率", "Активно: {{ready}} · без тарифа: {{unavailable}}"],
+  "providers.runtimeModelsUnavailable": ["{{ready}} active · {{unavailable}} unavailable", "已配置 {{ready}} 个可用 · {{unavailable}} 个暂不可用", "已設定 {{ready}} 個可用 · {{unavailable}} 個暫不可用", "Активно: {{ready}} · недоступно: {{unavailable}}"],
+  "providers.modelsMissingRateOnly": ["0 active · {{unavailable}} missing rates", "0 个可用 · {{unavailable}} 个缺少费率", "0 個可用 · {{unavailable}} 個缺少費率", "Активно: 0 · без тарифа: {{unavailable}}"],
+  "providers.modelsUnavailableOnly": ["0 active · {{unavailable}} unavailable", "0 个可用 · {{unavailable}} 个暂不可用", "0 個可用 · {{unavailable}} 個暫不可用", "Активно: 0 · недоступно: {{unavailable}}"],
+  "providers.unavailableTitle": ["Configured models currently unavailable", "以下已配置模型暂不可用", "以下已設定模型暫不可用", "Настроенные модели временно недоступны"],
+  "providers.unavailableMissingRate": ["Missing verified official rate", "缺少已核验官方费率", "缺少已核驗官方費率", "Нет проверенного официального тарифа"],
+  "providers.unavailableNotRegistered": ["Not registered in runtime", "运行时未注册", "執行時未註冊", "Не зарегистрирована в рантайме"],
+  "providers.checkOfficialRates": ["Check official rates", "查看官方费率", "查看官方費率", "Проверить официальные тарифы"],
   "providers.manageModels": ["Manage models", "管理模型", "管理模型", "Управление моделями"],
   "providers.op.chat": ["Chat", "对话", "對話", "Чат"],
   "providers.op.embeddings": ["Embedding", "向量", "向量", "Эмбеддинг"],
@@ -227,15 +241,19 @@ function usePanelRead(path, enabled, interval) {
     setResult({identity, data: null, error: false, pending: Boolean(enabled)});
     void refresh();
     const timer = enabled && interval ? window.setInterval(() => {if (!active.current) void refresh();}, interval) : null;
+    const isOverview = typeof path === "string" && (path === panelOverviewPath || path.startsWith(panelOverviewPath + "?"));
     const trackQuota = enabled && typeof path === "string" &&
-      (path.startsWith("/provider-quota-policies/") || path.startsWith("/ark-upstreams/") || path === panelOverviewPath || path.startsWith(panelOverviewPath + "?"));
+      (path.startsWith("/provider-quota-policies/") || path.startsWith("/ark-upstreams/") || isOverview);
+    const trackProviders = enabled && isOverview;
     const onQuotaUpdated = () => { if (!active.current) void refresh(); };
+    const onProvidersUpdated = () => { if (!active.current) void refresh(); };
     const onReturn = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (!active.current) void refresh();
     };
     const canListen = enabled && typeof window !== "undefined" && typeof window.addEventListener === "function";
     if (canListen && trackQuota) window.addEventListener("console:quota-updated", onQuotaUpdated);
+    if (canListen && trackProviders) window.addEventListener("console:providers-updated", onProvidersUpdated);
     if (canListen) window.addEventListener("focus", onReturn);
     const canListenDoc = enabled && typeof document !== "undefined" && typeof document.addEventListener === "function";
     if (canListenDoc) document.addEventListener("visibilitychange", onReturn);
@@ -244,6 +262,7 @@ function usePanelRead(path, enabled, interval) {
       active.current = null;
       if (timer !== null) window.clearInterval(timer);
       if (canListen && trackQuota) window.removeEventListener("console:quota-updated", onQuotaUpdated);
+      if (canListen && trackProviders) window.removeEventListener("console:providers-updated", onProvidersUpdated);
       if (canListen) window.removeEventListener("focus", onReturn);
       if (canListenDoc) document.removeEventListener("visibilitychange", onReturn);
     };
@@ -316,6 +335,7 @@ function ProviderInventory({overview, catalog}) {
       const runtimeProvider = runtime.find(item => item.id === provider.id);
       const credentials = (runtimeProvider?.credentials ?? []).filter(item => !item.disabled);
       const models = [...new Set(credentials.flatMap(item => item.models))].sort();
+      const unavailable = Array.isArray(runtimeProvider?.unavailable_models) ? runtimeProvider.unavailable_models : [];
       const modelOps = new Map();
       for (const cred of credentials) {
         for (const route of cred.model_routes || []) {
@@ -329,14 +349,34 @@ function ProviderInventory({overview, catalog}) {
         }
       }
       const isOAuthOnly = Boolean(provider.isOAuthPool) || (credentials.length > 0 && credentials.every(item => item.kind === "oauth"));
-      if (!models.length) return create("div", {key: provider.id, className: "console-inventory-row"},
+      if (!models.length && !unavailable.length) return create("div", {key: provider.id, className: "console-inventory-row"},
         create("div", {className: "console-inventory-inactive"}, create("strong", null, provider.name),
           create("span", null, consoleText(provider.entries?.length && provider.entries.every(entry => entry.disabled)
             ? "quota.disabled" : "providers.noRegisteredModels"))));
+      const allMissingRate = unavailable.length > 0 && unavailable.every(entry => entry?.reason === "missing_verified_rate");
+      const summaryText = !unavailable.length
+        ? consoleText("providers.runtimeModels", {count: models.length})
+        : models.length > 0
+          ? consoleText(allMissingRate ? "providers.runtimeModelsMissingRate" : "providers.runtimeModelsUnavailable", {ready: models.length, unavailable: unavailable.length})
+          : consoleText(allMissingRate ? "providers.modelsMissingRateOnly" : "providers.modelsUnavailableOnly", {unavailable: unavailable.length});
       return create("details", {key: provider.id, className: "console-inventory-row"},
         create("summary", null, create("strong", null, provider.name || provider.id),
-          create("span", null, consoleText("providers.runtimeModels", {count: models.length}))),
-        create(ProviderModelTable, {models, modelOps}),
+          create("span", null, summaryText)),
+        models.length > 0 && create(ProviderModelTable, {models, modelOps}),
+        unavailable.length > 0 && create("div", {className: "console-status", "data-tone": "warning", "data-unavailable-models": provider.id, role: "status", style: {marginTop: models.length > 0 ? 8 : 0}},
+          create("div", {style: {fontWeight: 500, marginBottom: 4}}, consoleText("providers.unavailableTitle")),
+          create("ul", {style: {margin: "4px 0", paddingInlineStart: 18}}, unavailable.map((entry, idx) => {
+            const pubName = entry?.public || entry?.upstream || "";
+            const showUpstream = Boolean(entry?.upstream && entry?.public && entry.upstream !== entry.public);
+            const reasonKey = entry?.reason === "missing_verified_rate" ? "providers.unavailableMissingRate" : "providers.unavailableNotRegistered";
+            return create("li", {key: (pubName || "model") + "-" + idx, "data-unavailable-reason": entry?.reason || "not_registered"},
+              create("code", null, pubName),
+              showUpstream && (" (" + entry.upstream + ")"),
+              " — ",
+              consoleText(reasonKey));
+          })),
+          typeof Yi !== "undefined" && create("div", {style: {marginTop: 6}},
+            create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id), className: "ark-quota-link"}, consoleText("providers.checkOfficialRates")))),
         typeof Yi !== "undefined" && create("div", {className: "console-inventory-footer", style: {marginTop: 8}},
           create(Yi, {to: isOAuthOnly ? "/auth-files" : "/ai-providers", className: "ark-quota-link"}, consoleText("providers.manageModels"))),
         !provider.fields?.length && !runtimeProvider?.monitored && create(PanelNote, null, consoleText("providers.capabilityUnknown")));
@@ -1170,27 +1210,47 @@ function formatRatePeakNote(rule) {
   return parts.join(" · ") || "—";
 }
 
+function formatOfficialRateError(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  const isExtractor = text.includes("DEEPSEEK_EXTRACTOR_API_KEY") ||
+    /DeepSeek (?:official )?rate extract/i.test(text);
+  const authMatch = text.match(/HTTP\s*(401|403)\b/i);
+  if (isExtractor && authMatch) {
+    return consoleText("rates.extractorAuthFailed", {status: authMatch[1]});
+  }
+  return text;
+}
+
 function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh, disabled}) {
   const create = y.createElement;
   const [busy, setBusy] = y.useState(false);
-  const [notice, setNotice] = y.useState("");
+  const [rateResult, setRateResult] = y.useState(null);
   async function sync() {
     setBusy(true);
-    setNotice("");
+    setRateResult(null);
     try {
       const result = await op.post("/provider-quota-policies/" + encodeURIComponent(provider.id) + "/setup", {operation: "sync-official-rates"});
-      setNotice(result?.synced ? "rates.synced" : "rates.syncFailed");
+      setRateResult({
+        key: result?.synced ? "rates.synced" : "rates.syncFailed",
+        detail: result?.synced ? "" : (result?.snapshot?.last_error || result?.detail || "")
+      });
       const pending = refresh();
       notifyQuotaChanged();
       await pending;
-    } catch {
-      setNotice("rates.syncFailed");
+    } catch (err) {
+      setRateResult({
+        key: "rates.syncFailed",
+        detail: err?.data?.error || err?.response?.data?.error || err?.message || ""
+      });
     } finally {
       setBusy(false);
     }
   }
   const snapshot = rates.snapshot;
-  const note = notice || (snapshot?.last_error ? "rates.syncFailed" : "");
+  const note = rateResult?.key || (snapshot?.last_error ? "rates.syncFailed" : "");
+  const rawDetail = note === "rates.syncFailed" ? (rateResult?.detail || snapshot?.last_error || "") : "";
+  const formattedDetail = rawDetail ? formatOfficialRateError(rawDetail) : "";
   const rules = Array.isArray(rates.rules) ? rates.rules : [];
   const units = [...new Set(rules.map(rule => formatRateUnit(rule, provider)).filter(Boolean))];
   const sharedUnit = units.length === 1 ? units[0] : "";
@@ -1209,7 +1269,7 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
       snapshot?.updated_at && create("span", null, consoleText("rates.publishedAt"), " ", quotaCardStamp(snapshot.updated_at)),
       calendarValidUntil && create("span", null, consoleText("rates.holidayCalendarUntil"), " ", quotaCardStamp(calendarValidUntil)),
       create(RateCheckStatus, {snapshot})),
-    note && create(PanelNote, {error: note === "rates.syncFailed"}, consoleText(note), note === "rates.syncFailed" && snapshot?.last_error ? " " + snapshot.last_error : ""),
+    note && create(PanelNote, {error: note === "rates.syncFailed"}, consoleText(note), formattedDetail ? " " + formattedDetail : ""),
     rules.length > 0 && create(y.Fragment, null,
       sharedUnit && create("p", {className: "console-help console-rate-rules-unit"}, consoleText("rates.unitLabel") + " · " + sharedUnit),
       create("div", {className: "console-table-wrap console-rate-rules-wrap", "data-official-rate-rules": true},

@@ -88,7 +88,7 @@ func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Tim
 	if strings.TrimSpace(e.apiKey) == "" || len(e.apiKey) > 512 || strings.IndexFunc(e.apiKey, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}) >= 0 || !extractorModelPattern.MatchString(e.model) {
-		return Catalog{}, errors.New("DeepSeek rate extractor configuration is invalid")
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) configuration is invalid")
 	}
 	if len(raw) == 0 || len(raw) > maxDocumentBytes || !utf8.Valid(raw) {
 		return Catalog{}, errors.New("rate extraction document is empty, too large or invalid UTF-8")
@@ -115,21 +115,24 @@ func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Tim
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return Catalog{}, errors.New("DeepSeek rate extraction request failed")
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) request failed")
 	}
 	if resp == nil || resp.Body == nil {
-		return Catalog{}, errors.New("DeepSeek rate extraction response is missing")
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response is missing")
 	}
 	responseBody, errRead := io.ReadAll(io.LimitReader(resp.Body, maxExtractionResponseBytes+1))
 	errClose := resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return Catalog{}, fmt.Errorf("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) authentication failed (HTTP %d); update or clear DEEPSEEK_EXTRACTOR_API_KEY in .env", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return Catalog{}, fmt.Errorf("DeepSeek rate extraction returned HTTP %d", resp.StatusCode)
+		return Catalog{}, fmt.Errorf("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) returned HTTP %d", resp.StatusCode)
 	}
 	if resp.Request != nil && (resp.Request.URL == nil || resp.Request.URL.String() != deepSeekExtractionURL) {
-		return Catalog{}, errors.New("DeepSeek rate extraction response origin is invalid")
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response origin is invalid")
 	}
 	if errRead != nil || errClose != nil || len(responseBody) > maxExtractionResponseBytes {
-		return Catalog{}, errors.New("DeepSeek rate extraction response could not be read")
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response could not be read")
 	}
 	var response struct {
 		Choices []struct {
@@ -141,7 +144,7 @@ func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Tim
 	}
 	if err = rejectDuplicateJSONKeys(responseBody); err != nil || json.Unmarshal(responseBody, &response) != nil || len(response.Choices) != 1 ||
 		response.Choices[0].FinishReason != "stop" || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
-		return Catalog{}, errors.New("DeepSeek rate extraction response is blank, incomplete or invalid")
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response is blank, incomplete or invalid")
 	}
 	return verifyExtractionProposal([]byte(response.Choices[0].Message.Content), raw, at)
 }

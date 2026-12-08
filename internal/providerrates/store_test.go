@@ -232,3 +232,59 @@ func TestDeepSeekSnapshotKeepsPeakScheduleAndCalendar(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexFallbackAuthErrorPreservesParseErrorAndMentionsEnvKey(t *testing.T) {
+	const secretKey = "fixture-secret-codex-extractor-key"
+	t.Setenv("DEEPSEEK_EXTRACTOR_API_KEY", secretKey)
+	t.Setenv("DEEPSEEK_EXTRACTOR_MODEL", "fixture-model")
+
+	page := personalSpeedTable + reorderedTable
+	doc, err := readDocument(CodexPersonal, []byte(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, expectedParseErr := parseCodex(CodexPersonal, doc)
+	if expectedParseErr == nil {
+		t.Fatal("expected built-in Codex parser to fail on reordered table")
+	}
+
+	for _, statusCode := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprintf("HTTP_%d", statusCode), func(t *testing.T) {
+			store, errOpen := Open("")
+			if errOpen != nil {
+				t.Fatal(errOpen)
+			}
+			client := &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case officialURLs[CodexPersonal]:
+					return testResponse(req, http.StatusOK, page), nil
+				case extractionURL:
+					return testResponse(req, statusCode, "unauthorized: "+secretKey), nil
+				default:
+					return nil, fmt.Errorf("unexpected test URL: %s", req.URL)
+				}
+			})}
+			snapshot, errSync := store.Sync(t.Context(), CodexPersonal, client)
+			if errSync == nil {
+				t.Fatal("expected sync to fail when fallback extractor returns auth error")
+			}
+			msg := errSync.Error()
+			if snapshot.LastError != msg {
+				t.Fatalf("snapshot.LastError = %q, want %q", snapshot.LastError, msg)
+			}
+			if !strings.HasPrefix(msg, expectedParseErr.Error()) {
+				t.Fatalf("error %q must start with Codex parse failure %q", msg, expectedParseErr.Error())
+			}
+			wantHTTP := fmt.Sprintf("HTTP %d", statusCode)
+			if !strings.Contains(msg, "DEEPSEEK_EXTRACTOR_API_KEY") || !strings.Contains(msg, wantHTTP) {
+				t.Fatalf("error %q must mention DEEPSEEK_EXTRACTOR_API_KEY and %s", msg, wantHTTP)
+			}
+			if strings.Contains(msg, "DeepSeek official rate") || strings.Contains(msg, "DeepSeek rate extraction") {
+				t.Fatalf("error %q must not contain misleading DeepSeek rate wording", msg)
+			}
+			if strings.Contains(msg, secretKey) {
+				t.Fatalf("error %q leaked API key secret", msg)
+			}
+		})
+	}
+}

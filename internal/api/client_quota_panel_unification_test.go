@@ -416,3 +416,217 @@ function renderEditor() {
 		t.Fatalf("quota editor sheet uniform layout check failed: %v\n%s", err, output)
 	}
 }
+
+func TestOfficialRateErrorClarityAndProviderInventoryUnavailableModels(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	fixture := `
+const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
+const registered = {};
+let localeIndex = 1; // 0 = en, 1 = zh-CN, 2 = zh-TW, 3 = ru
+let hooks = [], index = 0, effects = [], cleanups = [];
+const listeners = new Map();
+const getCalls = [];
+const postCalls = [];
+const context = {
+  console, Intl, Date, URLSearchParams, BigInt, Set, Map, AbortController, Yi: 'link',
+  window: {
+    setInterval: () => 1,
+    clearInterval() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(evt) {
+      for (const fn of [...(listeners.get(evt.type) || [])]) fn(evt);
+    }
+  },
+  document: {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {}
+  },
+  CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
+  consoleRegisterRows: rows => Object.assign(registered, rows),
+  consoleText: (key, params = {}) => (registered[key]?.[localeIndex] ?? key).replace(/{{(\w+)}}/g, (_, n) => params[n] ?? ''),
+  consoleLocale: () => ['en', 'zh-CN', 'zh-TW', 'ru'][localeIndex],
+  useConsoleLocale() {},
+  historyStamp: v => v || '',
+  Om: fn => fn({connectionStatus: 'connected', managementKey: 'k', apiBase: ''}),
+  op: {
+    get: async (path) => { getCalls.push(path); return {providers: []}; },
+    post: async (path, body) => {
+      postCalls.push({path, body});
+      return {
+        synced: false,
+        snapshot: {
+          last_error: 'official Codex token rate table could not be parsed (optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) authentication failed (HTTP 401); update or clear DEEPSEEK_EXTRACTOR_API_KEY in .env)'
+        }
+      };
+    }
+  },
+  y: {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) {
+      const k = index++;
+      if (!(k in hooks)) hooks[k] = typeof initial === 'function' ? initial() : initial;
+      return [hooks[k], v => { hooks[k] = typeof v === 'function' ? v(hooks[k]) : v; }];
+    },
+    useRef(v) { const k = index++; return hooks[k] ?? (hooks[k] = {current: v}); },
+    useCallback: fn => fn,
+    useEffect: fn => { effects.push(fn); }
+  }
+};
+vm.createContext(context);
+for (const file of ['client_quota_panel.js', 'provider_catalog.js']) {
+  vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+}
+
+// 1. Verify all new i18n keys provide all 4 locales.
+for (const key of [
+  'rates.extractorAuthFailed',
+  'providers.runtimeModelsMissingRate',
+  'providers.runtimeModelsUnavailable',
+  'providers.modelsMissingRateOnly',
+  'providers.modelsUnavailableOnly',
+  'providers.unavailableTitle',
+  'providers.unavailableMissingRate',
+  'providers.unavailableNotRegistered',
+  'providers.checkOfficialRates'
+]) {
+  assert.equal(registered[key]?.length, 4, key + ' must provide 4 locale entries');
+  assert.ok(registered[key].every(entry => typeof entry === 'string' && entry.trim().length > 0), key + ' has empty translation');
+}
+
+// 2. formatOfficialRateError in zh-CN & en for new + legacy 401/403 messages and pass-through.
+const newErr401 = 'official Codex table missing (optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) authentication failed (HTTP 401); update or clear DEEPSEEK_EXTRACTOR_API_KEY in .env)';
+const legacyErr401 = 'DeepSeek official rate extraction returned HTTP 401';
+const legacyGLMErr403 = 'DeepSeek rate extraction returned HTTP 403';
+const otherErr = 'official rate source returned HTTP 503';
+
+localeIndex = 1; // zh-CN
+const zhNew = vm.runInContext('formatOfficialRateError(' + JSON.stringify(newErr401) + ')', context);
+assert.ok(zhNew.includes('DEEPSEEK_EXTRACTOR_API_KEY') && zhNew.includes('HTTP 401') && zhNew.includes('与当前供应商账号无关'), 'zh-CN message unclear: ' + zhNew);
+assert.ok(!zhNew.includes('DeepSeek official rate'), 'zh-CN must not repeat legacy DeepSeek string: ' + zhNew);
+const zhLegacy = vm.runInContext('formatOfficialRateError(' + JSON.stringify(legacyErr401) + ')', context);
+assert.equal(zhLegacy, zhNew, 'legacy 401 error should map to the same clear zh-CN explanation');
+
+localeIndex = 0; // en
+const enNew = vm.runInContext('formatOfficialRateError(' + JSON.stringify(newErr401) + ')', context);
+assert.ok(enNew.includes('DEEPSEEK_EXTRACTOR_API_KEY') && enNew.includes('HTTP 401') && enNew.includes('unrelated to the current provider'), 'en message unclear: ' + enNew);
+assert.ok(!enNew.includes('DeepSeek official rate'), 'en must not repeat legacy DeepSeek string: ' + enNew);
+const en403 = vm.runInContext('formatOfficialRateError(' + JSON.stringify(legacyGLMErr403) + ')', context);
+assert.ok(en403.includes('HTTP 403') && en403.includes('DEEPSEEK_EXTRACTOR_API_KEY'), 'en 403 message unclear: ' + en403);
+assert.equal(vm.runInContext('formatOfficialRateError(' + JSON.stringify(otherErr) + ')', context), otherErr, 'unrelated errors must pass through unchanged');
+
+// 3. OfficialProviderRatesCard applies formatOfficialRateError to snapshot.last_error and sync rateResult.detail.
+function walk(node) {
+  if (!node || typeof node !== 'object') return [];
+  if (typeof node.type === 'function' && ['PanelSection', 'PanelNote', 'ProviderModelTable'].includes(node.type.name)) {
+    return walk(node.type(node.props));
+  }
+  return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)];
+}
+
+localeIndex = 1; // zh-CN
+hooks = []; index = 0;
+context.rateCardProps = {
+  provider: {id: 'codex', name: 'Codex', unit: 'Credits'},
+  disabled: false,
+  rates: {
+    profile: 'codex-personal',
+    can_sync: true,
+    snapshot: {version: 'v1', last_error: legacyErr401}
+  },
+  refresh: async () => {}
+};
+let cardTree = vm.runInContext('OfficialProviderRatesCard(rateCardProps)', context);
+let statusText = walk(cardTree).filter(n => n.props?.className === 'console-status').map(n => JSON.stringify(n.props.children)).join(' ');
+assert.ok(statusText.includes('与当前供应商账号无关') && statusText.includes('HTTP 401'), 'snapshot.last_error must be formatted via formatOfficialRateError: ' + statusText);
+assert.ok(!statusText.includes('DeepSeek official rate extraction'), 'raw misleading DeepSeek string leaked into card: ' + statusText);
+
+// Trigger sync and verify rateResult.detail is also formatted.
+(async () => {
+  const syncBtn = walk(cardTree).find(n => n.type === 'button');
+  await syncBtn.props.onClick();
+  index = 0;
+  context.rateCardProps.rates.snapshot = {version: 'v1', last_error: ''};
+  cardTree = vm.runInContext('OfficialProviderRatesCard(rateCardProps)', context);
+  statusText = walk(cardTree).filter(n => n.props?.className === 'console-status').map(n => JSON.stringify(n.props.children)).join(' ');
+  assert.ok(statusText.includes('与当前供应商账号无关') && statusText.includes('HTTP 401'), 'rateResult.detail must be formatted via formatOfficialRateError: ' + statusText);
+
+  // 4. ProviderInventory renders unavailable_models cleanly (both partial and zero active models).
+  context.overview = {
+    data: {
+      providers: [
+        {
+          id: 'glm-coding-plan',
+          name: 'GLM',
+          protocol: 'glm-coding-plan',
+          monitored: true,
+          credentials: [{kind: 'api_key', disabled: false, models: ['glm-5.4', 'glm-5.3']}],
+          unavailable_models: [
+            {public: 'glm-6-preview', upstream: 'glm-6-preview', reason: 'missing_verified_rate'},
+            {public: 'my-glm-beta', upstream: 'glm-beta-upstream', reason: 'missing_verified_rate'}
+          ]
+        },
+        {
+          id: 'openai-compatible-custom',
+          name: 'Custom GLM',
+          protocol: 'glm-coding-plan',
+          monitored: true,
+          credentials: [{kind: 'api_key', disabled: false, models: []}],
+          unavailable_models: [
+            {public: 'custom-glm-new', upstream: 'glm-new', reason: 'missing_verified_rate'},
+            {public: 'custom-unreg', upstream: 'custom-unreg', reason: 'not_registered'}
+          ]
+        }
+      ]
+    }
+  };
+  const invNodes = walk(vm.runInContext('ProviderInventory({overview})', context));
+  const details = invNodes.filter(n => n.type === 'details');
+  assert.equal(details.length, 2, 'both partial and zero-active-with-unavailable providers must render expandable details');
+
+  const summaries = invNodes.filter(n => n.type === 'summary').map(n => JSON.stringify(n.props.children));
+  assert.ok(summaries.some(s => s.includes('已配置 2 个可用 · 2 个缺少费率')), 'partial provider summary missing expected counts: ' + summaries);
+  assert.ok(summaries.some(s => s.includes('0 个可用 · 2 个暂不可用')), 'zero-active mixed-reason provider summary missing expected counts: ' + summaries);
+
+  const glmNote = invNodes.find(n => n.props?.['data-unavailable-models'] === 'glm-coding-plan');
+  assert.ok(glmNote, 'GLM unavailable_models note missing');
+  const glmNoteNodes = walk(glmNote);
+  assert.ok(glmNoteNodes.some(n => n.type === 'code' && n.props.children[0] === 'glm-6-preview'), 'missing_verified_rate model name missing');
+  assert.ok(glmNoteNodes.some(n => n.props?.['data-unavailable-reason'] === 'missing_verified_rate'), 'missing_verified_rate reason tag missing');
+  assert.ok(glmNoteNodes.some(n => n.type === 'link' && n.props.to === '/quota?provider=glm-coding-plan' && n.props.children[0] === '查看官方费率'), 'GLM note missing /quota link');
+
+  const customNote = invNodes.find(n => n.props?.['data-unavailable-models'] === 'openai-compatible-custom');
+  assert.ok(customNote, 'zero-active provider unavailable_models note missing');
+  const customNoteNodes = walk(customNote);
+  assert.ok(customNoteNodes.some(n => n.props?.['data-unavailable-reason'] === 'not_registered'), 'not_registered reason tag missing');
+  assert.ok(customNoteNodes.some(n => n.type === 'link' && n.props.to === '/quota?provider=openai-compatible-custom'), 'custom provider note missing /quota link');
+
+  // 5. usePanelRead subscribes to console:providers-updated for /provider-overview and refreshes.
+  hooks = []; index = 0; effects = []; cleanups = []; getCalls.length = 0;
+  vm.runInContext('usePanelRead("/provider-overview", true)', context);
+  for (const fn of effects) { const c = fn(); if (typeof c === 'function') cleanups.push(c); }
+  await new Promise(setImmediate);
+  assert.equal(getCalls.length, 1, 'initial usePanelRead should fetch once');
+  context.window.dispatchEvent(new context.CustomEvent('console:providers-updated'));
+  await new Promise(setImmediate);
+  assert.equal(getCalls.length, 2, 'console:providers-updated must trigger refresh for /provider-overview');
+  for (const c of cleanups) c();
+  context.window.dispatchEvent(new context.CustomEvent('console:providers-updated'));
+  await new Promise(setImmediate);
+  assert.equal(getCalls.length, 2, 'cleanup must unsubscribe console:providers-updated');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("official rate error clarity / unavailable models check failed: %v\n%s", err, output)
+	}
+}
