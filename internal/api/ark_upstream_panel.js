@@ -748,10 +748,10 @@ function ArkQuotaWindows({data, unit = "AFP"}) {
     inactive: arkText("Plan unavailable", "套餐不可用"),
   }[data.state];
   const windows = [
-    ["daily", arkText("Upstream daily AFP", "上游日额度"), true],
-    ["monthly", arkText("Upstream monthly AFP", "上游月额度"), true],
-    ["weekly", arkText("Upstream weekly AFP", "上游周额度"), false],
     ["five_hour", arkText("Upstream five-hour AFP", "上游五小时额度"), false],
+    ["daily", arkText("Upstream daily AFP", "上游日额度"), true],
+    ["weekly", arkText("Upstream weekly AFP", "上游周额度"), false],
+    ["monthly", arkText("Upstream monthly AFP", "上游月额度"), true],
   ];
   const cards = windows.map(([key, title, admission]) => {
     const window = observation[key];
@@ -807,7 +807,9 @@ function ArkPolicyEditor({provider, data, refresh, onClose}) {
     try {
       await op.patch("/ark-upstreams/" + encodeURIComponent(provider.id) + "/policy", {unknown_quota: policy});
       consoleNotify("quota.saved", {}, "success");
-      await refresh();
+      const pending = refresh();
+      notifyQuotaChanged();
+      await pending;
       onClose?.();
     } catch (err) {
       setError(err?.data?.error || err?.response?.data?.error || err?.message || consoleText("quota.saveFailed"));
@@ -837,13 +839,103 @@ function ArkPolicyEditor({provider, data, refresh, onClose}) {
       create("button", {type: "submit", className: "console-primary", disabled: busy}, busy ? consoleText("quota.saving") : arkText("Save policy", "保存策略"))));
 }
 
-function ArkOfficialRatesCard({rate, snapshot, payg, syncing, rateResult, disabled, onSync}) {
+const arkRateModalities = [
+  ["chat", () => arkText("Text", "文本")],
+  ["embedding", () => arkText("Embedding", "向量")],
+  ["image", () => arkText("Image", "图片")],
+  ["audio", () => arkText("Audio", "语音")],
+  ["video", () => arkText("Video", "视频")],
+];
+
+function renderArkModalityTable(key, label, rows, payg) {
+  const create = y.createElement;
+  const perMillion = arkText("AFP / 1M tokens", "AFP / 百万 Token");
+  const per10k = arkText("AFP / 10k tokens", "AFP / 万 Token");
+  const tokenUnit = rows.some(row => row.basis === "per_10k_tokens") ? per10k : perMillion;
+  let headings, bodyRows;
+  if (key === "chat") {
+    headings = [arkText("Model", "模型"), arkText("Input", "输入") + " (" + tokenUnit + ")", arkText("Output", "输出") + " (" + tokenUnit + ")"];
+    bodyRows = rows.map((row, index) => ({
+      key: (row.model || "chat") + "-" + index,
+      cells: [create("code", null, row.model || "—"), quotaPretty(row.input), quotaPretty(row.output)]
+    }));
+  } else if (key === "embedding") {
+    const isPaygRows = payg || rows.some(row => row.text_per_million != null || row.image_per_million != null);
+    if (isPaygRows) {
+      const unitLabel = (rows[0]?.unit || "CNY") + " / " + arkText("1M tokens", "百万 Token");
+      headings = [arkText("Model", "模型"), arkText("Text", "文本") + " (" + unitLabel + ")", arkText("Image", "图片") + " (" + unitLabel + ")"];
+      bodyRows = rows.map((row, index) => ({
+        key: (row.model || "embedding") + "-" + index,
+        cells: [create("code", null, row.model || "—"), quotaPretty(row.text_per_million), quotaPretty(row.image_per_million)]
+      }));
+    } else {
+      headings = [arkText("Model", "模型"), arkText("Input", "输入") + " (" + tokenUnit + ")", arkText("Output", "输出") + " (" + tokenUnit + ")"];
+      bodyRows = rows.map((row, index) => ({
+        key: (row.model || "embedding") + "-" + index,
+        cells: [create("code", null, row.model || "—"), quotaPretty(row.input), quotaPretty(row.output)]
+      }));
+    }
+  } else if (key === "image") {
+    headings = [arkText("Model", "模型"), arkText("Rate (AFP / image)", "费率 (AFP / 张)")];
+    bodyRows = rows.map((row, index) => ({
+      key: (row.model || "image") + "-" + index,
+      cells: [create("code", null, row.model || "—"), quotaPretty(row.per_output) + " AFP / " + arkText("image", "张")]
+    }));
+  } else if (key === "audio") {
+    headings = [arkText("Model", "模型"), arkText("Rate", "费率")];
+    bodyRows = rows.map((row, index) => {
+      const isHour = row.basis === "per_hour" || (!row.basis && String(row.model || "").includes("asr"));
+      const basisLabel = isHour ? arkText("hour", "小时") : arkText("10k chars", "万字符");
+      return {
+        key: (row.model || "audio") + "-" + index,
+        cells: [create("code", null, row.model || "—"), quotaPretty(row.coefficient) + " AFP / " + basisLabel]
+      };
+    });
+  } else if (key === "video") {
+    headings = [
+      arkText("Model · Resolution", "模型 · 分辨率"),
+      arkText("With video input", "含视频输入") + " (" + perMillion + ")",
+      arkText("Without video input", "不含视频输入") + " (" + perMillion + ")"
+    ];
+    bodyRows = rows.map((row, index) => ({
+      key: [row.model, row.resolution, index].filter(Boolean).join("-"),
+      cells: [
+        create("code", null, [row.model, row.resolution].filter(Boolean).join(" · ") || "—"),
+        quotaPretty(row.with_video),
+        quotaPretty(row.without_video)
+      ]
+    }));
+  } else {
+    return null;
+  }
+  return create("div", {key, className: "console-ark-rate-group", "data-ark-rate-modality": key},
+    create("h3", {className: "console-ark-rate-heading"}, label),
+    create("div", {className: "console-table-wrap console-rate-rules-wrap"},
+      create("table", {className: "console-table console-rate-rules-table", "aria-label": label},
+        create("thead", null, create("tr", null, headings.map((text, index) => create("th", {key: index, scope: "col"}, text)))),
+        create("tbody", null, bodyRows.map(row => create("tr", {key: row.key},
+          row.cells.map((cell, index) => create("td", {key: index, "data-label": headings[index]}, cell))))))));
+}
+
+function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rateResult, disabled, onSync, activeModality = "all", onModalityChange}) {
   const create = y.createElement;
   const rateText = payg ? arkEmbeddingRateText(rate) : arkRateText(rate);
+  const available = arkRateModalities
+    .map(([key, label]) => [key, label(), Array.isArray(modalityRates?.[key]) ? modalityRates[key] : []])
+    .filter(([, , rows]) => rows.length > 0);
+  const selected = activeModality !== "all" && available.some(([key]) => key === activeModality) ? activeModality : "all";
+  const visible = selected === "all" ? available : available.filter(([key]) => key === selected);
   return create(PanelSection, {title: consoleText("rates.title"),
     action: create("button", {type: "button", className: "console-button", disabled: syncing || disabled, onClick: onSync},
       consoleText(syncing ? "rates.syncing" : "rates.sync"))},
-    create("p", {className: "console-help"}, rateText),
+    available.length > 0 ? create("div", {"data-ark-official-rates": "modalities"},
+      available.length > 1 && create("div", {className: "ark-category-picker console-ark-rate-tabs", role: "group", "aria-label": arkText("Modality", "计费模态")},
+        create("button", {type: "button", className: "ark-category-btn", "data-ark-rate-tab": "all",
+          "aria-pressed": selected === "all", onClick: () => onModalityChange?.("all")}, arkText("All", "全部")),
+        available.map(([key, label]) => create("button", {key, type: "button", className: "ark-category-btn",
+          "data-ark-rate-tab": key, "aria-pressed": selected === key, onClick: () => onModalityChange?.(key)}, label))),
+      visible.map(([key, label, rows]) => renderArkModalityTable(key, label, rows, payg))) :
+      create("p", {className: "console-help"}, rateText),
     snapshot && create("div", {className: "console-toolbar"},
       snapshot.source && create("a", {href: snapshot.source, target: "_blank", rel: "noopener noreferrer"}, consoleText("rates.source")),
       snapshot.version && create("span", {style: {overflowWrap: "anywhere"}}, snapshot.version),
@@ -876,7 +968,9 @@ function ArkAllocationEditor({provider, client, current, usage, refresh, onClose
       await op.patch("/ark-upstreams/" + encodeURIComponent(provider.id) + "/allocations/" + encodeURIComponent(client.id),
         {expected_allocation: current ?? null, allocation: input ? quotaDecimal(amount) : null});
       consoleNotify("quota.saved", {}, "success");
-      await refresh();
+      const pending = refresh();
+      notifyQuotaChanged();
+      await pending;
       onClose();
     } catch (error) {
       setError(error?.data?.error || error?.response?.data?.error || error.message || consoleText("quota.saveFailed"));
@@ -922,15 +1016,21 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
   const [refreshResult, setRefreshResult] = y.useState(null);
   const [syncingRate, setSyncingRate] = y.useState(false);
   const [rateResult, setRateResult] = y.useState(null);
+  const [rateModality, setRateModality] = y.useState("all");
   const sheetOpener = y.useRef(null);
   const view = selection?.view || "overall";
   function clearSelection() {setChecked(new Set()); setShowBulk(false);}
   y.useEffect(() => {
-    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false);
+    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false); setRateModality("all");
     if (view === "users" && Array.isArray(carriedClients) && carriedClients.length) {
       setChecked(new Set(carriedClients)); setShowBulk(true);
     } else clearSelection();
   }, [provider.id, selection?.tenant, view === "overall", carriedClients]);
+  const refreshAndNotify = y.useCallback(async () => {
+    const pending = state.refresh();
+    notifyQuotaChanged();
+    return pending;
+  }, [state.refresh]);
   const data = state.data;
   const payg = provider.kind === arkPAYG;
   // Without management credentials the connection runs on local allocations only, so there is no upstream quota to refresh.
@@ -984,7 +1084,9 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
     } catch (error) {
       setRefreshResult({state: "failed", error: error.message});
     } finally {
-      await state.refresh();
+      const pending = state.refresh();
+      notifyQuotaChanged();
+      await pending;
       setChecking(false);
     }
   }
@@ -998,7 +1100,9 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
     } catch (error) {
       setRateResult({key: "rates.syncFailed", detail: error?.message || ""});
     } finally {
-      await state.refresh();
+      const pending = state.refresh();
+      notifyQuotaChanged();
+      await pending;
       setSyncingRate(false);
     }
   }
@@ -1062,14 +1166,14 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
         connectionLabel: data.provider_name || provider.name,
         connectionTo: "/ai-providers",
         policySummary: policyBrief,
-        actions: create(y.Fragment, null,
-          !payg && create("button", {type: "button", className: "console-button",
+        actions: !payg ? create(y.Fragment, null,
+          create("button", {type: "button", className: "console-button",
             disabled: checking || !connected || !data || data.disabled || noManagementKeys,
             title: noManagementKeys ? arkText("Add read-only IAM AK/SK to the connection to refresh upstream quota.", "请在连接上填写只读 IAM AK/SK 后刷新上游额度。") : undefined,
-            onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")),
-          !payg && create("button", {type: "button", className: "console-primary", disabled: !connected || !data || data.disabled,
+            onClick: refreshQuota}, consoleText("quota.refresh_quota")),
+          create("button", {type: "button", className: "console-primary", disabled: !connected || !data || data.disabled,
             onClick: event => {sheetOpener.current = event.currentTarget; setPolicySheetOpen(true);}},
-            consoleText("quota.editPlanLimits"))),
+            consoleText("quota.editPlanLimits"))) : null,
         alert: summaryAlert
       }),
       !payg && !noManagementKeys
@@ -1091,7 +1195,9 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
               create("div", {className: "console-metric"},
                 create("span", {className: "console-help"}, consoleText("quota.monthlyReset")),
                 create("time", {dateTime: monthlyUsage?.month_reset || undefined}, monthlyUsage?.month_reset ? arkStamp(monthlyUsage.month_reset) : arkText("1st of each month 00:00", "每月 1 日 00:00"))))),
-      create(ArkOfficialRatesCard, {rate: data.rate, snapshot: data.latest_rate_check, payg, syncing: syncingRate, rateResult, disabled: !connected || !data || data.disabled, onSync: syncRate}),
+      create(ArkOfficialRatesCard, {rate: data.rate, modalityRates: data.modality_rates, snapshot: data.latest_rate_check, payg,
+        syncing: syncingRate, rateResult, disabled: !connected || !data || data.disabled, onSync: syncRate,
+        activeModality: rateModality, onModalityChange: setRateModality}),
       create("details", {className: "console-diagnostics"},
         create("summary", null, consoleText("quota.diagnostics")),
         !payg && !noManagementKeys && create("p", null, latest?.state === "succeeded"
@@ -1167,7 +1273,7 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
           clients: rows,
           selected,
           state: bulkState,
-          refresh: state.refresh,
+          refresh: refreshAndNotify,
           clearSelection,
           disabled: !connected || state.error,
           inSheet: true,

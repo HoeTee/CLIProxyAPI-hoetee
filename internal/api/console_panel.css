@@ -499,27 +499,64 @@ details[open] > :not(summary) { animation: console-disclose 180ms cubic-bezier(.
 .console-quota-provider > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .console-quota-provider > header h3 { margin: 0; }
 .console-quota-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
+.console-quota-cards[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .console-quota-card { min-width: 0; padding: 18px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-subtle); }
 .console-quota-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 16px; }
 .console-quota-card-head h3 { margin: 0; }
 .console-quota-role-tag { margin: 0; font-weight: 500; }
 .console-quota-role-tag[data-tone="accent"] { color: var(--console-accent); border-color: color-mix(in srgb, var(--console-accent) 30%, var(--console-border)); background: var(--console-accent-soft); }
 .console-quota-snapshot-meta { margin: 0 0 14px; font-size: .875rem; }
-.console-quota-summary-bar { padding: 18px 20px; }
-.console-quota-summary-row { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; }
-.console-quota-summary-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
-.console-quota-connection-pill { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.console-quota-policy-brief { font-size: .875rem; }
-.console-quota-summary-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.console-quota-summary-actions :is(.console-button, .console-primary) { min-height: 36px; padding: 6px 14px; font-size: .875rem; }
+.console-quota-summary-bar { padding: 16px 20px; }
+.console-quota-summary-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
+.console-quota-summary-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
+.console-quota-status-badge { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; }
+.console-quota-mode-pill { display: inline-flex; align-items: center; min-height: 28px; }
+.console-quota-connection-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+  background: var(--console-surface);
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+.console-quota-connection-name { color: var(--console-text); font-weight: 500; }
+.console-quota-policy-brief { margin: 0; min-height: 28px; padding: 3px 10px; font-size: .8125rem; line-height: 1.4; }
+.console-quota-summary-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.console-quota-summary-actions :is(.console-button, .console-primary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: .875rem;
+  line-height: 1;
+  white-space: nowrap;
+}
 .console-quota-summary-alert { margin-top: 12px; }
 .console-quota-summary-alert > .console-status:last-child { margin-bottom: 0; }
+.console-rate-rules-unit { margin: 4px 0 8px; font-size: .8125rem; }
+.console-rate-rules-wrap { margin-block: 10px 14px; }
+.console-rate-rules-table { font-size: 13px; }
+.console-rate-rules-table :is(th, td) { padding: 9px 12px; font-variant-numeric: tabular-nums; }
+.console-rate-rules-table code { font-family: var(--console-code-font); font-size: 12.5px; }
+.console-ark-rate-tabs { margin-block: 4px 12px; }
+.console-ark-rate-group + .console-ark-rate-group { margin-top: 14px; }
+.console-ark-rate-heading { margin: 0 0 6px; font-size: .875rem; font-weight: 600; color: var(--console-muted); }
 .console-quota-badge-warning { color: var(--console-warning) !important; background: color-mix(in srgb, var(--console-warning) 10%, var(--console-surface)) !important; }
 .console-quota-badge-error { color: var(--console-danger) !important; background: color-mix(in srgb, var(--console-danger) 10%, var(--console-surface)) !important; }
 .console-quota-resource-table input[type="checkbox"] { width: 16px; height: 16px; min-width: 16px; min-height: 16px; cursor: pointer; }
 .console-quota-icon-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none !important; color: inherit; }
 .console-quota-sheet-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 12px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-subtle); }
 .console-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 720px) {
+  .console-quota-cards[data-count="4"] { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 640px) {
   .console-quota-summary-row { align-items: stretch; flex-direction: column; }
   .console-quota-summary-actions { width: 100%; }

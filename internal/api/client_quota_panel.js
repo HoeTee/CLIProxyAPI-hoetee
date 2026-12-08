@@ -112,7 +112,23 @@ consoleRegisterRows({
   "quota.totalAllocated": ["Total allocated", "用户已分配总量", "使用者已分配總量", "Всего выделено"],
   "quota.monthlyUsed": ["Used this month", "当月本地已用", "當月本機已用", "Использовано за месяц"],
   "quota.monthlyPending": ["Pending this month", "当月待结算", "當月待結算", "В обработке за месяц"],
-  "quota.monthlyReset": ["Next reset (Beijing time)", "下次重置（北京时间）", "下次重置（北京時間）", "Следующий сброс (Пекин)"]
+  "quota.monthlyReset": ["Next reset (Beijing time)", "下次重置（北京时间）", "下次重置（北京時間）", "Следующий сброс (Пекин)"],
+  "quota.monthlyResetDefault": ["1st of each month 00:00", "每月 1 日 00:00", "每月 1 日 00:00", "1-го числа каждого месяца 00:00"],
+  "rates.rulesTitle": ["Model billing rules", "模型计费规则", "模型計費規則", "Правила тарификации моделей"],
+  "rates.model": ["Model", "模型", "模型", "Модель"],
+  "rates.input": ["Input", "输入", "輸入", "Ввод"],
+  "rates.cachedInput": ["Cached input", "缓存命中", "快取命中", "Кэш ввода"],
+  "rates.output": ["Output", "输出", "輸出", "Вывод"],
+  "rates.peakNote": ["Peak / Note", "高峰 / 说明", "高峰 / 說明", "Пик / Примечание"],
+  "rates.unitLabel": ["Billing unit", "计费单位", "計費單位", "Единица расчёта"],
+  "rates.unitPerMillion": ["{{unit}} / 1M tokens", "{{unit}} / 百万 Token", "{{unit}} / 百萬 Token", "{{unit}} / 1M токенов"],
+  "rates.unitPer10k": ["{{unit}} / 10k tokens", "{{unit}} / 万 Token", "{{unit}} / 萬 Token", "{{unit}} / 10 тыс. токенов"],
+  "rates.unitPerRequest": ["{{unit}} / request", "{{unit}} / 次", "{{unit}} / 次", "{{unit}} / запрос"],
+  "rates.unitMultiplier": ["Multiplier (×)", "计费倍率（×）", "計費倍率（×）", "Множитель (×)"],
+  "rates.peakPrefix": ["Peak: ", "高峰：", "高峰：", "Пик: "],
+  "rates.peakInputShort": ["In ", "入 ", "入 ", "Вх "],
+  "rates.peakCachedShort": ["Cache ", "缓存 ", "快取 ", "Кэш "],
+  "rates.peakOutputShort": ["Out ", "出 ", "出 ", "Вых "]
 });
 const panelGLMRatePath = "/provider-quota-policies/glm-coding-plan/rates";
 async function panelGLMModelSuggestions() {
@@ -156,6 +172,12 @@ function ProviderCreatePicker({groups, onChoose, text}) {
     groups.map(group => create("option", {key: group.id, value: group.id}, providerFamilyName(group.id, text)))));
 }
 
+function notifyQuotaChanged() {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent !== "undefined") {
+    window.dispatchEvent(new CustomEvent("console:quota-updated"));
+  }
+}
+
 function usePanelRead(path, enabled, interval) {
   const scope = Om(state => state.managementKey);
   const base = Om(state => state.apiBase);
@@ -185,12 +207,27 @@ function usePanelRead(path, enabled, interval) {
     setResult({identity, data: null, error: false, pending: Boolean(enabled)});
     void refresh();
     const timer = enabled && interval ? window.setInterval(() => {if (!active.current) void refresh();}, interval) : null;
+    const trackQuota = enabled && typeof path === "string" &&
+      (path.startsWith("/provider-quota-policies/") || path.startsWith("/ark-upstreams/") || path === panelOverviewPath || path.startsWith(panelOverviewPath + "?"));
+    const onQuotaUpdated = () => { if (!active.current) void refresh(); };
+    const onReturn = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (!active.current) void refresh();
+    };
+    const canListen = enabled && typeof window !== "undefined" && typeof window.addEventListener === "function";
+    if (canListen && trackQuota) window.addEventListener("console:quota-updated", onQuotaUpdated);
+    if (canListen) window.addEventListener("focus", onReturn);
+    const canListenDoc = enabled && typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (canListenDoc) document.addEventListener("visibilitychange", onReturn);
     return () => {
       active.current?.abort();
       active.current = null;
       if (timer !== null) window.clearInterval(timer);
+      if (canListen && trackQuota) window.removeEventListener("console:quota-updated", onQuotaUpdated);
+      if (canListen) window.removeEventListener("focus", onReturn);
+      if (canListenDoc) document.removeEventListener("visibilitychange", onReturn);
     };
-  }, [refresh, enabled, interval]);
+  }, [refresh, enabled, interval, path]);
   const current = enabled && result.identity === identity;
   return {...(current ? result : {data: null, error: false, pending: Boolean(enabled)}), refresh};
 }
@@ -473,7 +510,7 @@ function QuotaSummaryBar({statusLabel, statusTone = "neutral", modeLabel, connec
   const create = y.createElement;
   const ui = quotaResourcePrimitives();
   const s = ui.styles;
-  const badgeClass = s.statusBadge + " " + (statusTone === "success" ? s.statusActive : s.statusDisabled) +
+  const badgeClass = s.statusBadge + " console-quota-status-badge " + (statusTone === "success" ? s.statusActive : s.statusDisabled) +
     (statusTone === "warning" ? " console-quota-badge-warning" : statusTone === "error" ? " console-quota-badge-error" : "");
   const StatusIcon = statusTone === "success" ? ui.ActiveIcon : ui.DisabledIcon;
   return create("section", {className: "console-section console-quota-summary-bar", "aria-label": consoleText("quota.planSummaryTitle")},
@@ -481,11 +518,11 @@ function QuotaSummaryBar({statusLabel, statusTone = "neutral", modeLabel, connec
       create("div", {className: "console-quota-summary-meta"},
         create("span", {role: "status", className: badgeClass, "data-tone": statusTone},
           StatusIcon && create(StatusIcon, {size: 14}), statusLabel),
-        modeLabel && create("span", {className: s.flagTag}, modeLabel),
+        modeLabel && create("span", {className: s.flagTag + " console-quota-mode-pill"}, modeLabel),
         connectionLabel && create("span", {className: "console-quota-connection-pill"},
-          create("span", {className: "console-help"}, connectionLabel),
+          create("span", {className: "console-quota-connection-name"}, connectionLabel),
           connectionTo && create(Yi, {to: connectionTo, className: "ark-quota-link"}, connectionLinkLabel || consoleText("quota.manageConnection"))),
-        policySummary && create("span", {className: "console-help console-quota-policy-brief"}, policySummary)),
+        policySummary && create("span", {className: "console-chip console-quota-policy-brief"}, policySummary)),
       actions && create("div", {className: "console-quota-summary-actions"}, actions)),
     alert && create("div", {className: "console-quota-summary-alert"}, alert));
 }
@@ -613,6 +650,11 @@ function PanelManagedQuotaPage() {
   const state = {...result, data: managed && result.data?.provider === provider.id ? result.data : null};
   useConsoleReadNotice(state.error, "quota.readFailed");
   const refresh = y.useCallback(() => {void state.refresh(); void catalog.refresh();}, [state.refresh, catalog.refresh]);
+  const refreshAndNotify = y.useCallback(async () => {
+    const pending = state.refresh();
+    notifyQuotaChanged();
+    return pending;
+  }, [state.refresh]);
   ng(refresh, connected);
   const clients = state.data?.clients ?? [];
   const tenantOptions = [...new Map(clients.map(client => [client.tenant_id || "default", client.tenant_name || client.tenant_id || consoleText("quota.default_tenant")])).entries()];
@@ -665,8 +707,7 @@ function PanelManagedQuotaPage() {
   };
   const closeEditUser = () => select({view: "users", client: ""});
   return create("div", {className: E9.page + " console-page", "data-managed-quota": providerID},
-    create(ConsolePageHeader, {title: consoleText("quota.quota_allocation"),
-      action: !ark && create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected})}),
+    create(ConsolePageHeader, {title: consoleText("quota.quota_allocation")}),
     catalog.error && create(PanelNote, {error: true}, consoleText("users.providerReadFailed")),
     catalog.plan?.error && create(PanelNote, {error: true}, consoleText("codex.unavailable")),
     overview.error && create(PanelNote, {error: true}, consoleText("quota.could_not_refresh_the_provider_overview")),
@@ -695,6 +736,7 @@ function PanelManagedQuotaPage() {
             connectionTo: kind === "codex" ? "/auth-files?setup=codex" : "/ai-providers",
             policySummary: policyBrief,
             actions: create(y.Fragment, null,
+              create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected}),
               create("button", {type: "button", className: "console-primary", disabled: !connected,
                 onClick: event => {sheetOpener.current = event.currentTarget; setPolicySheetOpen(true);}},
                 consoleText("quota.editPlanLimits"))),
@@ -748,7 +790,7 @@ function PanelManagedQuotaPage() {
             title: consoleText("quota.bulkTitle") + " · " + provider.name
           }, showBulk && selected.size > 0 && create(BulkQuotaEditor, {
             key: provider.id + ":" + selection.tenant + ":" + search, provider, clients,
-            selected, state: state.data, refresh: state.refresh, clearSelection, disabled: !connected || state.error,
+            selected, state: state.data, refresh: refreshAndNotify, clearSelection, disabled: !connected || state.error,
             inSheet: true, onClose: () => setShowBulk(false)
           }))),
         create("details", {className: "console-diagnostics"}, create("summary", null, consoleText("quota.diagnostics")),
@@ -847,7 +889,7 @@ function quotaLocalCards(provider, state) {
 }
 
 function QuotaCards({cards}) {
-  return y.createElement("div", {className: "console-quota-cards"}, cards.map(card => y.createElement(QuotaDetailCard, {...card, key: card.key})));
+  return y.createElement("div", {className: "console-quota-cards", "data-count": cards.length}, cards.map(card => y.createElement(QuotaDetailCard, {...card, key: card.key})));
 }
 
 function quotaUpstreamCards(provider, upstream) {
@@ -875,14 +917,60 @@ function ProviderQuotaOverviewEntry({provider}) {
       create(QuotaCards, {cards: quotaLocalCards(localized, state.data || {})}));
 }
 
+function ArkQuotaOverviewEntry({provider}) {
+  const connected = Om(state => state.connectionStatus) === "connected";
+  const state = usePanelRead("/ark-upstreams/" + encodeURIComponent(provider.id), connected, 10000);
+  const create = y.createElement;
+  const data = state.data;
+  const payg = provider.kind === arkPAYG;
+  const unit = provider.billingUnit || data?.unit || (payg ? "CNY" : "AFP");
+  const hasUpstream = !payg && Boolean(data?.management_credentials_configured);
+  const allocatedTotal = (() => {
+    let total = 0n;
+    for (const val of Object.values(data?.allocations || {})) {
+      const parsed = quotaNano(val);
+      if (parsed != null) total += parsed;
+    }
+    return quotaDecimal(total);
+  })();
+  const formatAmount = value => value == null ? consoleText("quota.not_provided") : quotaPretty(value) + " " + unit;
+  const monthlyUsage = data?.monthly_usage;
+  const resetText = monthlyUsage?.month_reset
+    ? (typeof arkStamp === "function" ? arkStamp(monthlyUsage.month_reset) : quotaCardStamp(monthlyUsage.month_reset))
+    : consoleText("quota.monthlyResetDefault");
+  return create("section", {className: "console-quota-provider", "data-ark-quota-overview": provider.id, "aria-label": provider.name},
+    create("header", null,
+      create("h3", null, provider.name),
+      create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id)}, consoleText("nav.quota"))),
+    state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
+    state.pending && !data ? create(PanelNote, null, consoleText("quota.loading_quota_status")) :
+      data && hasUpstream && typeof ArkQuotaWindows === "function"
+        ? create(ArkQuotaWindows, {data, unit})
+        : data && create("div", {className: "console-metrics"},
+            create("div", {className: "console-metric"},
+              create("span", {className: "console-help"}, consoleText("quota.totalAllocated")),
+              create("strong", null, formatAmount(allocatedTotal))),
+            create("div", {className: "console-metric"},
+              create("span", {className: "console-help"}, consoleText("quota.monthlyUsed")),
+              create("strong", null, formatAmount(monthlyUsage?.total?.used ?? "0"))),
+            create("div", {className: "console-metric"},
+              create("span", {className: "console-help"}, consoleText("quota.monthlyPending")),
+              create("strong", null, formatAmount(monthlyUsage?.total?.pending ?? "0"))),
+            create("div", {className: "console-metric"},
+              create("span", {className: "console-help"}, consoleText("quota.monthlyReset")),
+              create("time", {dateTime: monthlyUsage?.month_reset || undefined}, resetText))));
+}
+
 function ProviderQuotaOverview({catalog}) {
   useConsoleLocale();
-  const providers = catalog.providers.filter(provider => provider.fields?.length);
+  const providers = catalog.providers.filter(provider => provider.fields?.length || isArkProtocol(provider.kind));
   const create = y.createElement;
   if (!providers.length) return null;
   return create("div", {className: "console-page console-quota-overview"},
     create(PanelSection, {title: consoleText("quota.card.overview")}, providers.map(provider =>
-      create(ProviderQuotaOverviewEntry, {key: provider.id, provider}))));
+      isArkProtocol(provider.kind)
+        ? create(ArkQuotaOverviewEntry, {key: provider.id, provider})
+        : create(ProviderQuotaOverviewEntry, {key: provider.id, provider}))));
 }
 
 function ManagedQuotaSummary({provider, state}) {
@@ -911,6 +999,39 @@ function RateCheckStatus({snapshot}) {
     snapshot?.last_success_at && create("span", {className: "console-help"}, consoleText("rates.lastSuccessAt"), " ", quotaCardStamp(snapshot.last_success_at)));
 }
 
+function formatRateNumber(value) {
+  if (value == null || value === "") return "—";
+  return typeof consoleLocale === "function" ? quotaPretty(value) : String(value);
+}
+
+function formatRateUnit(rule, provider) {
+  const rawUnit = rule?.unit || provider?.unit || "";
+  const unit = rawUnit === "points" ? consoleText("quota.points") : rawUnit;
+  if (rule?.basis === "multiplier") return consoleText("rates.unitMultiplier");
+  if (!unit) return "";
+  if (rule?.basis === "per_10k_tokens") return consoleText("rates.unitPer10k", {unit});
+  if (rule?.basis === "per_request") return consoleText("rates.unitPerRequest", {unit});
+  return consoleText("rates.unitPerMillion", {unit});
+}
+
+function formatRateCell(value, rule) {
+  if (value == null || value === "") return "—";
+  const formatted = formatRateNumber(value);
+  if (rule?.basis === "multiplier") return formatted.endsWith("×") || formatted.endsWith("x") ? formatted : formatted + "×";
+  return formatted;
+}
+
+function formatRatePeakNote(rule) {
+  const peakParts = [];
+  if (rule.peak_input != null && rule.peak_input !== "") peakParts.push(consoleText("rates.peakInputShort") + formatRateCell(rule.peak_input, rule));
+  if (rule.peak_cached_input != null && rule.peak_cached_input !== "") peakParts.push(consoleText("rates.peakCachedShort") + formatRateCell(rule.peak_cached_input, rule));
+  if (rule.peak_output != null && rule.peak_output !== "") peakParts.push(consoleText("rates.peakOutputShort") + formatRateCell(rule.peak_output, rule));
+  const parts = [];
+  if (peakParts.length) parts.push(consoleText("rates.peakPrefix") + peakParts.join(" / "));
+  if (rule.note) parts.push(rule.note);
+  return parts.join(" · ") || "—";
+}
+
 function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh, disabled}) {
   const create = y.createElement;
   const [busy, setBusy] = y.useState(false);
@@ -921,7 +1042,9 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
     try {
       const result = await op.post("/provider-quota-policies/" + encodeURIComponent(provider.id) + "/setup", {operation: "sync-official-rates"});
       setNotice(result?.synced ? "rates.synced" : "rates.syncFailed");
-      await refresh();
+      const pending = refresh();
+      notifyQuotaChanged();
+      await pending;
     } catch {
       setNotice("rates.syncFailed");
     } finally {
@@ -930,6 +1053,14 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
   }
   const snapshot = rates.snapshot;
   const note = notice || (snapshot?.last_error ? "rates.syncFailed" : "");
+  const rules = Array.isArray(rates.rules) ? rates.rules : [];
+  const units = [...new Set(rules.map(rule => formatRateUnit(rule, provider)).filter(Boolean))];
+  const sharedUnit = units.length === 1 ? units[0] : "";
+  const showPeakNote = rules.some(rule =>
+    (rule.peak_input != null && rule.peak_input !== "") ||
+    (rule.peak_cached_input != null && rule.peak_cached_input !== "") ||
+    (rule.peak_output != null && rule.peak_output !== "") ||
+    Boolean(rule.note));
   return create(PanelSection, {title: consoleText("rates.title"), action:
     create("button", {type: "button", className: "console-button", onClick: sync, disabled: disabled || busy || !rates.can_sync}, consoleText(busy ? "rates.syncing" : "rates.sync"))},
     !rates.profile && create(PanelNote, null, consoleText("rates.syncConnection")),
@@ -941,6 +1072,27 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
       calendarValidUntil && create("span", null, consoleText("rates.holidayCalendarUntil"), " ", quotaCardStamp(calendarValidUntil)),
       create(RateCheckStatus, {snapshot})),
     note && create(PanelNote, {error: note === "rates.syncFailed"}, consoleText(note), note === "rates.syncFailed" && snapshot?.last_error ? " " + snapshot.last_error : ""),
+    rules.length > 0 && create(y.Fragment, null,
+      sharedUnit && create("p", {className: "console-help console-rate-rules-unit"}, consoleText("rates.unitLabel") + " · " + sharedUnit),
+      create("div", {className: "console-table-wrap console-rate-rules-wrap", "data-official-rate-rules": true},
+        create("table", {className: "console-table console-rate-rules-table", "aria-label": consoleText("rates.rulesTitle")},
+          create("thead", null, create("tr", null,
+            create("th", {scope: "col"}, consoleText("rates.model")),
+            create("th", {scope: "col"}, consoleText("rates.input")),
+            create("th", {scope: "col"}, consoleText("rates.cachedInput")),
+            create("th", {scope: "col"}, consoleText("rates.output")),
+            showPeakNote && create("th", {scope: "col"}, consoleText("rates.peakNote")))),
+          create("tbody", null, rules.map((rule, index) => {
+            const rowUnit = !sharedUnit ? formatRateUnit(rule, provider) : "";
+            return create("tr", {key: (rule.model || "rule") + "-" + index},
+              create("td", {"data-label": consoleText("rates.model")},
+                create("code", null, rule.model || "—"),
+                rowUnit && create("small", null, rowUnit)),
+              create("td", {"data-label": consoleText("rates.input")}, formatRateCell(rule.input, rule)),
+              create("td", {"data-label": consoleText("rates.cachedInput")}, formatRateCell(rule.cached_input, rule)),
+              create("td", {"data-label": consoleText("rates.output")}, formatRateCell(rule.output, rule)),
+              showPeakNote && create("td", {"data-label": consoleText("rates.peakNote")}, formatRatePeakNote(rule)));
+          }))))),
     rates.missing_rates?.length > 0 && create("details", {className: "console-diagnostics"},
       create("summary", null, consoleText("rates.unavailable"), " · ", consoleText("rates.pending")),
       create("ul", null, rates.missing_rates.map(model => create("li", {key: model}, model)))),
@@ -1049,7 +1201,9 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
       revision.current = result.revision;
       quotaSaveFeedback(result);
       setNotice({key: manualBudget ? result.active ? "quota.weekly_budget_saved_and_quota_enforcement_is_active" : "quota.weekly_budget_saved_requests_remain_paused_while_upstream_status_is_unavailable" : result.active ? "quota.package_settings_saved_and_quota_enforcement_is_active" : "quota.package_settings_saved_requests_still_depend_on_upstream_status_and_user_allocation"});
-      await refresh();
+      const pending = refresh();
+      notifyQuotaChanged();
+      await pending;
       if (inSheet && onClose) onClose();
     } catch (error) {
       if (!current()) return;
@@ -1134,7 +1288,9 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, 
       const result = await op.patch("/provider-quota-policies/" + provider.id, {expected_revision: state.revision, clients: [{id: client.id, policy}]});
       quotaSaveFeedback(result);
       setNotice("");
-      await refresh();
+      const pending = refresh();
+      notifyQuotaChanged();
+      await pending;
       if (inSheet && onClose) onClose();
     } catch (error) {
       const [key] = quotaSaveError(error);

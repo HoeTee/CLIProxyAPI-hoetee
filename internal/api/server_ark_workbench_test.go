@@ -647,13 +647,55 @@ editPolicyBtn.props.onClick({currentTarget: {}});
 page = expand(quotaPage());
 const policyFormNode = page.find(n => n.type?.name === 'ArkPolicyEditor');
 assert.ok(policyFormNode, 'policy Sheet must mount ArkPolicyEditor');
-// With IAM keys, upstream quota cards render cleanly.
+// With IAM keys, upstream quota cards render cleanly in strict five_hour -> daily -> weekly -> monthly order.
 statusData['/ark-upstreams/' + plan.id].management_credentials_configured = true;
+statusData['/ark-upstreams/' + plan.id].modality_rates = {
+  chat: [{model: 'doubao-seed-2.1-pro', input: '2.5', output: '2.5', valid_until: '2026-12-09T00:00:00Z'}],
+  embedding: [{model: 'doubao-embedding-vision', input: '0.5', output: '0.5', valid_until: '2026-12-09T00:00:00Z'}],
+  image: [{model: 'doubao-seedream-5.0-flash', per_output: '60', valid_until: '2026-12-09T00:00:00Z'}],
+  audio: [
+    {model: 'doubao-seed-tts-2.0', coefficient: '1350', basis: 'per_10k_chars', valid_until: '2026-12-09T00:00:00Z'},
+    {model: 'doubao-seed-asr-2.0', coefficient: '500', basis: 'per_hour', valid_until: '2026-12-09T00:00:00Z'}
+  ],
+  video: [{model: 'doubao-seedance-2.0', resolution: '720p', with_video: 140, without_video: 230}]
+};
 page = expand(quotaPage());
 assert.equal(refreshQuota(page).props.disabled, false);
 assert.ok(!explains(page));
-assert.ok(page.some(n => n.props?.className === 'console-quota-cards'),
-  'with IAM keys the quota page must render the upstream quota cards');
+const cardsContainer = page.find(n => n.props?.className === 'console-quota-cards');
+assert.ok(cardsContainer, 'with IAM keys the quota page must render the upstream quota cards');
+assert.equal(cardsContainer.props['data-count'], 4, 'Ark quota cards must expose data-count=4 for 2x2 grid layout');
+const cardTitles = page.filter(n => n.props?.className === 'console-quota-card')
+  .map(card => expand(card).find(n => n.type === 'h3')?.props?.children?.[0]);
+assert.deepEqual(cardTitles, ['上游五小时额度', '上游日额度', '上游周额度', '上游月额度'],
+  'Ark quota windows must be strictly ordered five_hour -> daily -> weekly -> monthly');
+const rawPage = walk(quotaPage());
+const ratesNode = rawPage.find(n => n.type?.name === 'ArkOfficialRatesCard');
+assert.ok(ratesNode && !('latest_refresh' in ratesNode.props) && !('data' in ratesNode.props),
+  'ArkOfficialRatesCard must keep scoped props without latest_refresh.error');
+const modalityGroups = page.filter(n => n.props?.['data-ark-rate-modality']);
+assert.deepEqual(modalityGroups.map(n => n.props['data-ark-rate-modality']), ['chat', 'embedding', 'image', 'audio', 'video'],
+  'ArkOfficialRatesCard must render all 5 modalities in order');
+const ratesJSON = JSON.stringify(modalityGroups);
+for (const expected of ['doubao-seed-2.1-pro', 'doubao-embedding-vision', 'doubao-seedream-5.0-flash', '60 AFP / 张',
+  'doubao-seed-tts-2.0', '1,350 AFP / 万字符', 'doubao-seed-asr-2.0', '500 AFP / 小时', 'doubao-seedance-2.0 · 720p', '140', '230']) {
+  assert.ok(ratesJSON.includes(expected), 'ArkOfficialRatesCard missing modality rate detail: ' + expected);
+}
+// Clicking a modality tab filters ArkOfficialRatesCard to that modality.
+const videoTab = page.find(n => n.type === 'button' && n.props?.['data-ark-rate-tab'] === 'video');
+assert.ok(videoTab, 'ArkOfficialRatesCard must render modality filter tabs');
+videoTab.props.onClick();
+page = expand(quotaPage());
+assert.deepEqual(page.filter(n => n.props?.['data-ark-rate-modality']).map(n => n.props['data-ark-rate-modality']), ['video']);
+// Ark PAYG renders CNY embedding modality table without upstream policy buttons.
+const paygRatesCard = expand(vm.runInContext('ArkOfficialRatesCard', context)({
+  payg: true,
+  modalityRates: {embedding: [{model: 'doubao-embedding-vision-251215', text_per_million: '0.7', image_per_million: '1.8', unit: 'CNY'}]},
+  onSync() {}
+}));
+const paygRatesJSON = JSON.stringify(paygRatesCard);
+assert.ok(paygRatesJSON.includes('doubao-embedding-vision-251215') && paygRatesJSON.includes('0.7') && paygRatesJSON.includes('1.8') && paygRatesJSON.includes('CNY'),
+  'Ark PAYG OfficialRatesCard must render CNY embedding rules');
 // Switching to the User Allocations sub-tab renders OpenAI-style resource rows with monthly local usage and bulk controls.
 arkSelection.view = 'users';
 page = expand(quotaPage());

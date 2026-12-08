@@ -70,12 +70,124 @@ const glmRoot=expand(render({provider:glm,state:{active:false,policy:{},clients:
 assert.equal(nodes(glmRoot,node=>node.props?.className==='console-quota-card').length,2);
 const reads=[];
 context.Om=callback=>callback({connectionStatus:'connected'});
-context.useProviderCatalog=()=>({providers:[...specs.map(spec=>({...spec,name:spec.id,fields:[[spec.field,spec.field,'Period']]})),{id:'unmanaged',fields:[]}]});
-context.usePanelRead=(path,enabled,interval)=>{reads.push({path,enabled,interval});return{data:{active:false,policy:{},clients:[],summary:{},upstream:{}}};};
+const arkPlanProvider={id:'openai-compatible-ark-plan',kind:'ark-agent-plan',name:'Ark Plan',billingUnit:'AFP',fields:[]};
+const arkPaygProvider={id:'openai-compatible-ark-payg',kind:'ark-payg',name:'Ark PAYG',billingUnit:'CNY',fields:[]};
+context.useProviderCatalog=()=>({providers:[...specs.map(spec=>({...spec,name:spec.id,fields:[[spec.field,spec.field,'Period']]})),arkPlanProvider,arkPaygProvider,{id:'unmanaged',fields:[]}]});
+context.ArkQuotaWindows=({data,unit})=>context.y.createElement('div',{className:'console-quota-cards','data-count':4},
+  ['five_hour','daily','weekly','monthly'].map(k=>context.y.createElement('article',{key:k,className:'console-quota-card','data-ark-window':k},k+' '+unit)));
+context.usePanelRead=(path,enabled,interval)=>{
+  reads.push({path,enabled,interval});
+  if (path==='/ark-upstreams/openai-compatible-ark-plan') {
+    return {data:{state:'fresh',management_credentials_configured:true,observation:{},allocations:{alice:'100'}}};
+  }
+  if (path==='/ark-upstreams/openai-compatible-ark-payg') {
+    return {data:{unit:'CNY',allocations:{alice:'200'},monthly_usage:{total:{used:'15',pending:'1'},month_reset:'2027-01-01T00:00:00+08:00'}}};
+  }
+  return {data:{active:false,policy:{},clients:[],summary:{},upstream:{}}};
+};
 const overview=expand(vm.runInContext('ProviderQuotaOverview',context)({catalog:context.useProviderCatalog()}));
-assert.equal(nodes(overview,node=>node.props?.className==='console-quota-card').length,3);
-assert.deepEqual(reads.map(row=>row.path),specs.map(spec=>'/provider-quota-policies/'+spec.id));
+assert.equal(nodes(overview,node=>node.props?.className==='console-quota-card').length,7,'overview must include Codex, GLM, DeepSeek, and Ark Agent Plan cards');
+assert.deepEqual(reads.map(row=>row.path),[
+  ...specs.map(spec=>'/provider-quota-policies/'+spec.id),
+  '/ark-upstreams/openai-compatible-ark-plan',
+  '/ark-upstreams/openai-compatible-ark-payg'
+]);
 assert.ok(reads.every(row=>row.enabled&&row.interval===10000));
+const paygSection=nodes(overview,node=>node.props?.['data-ark-quota-overview']==='openai-compatible-ark-payg')[0];
+assert.ok(paygSection,'Ark PAYG provider must appear in dashboard overview');
+assert.ok(text(paygSection).includes('200 CNY')&&text(paygSection).includes('15 CNY'),'Ark PAYG overview must display local monthly metrics');
+
+// OfficialProviderRatesCard renders scraped billing rules when rates.rules is provided.
+context.y.Fragment='fragment';
+context.y.useState=initial=>[initial,()=>{}];
+const rateCard=expand(vm.runInContext('OfficialProviderRatesCard',context)({
+  provider:{id:'deepseek',unit:'CNY'},
+  rates:{profile:'deepseek',can_sync:true,snapshot:{version:'v1',source:'https://api-docs.deepseek.com/'},
+    rules:[
+      {model:'deepseek-chat',unit:'CNY',basis:'per_million_tokens',input:'2',cached_input:'0.5',output:'8',peak_input:'4',peak_output:'16',note:'discount window'},
+      {model:'glm-5',unit:'points',basis:'multiplier',input:'2',cached_input:'0.5',output:'2'}
+    ]},
+  refresh:async()=>{},disabled:false
+}));
+const rateTable=nodes(rateCard,node=>node.props?.['data-official-rate-rules'])[0];
+assert.ok(rateTable,'OfficialProviderRatesCard must render rules table');
+const rateText=text(rateTable);
+assert.ok(rateText.includes('deepseek-chat')&&rateText.includes('0.5')&&rateText.includes('discount window'),'DeepSeek rule fields missing: '+rateText);
+assert.ok(rateText.includes('glm-5')&&rateText.includes('2×'),'multiplier rule formatting missing: '+rateText);
+
+// notifyQuotaChanged dispatches console:quota-updated and usePanelRead subscribes to live updates and focus/visibility changes.
+const listeners = new Map(), docListeners = new Map();
+const dispatched = [];
+let readCount = 0, cleanup = null;
+const hookState = [];
+let hookIdx = 0;
+const liveContext = vm.createContext({
+  Intl, URLSearchParams, BigInt, Date, Set, Map,
+  CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
+  AbortController: class AbortController { constructor() { this.signal = {}; } abort() {} },
+  window: {
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener: (type, fn) => { listeners.set(type, [...(listeners.get(type) || []), fn]); },
+    removeEventListener: (type, fn) => { listeners.set(type, (listeners.get(type) || []).filter(item => item !== fn)); },
+    dispatchEvent: event => { dispatched.push(event.type); for (const fn of (listeners.get(event.type) || [])) fn(event); }
+  },
+  document: {
+    visibilityState: 'visible',
+    addEventListener: (type, fn) => { docListeners.set(type, [...(docListeners.get(type) || []), fn]); },
+    removeEventListener: (type, fn) => { docListeners.set(type, (docListeners.get(type) || []).filter(item => item !== fn)); }
+  },
+  Om: callback => callback({connectionStatus: 'connected', managementKey: 'admin', apiBase: ''}),
+  op: { get: async () => { readCount++; return {ok: true}; } },
+  consoleRegisterRows(){}, consoleText: key => key, consoleNumber: value => String(value),
+  consoleLocale: () => 'en-US', useConsoleLocale(){}, useConsoleReadNotice(){}, historyStamp: value => value || 'unavailable',
+  Yi: 'link', E9: {page: ''}, ng(){}, dr: () => ({search: '?provider=codex&view=overall'}), mr: () => () => {},
+  y: {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState: initial => { const i = hookIdx++; if (!(i in hookState)) hookState[i] = typeof initial === 'function' ? initial() : initial; return [hookState[i], v => { hookState[i] = typeof v === 'function' ? v(hookState[i]) : v; }]; },
+    useRef: initial => { const i = hookIdx++; return hookState[i] ?? (hookState[i] = {current: initial}); },
+    useCallback: fn => fn,
+    useEffect: fn => { cleanup = fn(); }
+  }
+});
+vm.runInContext(fs.readFileSync('client_quota_panel.js', 'utf8'), liveContext);
+(async () => {
+  vm.runInContext('usePanelRead("/ark-upstreams/openai-compatible-ark-plan", true, 10000)', liveContext);
+  await new Promise(setImmediate);
+  assert.equal(readCount, 1, 'initial usePanelRead fetch missing');
+  vm.runInContext('notifyQuotaChanged()', liveContext);
+  await new Promise(setImmediate);
+  assert.deepEqual(dispatched, ['console:quota-updated']);
+  assert.equal(readCount, 2, 'console:quota-updated must trigger immediate refresh for Ark/quota paths');
+  for (const fn of (listeners.get('focus') || [])) fn();
+  await new Promise(setImmediate);
+  assert.equal(readCount, 3, 'window focus must refresh quota reader');
+  liveContext.document.visibilityState = 'hidden';
+  for (const fn of (docListeners.get('visibilitychange') || [])) fn();
+  await new Promise(setImmediate);
+  assert.equal(readCount, 3, 'hidden visibilitychange must not refresh');
+  liveContext.document.visibilityState = 'visible';
+  for (const fn of (docListeners.get('visibilitychange') || [])) fn();
+  await new Promise(setImmediate);
+  assert.equal(readCount, 4, 'visible visibilitychange must refresh');
+  cleanup();
+  assert.equal((listeners.get('console:quota-updated') || []).length, 0, 'unmount must remove quota listener');
+  assert.equal((listeners.get('focus') || []).length, 0, 'unmount must remove focus listener');
+  assert.equal((docListeners.get('visibilitychange') || []).length, 0, 'unmount must remove visibility listener');
+
+  // PanelManagedQuotaPage omits refresh from ConsolePageHeader and places Refresh + Edit limits & policy inside QuotaSummaryBar.
+  hookState.length = 0; hookIdx = 0;
+  liveContext.useProviderCatalog = () => ({providers: [{id: 'codex', kind: 'codex', name: 'Codex', unit: 'Credits', fields: [['weekly-credits', 'weekly-credits', 'quota.weekly_limit_credits']]}], runtime: {}, refresh(){}});
+  vm.runInContext('usePanelRead = () => ({pending: false, error: false, refresh: async () => {}, data: {provider: "codex", active: true, policy: {"weekly-credits": "200"}, clients: [], summary: {}, upstream: {}}})', liveContext);
+  const pageTree = vm.runInContext('PanelManagedQuotaPage()', liveContext);
+  const headerNode = nodes(pageTree, node => node.type?.name === 'ConsolePageHeader')[0];
+  assert.ok(headerNode && !headerNode.props.action, 'ConsolePageHeader on /quota must not render a duplicate refresh button');
+  const summaryNode = nodes(pageTree, node => node.type?.name === 'QuotaSummaryBar')[0];
+  assert.ok(summaryNode, 'QuotaSummaryBar missing on managed quota page');
+  const summaryButtons = nodes(expand(summaryNode), node => node.type === 'button').map(btn => text(btn));
+  assert.deepEqual(summaryButtons, ['quota.refresh_quota', 'quota.editPlanLimits'], 'QuotaSummaryBar actions must match uniform order');
+})().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
 		t.Fatalf("quota card presentation failed: %v\n%s", err, output)
