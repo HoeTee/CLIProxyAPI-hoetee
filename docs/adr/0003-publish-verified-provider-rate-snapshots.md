@@ -6,6 +6,8 @@ Accepted. Recorded 2026-11-28.
 
 2026-11-29 update. Record the refresh schedule, the DeepSeek calendar check, and the management console entry point.
 
+2026-12-08 update. Allow validated runtime overrides for official rate source URLs and the optional AI rate-parser endpoint while keeping the built-in official URLs as defaults. See [0026. Configure official rate sources with built-in defaults](0026-configure-official-rate-sources.md).
+
 ## Context
 
 An upstream provider may list a model before CLIProxyAPI has a verified rate for it. Official pricing pages also change shape. A GLM document could download successfully while synchronization failed to validate its rate table. Updating the catalog under either condition can create incorrect charges or interrupt models with known rates.
