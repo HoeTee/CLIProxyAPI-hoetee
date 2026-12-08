@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
 func TestProviderOverviewModelOperations(t *testing.T) {
@@ -171,5 +173,159 @@ func TestProviderOverviewModelOperations(t *testing.T) {
 	}
 	if !reflect.DeepEqual(routesByProvider[compatProviderID], wantCompat) {
 		t.Fatalf("compat model_routes = %+v, want %+v", routesByProvider[compatProviderID], wantCompat)
+	}
+	for _, provider := range providers {
+		if len(provider.UnavailableModels) != 0 {
+			t.Fatalf("expected no unavailable_models when all configured models are registered, got %+v for %s", provider.UnavailableModels, provider.ID)
+		}
+	}
+}
+
+func TestProviderOverviewUnavailableModels(t *testing.T) {
+	const (
+		glmProviderID   = "glm-coding-plan"
+		glmAuthID       = "overview-unavail-glm-auth"
+		otherProviderID = "openai-compatible-other-unavail"
+		otherAuthID     = "overview-unavail-other-auth"
+	)
+
+	verifiedRates := quotameter.Rates{
+		Provider: "glm-coding-plan",
+		Version:  quotameter.CurrentRateVersion,
+		Catalog: map[string]quotameter.Price{
+			"glm-5.3:standard":       {Input: "6.9", Cached: "1.7", Output: "24", Divisor: 10000, Multiplier: "1"},
+			"glm-5.3-flash:standard": {Input: "2.3", Cached: "0.56", Output: "8", Divisor: 10000, Multiplier: "1"},
+		},
+	}
+
+	cfg := &config.Config{
+		GLMRateSource: func(time.Time) (quotameter.Rates, error) {
+			return verifiedRates, nil
+		},
+		OpenAICompatibility: []config.OpenAICompatibility{
+			{
+				Name:    "glm-coding-plan",
+				BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4",
+				Models: []config.OpenAICompatibilityModel{
+					{Name: "glm-5.3"},
+					{Name: "glm-5.3-flash"},
+					{Name: "glm-5.4"},
+					{Name: "glm-4.7", Alias: "glm-4.7-alias"},
+					{Name: "glm-4.6", Disabled: true},
+				},
+			},
+			{
+				Name:       "Other Compat",
+				ProviderID: otherProviderID,
+				BaseURL:    "https://other.example.invalid/v1",
+				Prefix:     "custom",
+				Models: []config.OpenAICompatibilityModel{
+					{Name: "registered-chat"},
+					{Name: "missing-chat"},
+				},
+			},
+		},
+	}
+
+	manager := coreauth.NewManager(nil, nil, nil)
+	for _, auth := range []*coreauth.Auth{
+		{
+			ID:       glmAuthID,
+			Provider: "openai-compatible-glm-coding-plan",
+			Status:   coreauth.StatusActive,
+			Attributes: map[string]string{
+				"compat_name":  "glm-coding-plan",
+				"provider_key": "openai-compatible-glm-coding-plan",
+				"config_index": "0",
+			},
+		},
+		{
+			ID:       otherAuthID,
+			Provider: otherProviderID,
+			Prefix:   "custom",
+			Status:   coreauth.StatusActive,
+			Attributes: map[string]string{
+				"compat_name":  "Other Compat",
+				"provider_key": otherProviderID,
+				"config_index": "1",
+			},
+		},
+	} {
+		if _, err := manager.Register(t.Context(), auth); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(glmAuthID, "openai-compatible-glm-coding-plan", []*registry.ModelInfo{
+		{ID: "glm-5.3", MetadataModelID: "glm-5.3"},
+		{ID: "glm-5.3-flash", MetadataModelID: "glm-5.3-flash"},
+	})
+	reg.RegisterClient(otherAuthID, otherProviderID, []*registry.ModelInfo{
+		{ID: "custom-registered-chat", MetadataModelID: "registered-chat"},
+	})
+	t.Cleanup(func() {
+		reg.UnregisterClient(glmAuthID)
+		reg.UnregisterClient(otherAuthID)
+	})
+
+	h := NewHandlerWithoutConfigFilePath(cfg, manager)
+	router := gin.New()
+	router.GET("/provider-overview", h.GetProviderOverview)
+	response := policyCall(t, router, http.MethodGet, "/provider-overview", "", http.StatusOK)
+
+	var providers []overviewProvider
+	if err := json.Unmarshal(response["providers"], &providers); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]overviewProvider, len(providers))
+	for _, provider := range providers {
+		byID[provider.ID] = provider
+	}
+
+	glm, ok := byID[glmProviderID]
+	if !ok {
+		t.Fatalf("missing %s in providers: %+v", glmProviderID, providers)
+	}
+	if len(glm.Credentials) != 1 || !reflect.DeepEqual(glm.Credentials[0].Models, []string{"glm-5.3", "glm-5.3-flash"}) {
+		t.Fatalf("glm registered models = %+v, want [glm-5.3 glm-5.3-flash]", glm.Credentials)
+	}
+	wantGLMUnavailable := []overviewUnavailableModel{
+		{Public: "glm-4.7-alias", Upstream: "glm-4.7", Reason: "missing_verified_rate"},
+		{Public: "glm-5.4", Upstream: "glm-5.4", Reason: "missing_verified_rate"},
+	}
+	if !reflect.DeepEqual(glm.UnavailableModels, wantGLMUnavailable) {
+		t.Fatalf("glm unavailable_models = %+v, want %+v", glm.UnavailableModels, wantGLMUnavailable)
+	}
+
+	other, ok := byID[otherProviderID]
+	if !ok {
+		t.Fatalf("missing %s in providers: %+v", otherProviderID, providers)
+	}
+	wantOtherUnavailable := []overviewUnavailableModel{
+		{Public: "custom-missing-chat", Upstream: "missing-chat", Reason: "not_registered"},
+	}
+	if !reflect.DeepEqual(other.UnavailableModels, wantOtherUnavailable) {
+		t.Fatalf("other unavailable_models = %+v, want %+v", other.UnavailableModels, wantOtherUnavailable)
+	}
+
+	// Once all configured models are registered, unavailable_models must be omitted from JSON.
+	reg.RegisterClient(glmAuthID, "openai-compatible-glm-coding-plan", []*registry.ModelInfo{
+		{ID: "glm-5.3", MetadataModelID: "glm-5.3"},
+		{ID: "glm-5.3-flash", MetadataModelID: "glm-5.3-flash"},
+		{ID: "glm-5.4", MetadataModelID: "glm-5.4"},
+		{ID: "glm-4.7-alias", MetadataModelID: "glm-4.7"},
+	})
+	responseAll := policyCall(t, router, http.MethodGet, "/provider-overview", "", http.StatusOK)
+	var rawProviders []map[string]any
+	if err := json.Unmarshal(responseAll["providers"], &rawProviders); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range rawProviders {
+		if raw["id"] == glmProviderID {
+			if _, exists := raw["unavailable_models"]; exists {
+				t.Fatalf("expected unavailable_models to be omitted when all models are registered, got %+v", raw["unavailable_models"])
+			}
+		}
 	}
 }

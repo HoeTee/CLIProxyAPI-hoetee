@@ -496,3 +496,185 @@ assert.ok(nodes.some(n => n.type === "input" && n.props?.type !== "url" && n.pro
 		t.Fatalf("Quick Start selector & endpoint UI test failed: %v\n%s", errRun, output)
 	}
 }
+
+func TestQuickStartUnavailableModelsNoticeAndLiveRefresh(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required to test Quick Start UI")
+	}
+	const script = `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+let resources = {};
+let hooks = [];
+let hookIndex = 0;
+let effectCleanups = [];
+let refreshCalls = 0;
+const listeners = new Map();
+
+let inventoryState = {
+  pending: false,
+  error: false,
+  refresh: () => { refreshCalls++; },
+  data: {
+    providers: [
+      {
+        id: "glm-coding-plan",
+        name: "GLM Coding Plan",
+        protocol: "glm-coding-plan",
+        credentials: [
+          {
+            disabled: false,
+            models: ["glm-5.3", "glm-5.3-flash"],
+            model_routes: [
+              {public: "glm-5.3", upstream: "glm-5.3", operations: ["chat"]},
+              {public: "glm-5.3-flash", upstream: "glm-5.3-flash", operations: ["chat"]},
+            ],
+          },
+        ],
+        unavailable_models: [
+          {public: "glm-4.5", upstream: "glm-4.5", reason: "missing_verified_rate"},
+          {public: "glm-4.5-air", upstream: "glm-4.5-air", reason: "missing_verified_rate"},
+          {public: "glm-4.6", upstream: "glm-4.6", reason: "missing_verified_rate"},
+          {public: "glm-4.7", upstream: "glm-4.7", reason: "missing_verified_rate"},
+          {public: "glm-5", upstream: "glm-5", reason: "missing_verified_rate"},
+          {public: "glm-5.1", upstream: "glm-5.1", reason: "missing_verified_rate"},
+          {public: "glm-5.4", upstream: "glm-5.4", reason: "missing_verified_rate"},
+        ],
+      },
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        protocol: "deepseek",
+        credentials: [
+          {
+            disabled: false,
+            models: ["deepseek-chat"],
+            model_routes: [{public: "deepseek-chat", upstream: "deepseek-chat", operations: ["chat"]}],
+          },
+        ],
+      },
+      {
+        id: "openai-compatible-unreg-only",
+        name: "Unregistered Only",
+        protocol: "openai-compatibility",
+        credentials: [{disabled: false, models: []}],
+        unavailable_models: [
+          {public: "custom-model-a", upstream: "custom-model-a", reason: "not_registered"},
+        ],
+      },
+    ],
+  },
+};
+
+const windowObj = {
+  location: {origin: "http://127.0.0.1:8317"},
+  setTimeout: () => {},
+  addEventListener: (type, fn) => {
+    listeners.set(type, [...(listeners.get(type) || []), fn]);
+  },
+  removeEventListener: (type, fn) => {
+    listeners.set(type, (listeners.get(type) || []).filter(item => item !== fn));
+  },
+  dispatchEvent: event => {
+    for (const fn of (listeners.get(event.type) || [])) fn(event);
+  },
+};
+
+const context = vm.createContext({
+  URL,
+  Set,
+  Map,
+  window: windowObj,
+  E9: {page: "page"},
+  Yi: "link",
+  panelOverviewPath: "/provider-overview",
+  consoleRegister: value => { resources = value; },
+  consoleText: (key, params = {}) => (resources["zh-CN"]?.[key] ?? key).replace(/{{(\w+)}}/g, (_, name) => params[name] ?? ""),
+  consoleNotify: () => {},
+  useConsoleLocale: () => "zh-CN",
+  usePanelRead: () => inventoryState,
+  Om: selector => selector({connectionStatus: "connected", apiBase: "http://127.0.0.1:8317"}),
+  y: {
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) {
+      const idx = hookIndex++;
+      if (!(idx in hooks)) {
+        hooks[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      return [hooks[idx], next => { hooks[idx] = typeof next === "function" ? next(hooks[idx]) : next; }];
+    },
+    useEffect(fn) {
+      const cleanup = fn();
+      if (typeof cleanup === "function") effectCleanups.push(cleanup);
+    },
+  },
+});
+
+vm.runInContext(fs.readFileSync("quick_start_panel.js", "utf8"), context);
+
+function walk(node) {
+  if (!node || typeof node !== "object") return [];
+  return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)];
+}
+
+function render() {
+  for (const cleanup of effectCleanups.splice(0)) cleanup();
+  hookIndex = 0;
+  return vm.runInContext("PanelQuickStart()", context);
+}
+
+// 1. All 4 locales have matching non-empty keys.
+assert.deepEqual(Object.keys(resources).sort(), ["en", "ru", "zh-CN", "zh-TW"]);
+for (const locale of Object.keys(resources)) {
+  assert.deepEqual(Object.keys(resources[locale]), Object.keys(resources.en));
+  assert.ok(Object.values(resources[locale]).every(value => typeof value === "string" && value.trim().length > 0), locale);
+}
+
+// 2. GLM Coding Plan renders the unavailable-models notice with preview, +2 overflow, details list, and /quota + /ai-providers links.
+let tree = render();
+let nodes = walk(tree);
+const providerSelect = nodes.filter(n => n.type === "select")[0];
+const providerOptions = walk(providerSelect).filter(n => n.type === "option").map(n => n.props.value);
+assert.deepEqual(providerOptions, ["glm-coding-plan", "deepseek", "openai-compatible-unreg-only"],
+  "Providers with only unavailable_models must still appear in Quick Start provider dropdown");
+
+const notice = nodes.find(n => n.props?.className === "quick-start-unavailable-models");
+assert.ok(notice, "Expected .quick-start-unavailable-models notice for GLM Coding Plan");
+const noticeText = JSON.stringify(notice);
+assert.ok(noticeText.includes("glm-4.5, glm-4.5-air, glm-4.6, glm-4.7, glm-5 +2"), "Expected 5-item preview with +2 overflow");
+assert.ok(noticeText.includes("glm-5.4"), "Expected expandable list to include glm-5.4");
+assert.ok(walk(notice).some(n => n.type === "details" && n.props?.className === "quick-start-unavailable-more"), "Expected <details> expander when > 5 unavailable models");
+assert.ok(walk(notice).some(n => n.type === "link" && n.props?.to === "/quota?provider=glm-coding-plan"), "Expected /quota link for missing_verified_rate");
+assert.ok(walk(notice).some(n => n.type === "link" && n.props?.to === "/ai-providers"), "Expected /ai-providers link");
+
+// 3. Dispatching console:providers-updated triggers inventory.refresh().
+assert.equal(refreshCalls, 0);
+windowObj.dispatchEvent({type: "console:providers-updated"});
+assert.equal(refreshCalls, 1, "Expected console:providers-updated event to refresh inventory");
+
+// 4. Switching to DeepSeek (no unavailable_models) omits the notice.
+providerSelect.props.onChange({target: {value: "deepseek"}});
+tree = render();
+nodes = walk(tree);
+assert.equal(nodes.find(n => n.props?.className === "quick-start-unavailable-models"), undefined,
+  "Notice must be omitted when providerRow.unavailable_models is empty");
+
+// 5. Switching to a provider with 0 registered models and 1 not_registered model shows notice without /quota link.
+nodes.filter(n => n.type === "select")[0].props.onChange({target: {value: "openai-compatible-unreg-only"}});
+tree = render();
+nodes = walk(tree);
+const unregNotice = nodes.find(n => n.props?.className === "quick-start-unavailable-models");
+assert.ok(unregNotice, "Expected notice for provider with only unregistered models");
+assert.ok(JSON.stringify(unregNotice).includes("custom-model-a"), "Expected unregistered model name in notice");
+assert.equal(walk(unregNotice).some(n => n.type === "link" && String(n.props?.to || "").startsWith("/quota")), false,
+  "Generic not_registered notice should not link to /quota official rates");
+assert.ok(walk(unregNotice).some(n => n.type === "link" && n.props?.to === "/ai-providers"), "Expected /ai-providers link");
+assert.equal(walk(unregNotice).some(n => n.type === "details"), false, "Should not render <details> when <= 5 models");
+`
+	if output, errRun := exec.Command(node, "-e", script).CombinedOutput(); errRun != nil {
+		t.Fatalf("Quick Start unavailable models & refresh UI test failed: %v\n%s", errRun, output)
+	}
+}

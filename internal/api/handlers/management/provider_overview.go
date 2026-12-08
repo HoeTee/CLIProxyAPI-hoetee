@@ -6,22 +6,31 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
 type overviewProvider struct {
-	ID          string               `json:"id"`
-	Name        string               `json:"name,omitempty"`
-	Protocol    string               `json:"protocol"`
-	Status      string               `json:"status"`
-	Unit        string               `json:"unit"`
-	Monitored   bool                 `json:"monitored"`
-	Credentials []overviewCredential `json:"credentials"`
+	ID                string                     `json:"id"`
+	Name              string                     `json:"name,omitempty"`
+	Protocol          string                     `json:"protocol"`
+	Status            string                     `json:"status"`
+	Unit              string                     `json:"unit"`
+	Monitored         bool                       `json:"monitored"`
+	Credentials       []overviewCredential       `json:"credentials"`
+	UnavailableModels []overviewUnavailableModel `json:"unavailable_models,omitempty"`
+}
+
+type overviewUnavailableModel struct {
+	Public   string `json:"public"`
+	Upstream string `json:"upstream,omitempty"`
+	Reason   string `json:"reason"`
 }
 
 type overviewCredential struct {
@@ -47,7 +56,7 @@ func (h *Handler) SetCodexCatalogRefreshHook(hook func(context.Context, string) 
 // GetProviderOverview exposes the effective model registry and client policies without API keys.
 func (h *Handler) GetProviderOverview(c *gin.Context) {
 	h.mu.Lock()
-	cfg, manager := h.cfg, h.authManager
+	cfg, manager, glmStore := h.cfg, h.authManager, h.glmRateStore
 	refresh := h.codexCatalogRefreshHook
 	h.mu.Unlock()
 	if cfg == nil || manager == nil {
@@ -60,7 +69,7 @@ func (h *Handler) GetProviderOverview(c *gin.Context) {
 			return
 		}
 	}
-	providers := h.providerOverview(cfg, manager)
+	providers := h.providerOverviewWithRates(cfg, manager, glmStore)
 	type clientPolicy struct {
 		ID     string              `json:"id"`
 		Quotas config.ClientQuotas `json:"quotas"`
@@ -77,6 +86,10 @@ func (h *Handler) GetProviderOverview(c *gin.Context) {
 }
 
 func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager) []overviewProvider {
+	return h.providerOverviewWithRates(cfg, manager, nil)
+}
+
+func (h *Handler) providerOverviewWithRates(cfg *config.Config, manager *coreauth.Manager, glmStore *glmrates.Store) []overviewProvider {
 	byID := make(map[string]*overviewProvider)
 	compatibility := make(map[string]*overviewProvider)
 	compatConfigs := make(map[string]*config.OpenAICompatibility)
@@ -198,6 +211,113 @@ func (h *Handler) providerOverview(cfg *config.Config, manager *coreauth.Manager
 		sort.Slice(credential.ModelRoutes, func(i, j int) bool { return credential.ModelRoutes[i].Public < credential.ModelRoutes[j].Public })
 		provider.Credentials = append(provider.Credentials, credential)
 	}
+	var (
+		glmRatesLoaded bool
+		glmRates       quotameter.Rates
+		hasGLMRates    bool
+	)
+	hasVerifiedGLMRate := func(upstream string) bool {
+		if !glmRatesLoaded {
+			glmRatesLoaded = true
+			now := time.Now()
+			if cfg.GLMRateSource != nil {
+				if rates, err := cfg.GLMRateSource(now); err == nil {
+					glmRates = rates
+					hasGLMRates = true
+				}
+			}
+			if !hasGLMRates && glmStore != nil {
+				if rates, err := glmStore.RatesAt(now); err == nil {
+					glmRates = rates
+					hasGLMRates = true
+				}
+			}
+		}
+		if !hasGLMRates {
+			return false
+		}
+		price, errPrice := glmRates.Price(upstream, "standard")
+		return errPrice == nil && validOverviewModelPrice(price)
+	}
+	unavailableByProvider := make(map[*overviewProvider]map[string]overviewUnavailableModel)
+	for i := range cfg.OpenAICompatibility {
+		entry := &cfg.OpenAICompatibility[i]
+		if strings.TrimSpace(entry.BaseURL) == "" || entry.Disabled {
+			continue
+		}
+		provider := compatibility[entry.ProviderKey()]
+		if provider == nil || provider.Status == "disabled" {
+			continue
+		}
+		registeredSet := make(map[string]struct{})
+		hasEnabledCred := false
+		for _, cred := range provider.Credentials {
+			if cred.Disabled {
+				continue
+			}
+			hasEnabledCred = true
+			for _, modelID := range cred.Models {
+				if trimmed := strings.TrimSpace(modelID); trimmed != "" {
+					registeredSet[trimmed] = struct{}{}
+				}
+			}
+		}
+		if len(provider.Credentials) > 0 && !hasEnabledCred {
+			continue
+		}
+		prefix := strings.TrimSpace(entry.Prefix)
+		isGLMCodingPlan := entry.BillingProvider() == "glm-coding-plan"
+		for _, configured := range entry.Models {
+			if configured.Disabled {
+				continue
+			}
+			name := strings.TrimSpace(configured.Name)
+			alias := strings.TrimSpace(configured.Alias)
+			base := alias
+			if base == "" {
+				base = name
+			}
+			if base == "" {
+				continue
+			}
+			publicID := config.PublicModelName(prefix, base)
+			if _, ok := registeredSet[publicID]; ok {
+				continue
+			}
+			if prefix != "" {
+				if _, ok := registeredSet[prefix+"/"+base]; ok {
+					continue
+				}
+			}
+			reason := "not_registered"
+			if isGLMCodingPlan && !hasVerifiedGLMRate(name) {
+				reason = "missing_verified_rate"
+			}
+			bucket := unavailableByProvider[provider]
+			if bucket == nil {
+				bucket = make(map[string]overviewUnavailableModel)
+				unavailableByProvider[provider] = bucket
+			}
+			if existing, exists := bucket[publicID]; !exists || (existing.Reason != "missing_verified_rate" && reason == "missing_verified_rate") {
+				bucket[publicID] = overviewUnavailableModel{
+					Public:   publicID,
+					Upstream: name,
+					Reason:   reason,
+				}
+			}
+		}
+	}
+	for provider, bucket := range unavailableByProvider {
+		if len(bucket) == 0 {
+			continue
+		}
+		items := make([]overviewUnavailableModel, 0, len(bucket))
+		for _, item := range bucket {
+			items = append(items, item)
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].Public < items[j].Public })
+		provider.UnavailableModels = items
+	}
 	providers := make([]overviewProvider, 0, len(byID))
 	for _, provider := range byID {
 		provider.Unit = quotameter.BillingUnit(provider.Protocol)
@@ -298,4 +418,13 @@ func compatibilityModelOperations(entry *config.OpenAICompatibility, authPrefix 
 	}
 	sort.Strings(ops)
 	return ops, upstream
+}
+
+func validOverviewModelPrice(price quotameter.Price) bool {
+	for _, value := range []string{price.Input, price.Cached, price.Output} {
+		if amount, err := quotameter.ParseAmount(value); err != nil || amount < 0 {
+			return false
+		}
+	}
+	return price.Divisor > 0
 }

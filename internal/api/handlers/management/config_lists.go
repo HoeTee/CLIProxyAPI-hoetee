@@ -2,6 +2,7 @@ package management
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -868,8 +869,14 @@ func (h *Handler) PostOpenAICompat(c *gin.Context) {
 		}
 	}
 	normalizeOpenAICompatibilityEntry(&entry)
+	var reloadSave configReloadSnapshot
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() {
+		h.mu.Unlock()
+		if reloadSave.cfg != nil {
+			h.finishOpenAICompatibilitySave(c, reloadSave)
+		}
+	}()
 	if !h.bindNewArkConnection(c, &entry) {
 		return
 	}
@@ -886,7 +893,7 @@ func (h *Handler) PostOpenAICompat(c *gin.Context) {
 		}
 		applyArkPlanPatch(entry.ArkPlan, patch)
 	}
-	h.persistOpenAICompatibilityLocked(c, append(slices.Clone(h.cfg.OpenAICompatibility), entry))
+	reloadSave, _ = h.saveOpenAICompatibilityLocked(c, append(slices.Clone(h.cfg.OpenAICompatibility), entry))
 }
 func (h *Handler) PutOpenAICompat(c *gin.Context) {
 	data, err := c.GetRawData()
@@ -919,9 +926,15 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 		}
 		filtered = append(filtered, arr[i])
 	}
+	var reloadSave configReloadSnapshot
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.persistOpenAICompatibilityLocked(c, filtered)
+	defer func() {
+		h.mu.Unlock()
+		if reloadSave.cfg != nil {
+			h.finishOpenAICompatibilitySave(c, reloadSave)
+		}
+	}()
+	reloadSave, _ = h.saveOpenAICompatibilityLocked(c, filtered)
 }
 func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	type openAICompatPatch struct {
@@ -954,11 +967,14 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	}
 
 	var modelSave configReloadSnapshot
+	var reloadSave configReloadSnapshot
 	h.mu.Lock()
 	defer func() {
 		h.mu.Unlock()
 		if modelSave.cfg != nil {
 			h.finishArkModelSave(c, body.ProviderID, *body.Value.Models, modelSave)
+		} else if reloadSave.cfg != nil {
+			h.finishOpenAICompatibilitySave(c, reloadSave)
 		}
 	}()
 	targetIndex := -1
@@ -1050,7 +1066,7 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 				return
 			}
 			entries := slices.Clone(h.cfg.OpenAICompatibility)
-			h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, targetIndex, targetIndex+1))
+			reloadSave, _ = h.saveOpenAICompatibilityLocked(c, slices.Delete(entries, targetIndex, targetIndex+1))
 			return
 		}
 		entry.BaseURL = trimmed
@@ -1110,12 +1126,18 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		}
 		return
 	}
-	h.persistOpenAICompatibilityLockedWith(c, entries, keepCredentials)
+	reloadSave, _ = h.saveOpenAICompatibilityLockedWith(c, entries, keepCredentials)
 }
 
 func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
+	var reloadSave configReloadSnapshot
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() {
+		h.mu.Unlock()
+		if reloadSave.cfg != nil {
+			h.finishOpenAICompatibilitySave(c, reloadSave)
+		}
+	}()
 	if id := c.Query("provider_id"); id != "" {
 		idx := slices.IndexFunc(h.cfg.OpenAICompatibility, func(entry config.OpenAICompatibility) bool {
 			return entry.ProviderKey() == id
@@ -1125,7 +1147,7 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 			return
 		}
 		entries := slices.Clone(h.cfg.OpenAICompatibility)
-		h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, idx, idx+1))
+		reloadSave, _ = h.saveOpenAICompatibilityLocked(c, slices.Delete(entries, idx, idx+1))
 		return
 	}
 	if name := c.Query("name"); name != "" {
@@ -1135,7 +1157,7 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 				out = append(out, v)
 			}
 		}
-		h.persistOpenAICompatibilityLocked(c, out)
+		reloadSave, _ = h.saveOpenAICompatibilityLocked(c, out)
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
@@ -1143,34 +1165,51 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 		_, err := fmt.Sscanf(idxStr, "%d", &idx)
 		if err == nil && idx >= 0 && idx < len(h.cfg.OpenAICompatibility) {
 			entries := slices.Clone(h.cfg.OpenAICompatibility)
-			h.persistOpenAICompatibilityLocked(c, slices.Delete(entries, idx, idx+1))
+			reloadSave, _ = h.saveOpenAICompatibilityLocked(c, slices.Delete(entries, idx, idx+1))
 			return
 		}
 	}
 	c.JSON(400, gin.H{"error": "missing name or index"})
 }
 
-func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) {
-	h.persistOpenAICompatibilityLockedWith(c, entries, nil)
+func (h *Handler) saveOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) (configReloadSnapshot, bool) {
+	return h.saveOpenAICompatibilityLockedWith(c, entries, nil)
 }
 
-// persistOpenAICompatibilityLockedWith saves a provider list and lets an explicit
+// saveOpenAICompatibilityLockedWith saves a provider list and lets an explicit
 // management write run after routine Ark preservation has restored saved settings.
-func (h *Handler) persistOpenAICompatibilityLockedWith(c *gin.Context, entries []config.OpenAICompatibility, adjust func(next *config.Config)) {
+// Callers must hold h.mu and release it before calling finishOpenAICompatibilitySave.
+func (h *Handler) saveOpenAICompatibilityLockedWith(c *gin.Context, entries []config.OpenAICompatibility, adjust func(next *config.Config)) (configReloadSnapshot, bool) {
 	previous := h.cfg
 	next := h.prepareOpenAICompatibilityLocked(c, entries)
 	if next == nil {
-		return
+		return configReloadSnapshot{}, false
 	}
 	if !adjustOpenAICompatibility(c, next, adjust) {
-		return
+		return configReloadSnapshot{}, false
 	}
 	h.cfg = next
-	if h.persistLocked(c) {
+	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
+	if saved {
 		previous.OpenAICompatibility = next.OpenAICompatibility
 		previous.Plugins = next.Plugins
 	}
 	h.cfg = previous
+	return snapshot, saved
+}
+
+// finishOpenAICompatibilitySave runs synchronous config reload after h.mu is released
+// so subsequent reads immediately observe the saved models before HTTP 200 is written.
+func (h *Handler) finishOpenAICompatibilitySave(c *gin.Context, snapshot configReloadSnapshot) {
+	if snapshot.cfg == nil {
+		return
+	}
+	reloadCtx := context.Background()
+	if c != nil && c.Request != nil {
+		reloadCtx = context.WithoutCancel(c.Request.Context())
+	}
+	h.reloadConfigAfterManagementSave(reloadCtx, snapshot)
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
 // adjustOpenAICompatibility applies an explicit post-preservation change and revalidates the configuration.

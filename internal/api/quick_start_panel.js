@@ -68,6 +68,13 @@ const quickStartStrings = [
   ["speechDetail", "POST /v1/audio/speech returns binary audio bytes (mp3, wav, pcm, or opus). Save the response body directly to a file rather than printing it as UTF-8 text.", "POST /v1/audio/speech 返回二进制音频数据（支持 mp3、wav、pcm、opus），请将响应体直接写入音频文件，不要按文本输出。", "POST /v1/audio/speech 回傳二進位音訊資料（支援 mp3、wav、pcm、opus），請將回應內容直接寫入音訊檔案，不要以文字輸出。", "POST /v1/audio/speech возвращает бинарное аудио (mp3, wav, pcm или opus). Сохраните тело ответа в файл вместо вывода в консоль."],
   ["transcriptionsDetail", "POST /v1/audio/transcriptions expects multipart/form-data with model and a 16 kHz mono PCM16 WAV file (up to 60 seconds) in the file field.", "POST /v1/audio/transcriptions 需要使用 multipart/form-data 上传 model 字段以及 16 kHz 单声道 PCM16 格式的 WAV 文件（最长 60 秒）到 file 字段。", "POST /v1/audio/transcriptions 需要使用 multipart/form-data 上傳 model 欄位以及 16 kHz 單聲道 PCM16 格式的 WAV 檔案（最長 60 秒）到 file 欄位。", "POST /v1/audio/transcriptions принимает multipart/form-data с полем model и WAV-файлом 16 кГц моно PCM16 (до 60 с) в поле file."],
   ["realtimeDetail", "Connect over WebSocket (ws:// or wss://) to /v1/audio/realtime with model and max_duration_ms query parameters and an Authorization: Bearer header. Stream 16 kHz mono PCM16 binary frames, then send {\"type\":\"finish\"}.", "通过 WebSocket（ws:// 或 wss://）连接 /v1/audio/realtime，携带 model 和 max_duration_ms 查询参数以及 Authorization: Bearer 请求头。发送 16 kHz 单声道 PCM16 二进制音频帧后，发送 {\"type\":\"finish\"} 结束会话。", "透過 WebSocket（ws:// 或 wss://）連線 /v1/audio/realtime，攜帶 model 與 max_duration_ms 查詢參數以及 Authorization: Bearer 請求標頭。傳送 16 kHz 單聲道 PCM16 二進位音訊幀後，傳送 {\"type\":\"finish\"} 結束工作階段。", "Подключитесь по WebSocket (ws:// или wss://) к /v1/audio/realtime с параметрами model и max_duration_ms и заголовком Authorization: Bearer. Отправьте бинарные фреймы PCM16 16 кГц моно, затем {\"type\":\"finish\"}."],
+  ["unavailableMissingRate", "{{count}} additional configured model(s) are currently unavailable (no verified rate in the official rate table): {{preview}}.", "另有 {{count}} 个已配置模型暂不可调用（缺少官方费率表中已验证的费率）：{{preview}}。", "另有 {{count}} 個已設定模型暫不可呼叫（缺少官方費率表中已驗證的費率）：{{preview}}。", "Ещё {{count}} настроенных моделей временно недоступны (нет подтверждённого тарифа в официальной таблице): {{preview}}."],
+  ["unavailableMissingRateAll", "{{count}} configured model(s) are currently unavailable (no verified rate in the official rate table): {{preview}}.", "当前 {{count}} 个已配置模型暂不可调用（缺少官方费率表中已验证的费率）：{{preview}}。", "目前 {{count}} 個已設定模型暫不可呼叫（缺少官方費率表中已驗證的費率）：{{preview}}。", "Сейчас {{count}} настроенных моделей временно недоступны (нет подтверждённого тарифа в официальной таблице): {{preview}}."],
+  ["unavailableNotRegistered", "{{count}} additional configured model(s) are not currently registered: {{preview}}.", "另有 {{count}} 个已配置模型尚未注册，暂不可调用：{{preview}}。", "另有 {{count}} 個已設定模型尚未註冊，暫不可呼叫：{{preview}}。", "Ещё {{count}} настроенных моделей сейчас не зарегистрированы и недоступны: {{preview}}."],
+  ["unavailableNotRegisteredAll", "{{count}} configured model(s) are not currently registered: {{preview}}.", "当前 {{count}} 个已配置模型尚未注册，暂不可调用：{{preview}}。", "目前 {{count}} 個已設定模型尚未註冊，暫不可呼叫：{{preview}}。", "Сейчас {{count}} настроенных моделей не зарегистрированы и недоступны: {{preview}}."],
+  ["unavailableShowAll", "Show all {{count}} unavailable models", "查看全部 {{count}} 个暂不可调用的模型", "檢視全部 {{count}} 個暫不可呼叫的模型", "Показать все {{count}} недоступных моделей"],
+  ["viewOfficialRates", "View official rates", "查看官方费率", "檢視官方費率", "Официальные тарифы"],
+  ["manageModels", "Manage models", "管理模型", "管理模型", "Управление моделями"],
 ];
 
 consoleRegister(Object.fromEntries(["en", "zh-CN", "zh-TW", "ru"].map((locale, index) => [locale,
@@ -673,6 +680,14 @@ function quickStartDefaultModel(providerID, models, providerRow) {
   return candidates[0] || "";
 }
 
+function quickStartFormatUnavailablePreview(items, limit = 5) {
+  const names = (items ?? []).map(item => String(item?.public || item?.upstream || "").trim()).filter(Boolean);
+  if (!names.length) return {names: [], preview: "", overflow: 0};
+  const overflow = Math.max(0, names.length - limit);
+  const shown = names.slice(0, limit).join(", ");
+  return {names, preview: overflow > 0 ? shown + " +" + overflow : shown, overflow};
+}
+
 function PanelQuickStart() {
   const h = y.createElement;
   useConsoleLocale();
@@ -693,12 +708,23 @@ function PanelQuickStart() {
   });
 
   const providers = Object.fromEntries((inventory.data?.providers ?? [])
-    .filter(provider => provider.credentials.some(item => !item.disabled && item.models.length))
+    .filter(provider =>
+      (provider.credentials ?? []).some(item => !item.disabled && (item.models ?? []).length) ||
+      (provider.unavailable_models ?? []).length > 0)
     .map(provider => [provider.id, provider.name || provider.id]));
-  const providerID = selectedProvider || Object.keys(providers)[0] || "";
+  const providerID = (selectedProvider && Object.prototype.hasOwnProperty.call(providers, selectedProvider))
+    ? selectedProvider
+    : (Object.keys(providers)[0] || "");
   const providerRow = inventory.data?.providers?.find(row => row.id === providerID);
   const models = [...new Set((providerRow?.credentials ?? [])
     .filter(row => !row.disabled).flatMap(row => row.models ?? []))].sort();
+  const unavailableModels = (providerRow?.unavailable_models ?? []).filter(item => item && (item.public || item.upstream));
+  const missingRateModels = unavailableModels.filter(item => item.reason === "missing_verified_rate");
+  const otherUnavailableModels = unavailableModels.filter(item => item.reason !== "missing_verified_rate");
+  const missingRatePreview = quickStartFormatUnavailablePreview(missingRateModels);
+  const otherUnavailablePreview = quickStartFormatUnavailablePreview(otherUnavailableModels);
+  const allUnavailableNames = quickStartFormatUnavailablePreview(unavailableModels).names;
+  const quotaProviderTarget = providerRow?.protocol === "glm-coding-plan" ? "glm-coding-plan" : providerID;
   const hasModelChoices = models.length > 0;
   const modelCatalog = quickStartGroupModels(providerRow, models);
   const defaultModel = quickStartDefaultModel(providerID, models, providerRow);
@@ -747,6 +773,17 @@ function PanelQuickStart() {
   y.useEffect(() => {
     if (inventory.error) consoleNotify("quick.modelReadError", {}, "error");
   }, [inventory.error]);
+
+  y.useEffect(() => {
+    if (!connected || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const onProvidersUpdated = () => {
+      if (typeof inventory.refresh === "function") void inventory.refresh();
+    };
+    window.addEventListener("console:providers-updated", onProvidersUpdated);
+    return () => {
+      window.removeEventListener("console:providers-updated", onProvidersUpdated);
+    };
+  }, [connected, inventory.refresh]);
 
   async function copy() {
     try {
@@ -824,6 +861,26 @@ function PanelQuickStart() {
               "aria-invalid": spec.error === "invalidModel" || undefined,
               onChange: event => { setCustomModelMode(true); setModel(event.target.value); setOperation(""); },
             })),
+        unavailableModels.length > 0 && h("div", {className: "quick-start-unavailable-models", role: "status"},
+          missingRatePreview.names.length > 0 && h("p", {className: "quick-start-unavailable-text"},
+            t(hasModelChoices ? "unavailableMissingRate" : "unavailableMissingRateAll", {
+              count: missingRatePreview.names.length,
+              preview: missingRatePreview.preview,
+            })),
+          otherUnavailablePreview.names.length > 0 && h("p", {className: "quick-start-unavailable-text"},
+            t(hasModelChoices ? "unavailableNotRegistered" : "unavailableNotRegisteredAll", {
+              count: otherUnavailablePreview.names.length,
+              preview: otherUnavailablePreview.preview,
+            })),
+          allUnavailableNames.length > 5 && h("details", {className: "quick-start-unavailable-more"},
+            h("summary", null, t("unavailableShowAll", {count: allUnavailableNames.length})),
+            h("ul", {className: "quick-start-unavailable-list"},
+              allUnavailableNames.map(name => h("li", {key: name}, h("code", null, name))))),
+          h("div", {className: "quick-start-unavailable-links"},
+            missingRatePreview.names.length > 0 && quotaProviderTarget && h(Yi, {
+              to: "/quota?provider=" + encodeURIComponent(quotaProviderTarget),
+            }, t("viewOfficialRates")),
+            h(Yi, {to: "/ai-providers"}, t("manageModels")))),
         operations.length > 1
           ? h("label", {className: "console-field"}, t("operation"),
             h("select", {value: operation, onChange: event => setOperation(event.target.value)},

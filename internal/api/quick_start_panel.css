@@ -157,6 +157,78 @@
   margin-top: 2px;
 }
 
+.quick-start-unavailable-models {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-subtle);
+  color: var(--console-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.quick-start-unavailable-text {
+  margin: 0;
+  color: var(--console-text);
+  overflow-wrap: anywhere;
+}
+
+.quick-start-unavailable-more {
+  margin: 0;
+}
+
+.quick-start-unavailable-more summary {
+  cursor: pointer;
+  color: var(--console-muted);
+  font-weight: 500;
+  user-select: none;
+}
+
+.quick-start-unavailable-more summary:hover {
+  color: var(--console-text);
+}
+
+.quick-start-unavailable-list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.quick-start-unavailable-list li code {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid var(--console-border);
+  border-radius: 5px;
+  background: var(--console-surface);
+  color: var(--console-text);
+  font-family: var(--console-code-font);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.quick-start-unavailable-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+}
+
+.quick-start .quick-start-unavailable-links a {
+  color: var(--console-accent);
+  font-weight: 600;
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+
+.quick-start .quick-start-unavailable-links a:hover {
+  text-decoration: underline;
+}
+
 .quick-start-operation-value {
   display: flex;
   align-items: center;

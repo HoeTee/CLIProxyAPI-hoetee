@@ -19,6 +19,7 @@ const {
   quickStartModelOperations: modelOperations,
   quickStartDefaultModel: defaultModel,
   quickStartGroupModels: groupModels,
+  quickStartFormatUnavailablePreview: formatUnavailablePreview,
 } = context;
 
 assert.equal(base("HTTPS://example.test/team/v1///"), "https://example.test/team/v1");
@@ -123,6 +124,25 @@ assert.deepEqual(Array.from(arkCatalog.groups, group => group.operation), [
 const flatCatalog = groupModels({id: "deepseek", credentials: [{disabled: false, model_routes: []}]}, ["deepseek-chat", "deepseek-reasoner"]);
 assert.equal(flatCatalog.grouped, false);
 assert.equal(flatCatalog.groups.length, 1);
+
+// Verify unavailable-model preview formatting truncates cleanly after 5 items.
+const emptyPreview = formatUnavailablePreview([]);
+assert.deepEqual(Array.from(emptyPreview.names), []);
+assert.equal(emptyPreview.preview, "");
+assert.equal(emptyPreview.overflow, 0);
+const smallPreview = formatUnavailablePreview([
+  {public: "glm-5.1", upstream: "glm-5.1", reason: "missing_verified_rate"},
+  {public: "glm-5.2", upstream: "glm-5.2", reason: "missing_verified_rate"},
+]);
+assert.deepEqual(Array.from(smallPreview.names), ["glm-5.1", "glm-5.2"]);
+assert.equal(smallPreview.preview, "glm-5.1, glm-5.2");
+assert.equal(smallPreview.overflow, 0);
+const overflowPreview = formatUnavailablePreview([
+  {public: "glm-4.5"}, {public: "glm-4.5-air"}, {public: "glm-4.6"},
+  {public: "glm-4.7"}, {public: "glm-5"}, {public: "glm-5.1"}, {public: "glm-5.4"},
+]);
+assert.equal(overflowPreview.overflow, 2);
+assert.equal(overflowPreview.preview, "glm-4.5, glm-4.5-air, glm-4.6, glm-4.7, glm-5 +2");
 
 // Verify realtime WebSocket endpoint and examples without requiring a live WS runner.
 const realtimeSpec = request("ark", "https://example.test/team", "ark-asr", false, "realtime-audio");
