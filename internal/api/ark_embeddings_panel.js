@@ -39,12 +39,12 @@ function ArkEmbeddingProbe({disabled, result, run, multimodal = false, protocol 
   const input = [];
   if (text.trim()) input.push({type: "text", text});
   if (multimodal && image.trim()) input.push({type: "image_url", image_url: {url: image.trim()}});
-  return create("div", {className: "console-form"},
+  return create("div", {className: "console-form console-editor-form", style: {display: "grid", gap: 14, justifyItems: "stretch"}},
     create("label", {className: "console-field"}, arkText("Test text", "测试文本"),
       create("textarea", {className: "input", value: text, disabled, onChange: event => setText(event.target.value)})),
     multimodal && create("label", {className: "console-field"}, arkText("Image URL or data URL", "图片 URL 或 data URL"),
       create("input", {className: "input", value: image, disabled, onChange: event => setImage(event.target.value)})),
-    create("button", {type: "button", className: "btn", disabled: disabled || !input.length,
+    create("button", {type: "button", className: "btn", style: {justifySelf: "start", marginTop: 4}, disabled: disabled || !input.length,
       onClick: () => run({input: multimodal ? input : text, dimensions: 1024})},
       protocol === arkPAYG ? arkText("Test embedding (billed in CNY)", "测试向量（按 CNY 计费）") :
         arkText("Test embedding (uses AFP)", "测试向量（消耗 AFP）")),

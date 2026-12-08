@@ -248,6 +248,7 @@ function HistoryProviderCharts({state, provider, catalog = [], onSelect, metric 
     dashboard && (state.data.incomplete_since || (state.data.coverage_start && Date.parse(from) < Date.parse(state.data.coverage_start))) &&
       create(PanelNote, null, consoleText("history.partialCoverage")),
     !hasCharges && create(PanelNote, null, consoleText("history.noChargesInScope")),
+    hasCharges && !providers.length && create("div", {className: "console-empty"}, consoleText("quota.no_usage_details_in_this_scope")),
     hasCharges && providers.map(entry => create(HistoryUserRanking, {key: entry.id, provider: entry, metric, unit: entry.billingUnit, rangeLabel, rangeKey, standalone: dashboard,
       // A scoped summary already filters by pool and may return rows labeled with its protocol.
       rows: provider ? rows : rows.filter(row => (row.provider || "") === entry.historyId), onSelect})));
@@ -295,8 +296,12 @@ function ProviderUsageOverview({state, catalog}) {
   useConsoleLocale();
   const create = y.createElement;
   const range = historyRange({preset: "24h"});
-  return create(PanelSection, {title: consoleText("history.dashboardTitle")},
-    create(PanelNote, null, consoleText("history.dashboardPeriod")),
+  return create(PanelSection, {
+    title: consoleText("history.dashboardTitle"),
+    action: create("div", {className: "console-toolbar", style: {marginBlock: 0, alignItems: "center"}},
+      create("span", {className: "console-help"}, consoleText("history.dashboardPeriod")),
+      create(Yi, {to: "/usage-history", className: "ark-quota-link"}, consoleText("nav.usageHistory")))
+  },
     create(HistoryProviderCharts, {state, catalog: catalog.providers, dashboard: true, from: range.from, rangeKey: range.from, rangeLabel: consoleText("history.dashboardRange")}));
 }
 

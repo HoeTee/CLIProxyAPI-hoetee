@@ -15,12 +15,12 @@ function ArkSpeechProbe({disabled, result, run}) {
   const create = y.createElement;
   const [input, setInput] = y.useState("");
   const [voice, setVoice] = y.useState("zh_female_vv_uranus_bigtts");
-  return create(y.Fragment, null,
+  return create("div", {className: "console-form console-editor-form", style: {display: "grid", gap: 14, justifyItems: "stretch"}},
     create("label", {className: "console-field"}, arkText("Test text", "测试文本"),
       create("textarea", {className: "input", value: input, maxLength: 1024, disabled, onChange: event => setInput(event.target.value)})),
     create("label", {className: "console-field"}, arkText("Ark speaker ID", "Ark 音色 ID"),
       create("input", {className: "input", value: voice, disabled, onChange: event => setVoice(event.target.value)})),
-    create("button", {className: "btn", type: "button", disabled: disabled || !input.trim() || !voice.trim(),
+    create("button", {className: "btn", type: "button", style: {justifySelf: "start", marginTop: 4}, disabled: disabled || !input.trim() || !voice.trim(),
       onClick: () => run({input, voice: voice.trim(), response_format: "wav"})},
       arkText("Synthesize test audio (uses AFP)", "测试合成（消耗 AFP）")),
     result?.audio && result.content_type === "audio/wav" &&
@@ -55,10 +55,10 @@ function ArkTranscriptionProbe({disabled, result, run}) {
     setFile(tooLarge ? null : uploaded || null);
     setError(tooLarge ? arkText("The WAV file exceeds the upload limit.", "WAV 文件超出上传限制。") : "");
   };
-  return create(y.Fragment, null,
+  return create("div", {className: "console-form console-editor-form", style: {display: "grid", gap: 14, justifyItems: "stretch"}},
     create("label", {className: "console-field"}, arkText("WAV sample (16 kHz, mono, PCM16, up to 60 s)", "WAV 样本（16 kHz，单声道，PCM16，最长 60 秒）"),
       create("input", {className: "input", type: "file", accept: ".wav,audio/wav", disabled: disabled || reading, onChange: change})),
-    create("button", {className: "btn", type: "button", disabled: disabled || reading || !file, onClick: submit},
+    create("button", {className: "btn", type: "button", style: {justifySelf: "start", marginTop: 4}, disabled: disabled || reading || !file, onClick: submit},
       arkText("Transcribe test audio (uses AFP)", "测试转写（消耗 AFP）")),
     error && create("p", {role: "alert"}, error),
     result?.text != null && create("p", {className: "console-help"}, result.text),
