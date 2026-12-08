@@ -18,10 +18,10 @@ func runOAuthOnboardingUIFixture(t *testing.T, fixture string) {
 
 const oauthOnboardingUIFixture = `
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
-let hooks=[],index=0,effects=[],calls=[],saved=0,refreshed=0,read;
+let hooks=[],index=0,effects=[],calls=[],saved=0,refreshed=0,read,registeredRows={};
 const context={console,URLSearchParams,Intl,Date,BigInt,Set,Yi:'link',RM:'oauth-login',Bj:'auth-files',ti:'redirect',Vj:'card',U:'host-button',hA:'excluded-model-picker',yT:'sheet',ys:'settings-icon',x:'default-logo',Event,Zf:value=>value,
  window:{addEventListener(){},removeEventListener(){},dispatchEvent(){},confirm:()=>true},
- consoleRegisterRows(){},consoleText:(key,params={})=>key+(params.provider?' '+params.provider:''),consoleNotify(){},useConsoleLocale(){},
+ consoleRegisterRows(rows){Object.assign(registeredRows,rows)},consoleText:(key,params={})=>key+(params.provider?' '+params.provider:''),consoleNotify(){},useConsoleLocale(){},
  Om:fn=>fn({connectionStatus:'connected',apiBase:'http://gateway.test'}),dr:()=>({search:''}),Uy:value=>value,Hy:new Set(['codex','anthropic']),codexOAuthSessionMessage:(provider,message)=>message,
  y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
  useCallback:fn=>fn,useId:()=> 'form-id',
@@ -189,5 +189,47 @@ func TestOAuthPluginProjectsShareOneAuthoritativeSourceProfile(t *testing.T) {
  (async()=>{let tree=form();await new Promise(setImmediate);tree=form();await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
   assert.equal(calls[0].path,'/auth-files/download?name=source.json');assert.equal(calls.find(call=>call.method==='PATCH').body.name,'source.json','virtual project id was sent to source profile save');
  })().catch(error=>{console.error(error);process.exitCode=1});
+ `)
+}
+
+func TestPlanOAuthLoginCollapsedByDefaultAndDistinguishesStandardCodexOAuth(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+ for(const key of ['oauth.advancedPlanSummary','oauth.planDistinctionHelp']){
+  assert.ok(Array.isArray(registeredRows[key])&&registeredRows[key].length===4,'missing 4-locale registration for '+key);
+  assert.ok(registeredRows[key].every(value=>typeof value==='string'&&value.trim().length>0),'empty locale entry for '+key);
+ }
+ assert.ok(registeredRows['oauth.planDistinctionHelp'].every(value=>value.includes('Codex OAuth')),'helper note should reference standard Codex OAuth in every locale');
+
+ let tree=render('PlanOAuthLogin({directory})');
+ assert.equal(tree.type,'details');
+ assert.equal(tree.props.className,'console-oauth-advanced-plan');
+ assert.equal(tree.props['data-oauth-plan-login'],true);
+ assert.equal(tree.props.open,false,'Codex Plan disclosure should be collapsed when not reauthorizing');
+ const summary=walk(tree).find(node=>node.type==='summary');
+ assert.ok(summary&&(summary.props.children??[]).includes('oauth.advancedPlanSummary'));
+ assert.ok(walk(tree).some(node=>node.type==='p'&&(node.props.children??[]).includes('oauth.planDistinctionHelp')),'missing explanatory note distinguishing Codex Plan from Codex OAuth');
+ assert.ok(!walk(tree).some(node=>node.type==='form'),'PlanOAuthLogin form should stay hidden until Connect is clicked');
+
+ tree.props.onToggle({currentTarget:{open:true}});
+ tree=render('PlanOAuthLogin({directory})');
+ assert.equal(tree.props.open,true,'toggling disclosure should open details');
+ const card=walk(tree).find(node=>node.type==='card');
+ assert.ok(card&&card.props.extra,'Connect button should be rendered in card extra before opening form');
+ card.props.extra.props.onClick();
+ tree=render('PlanOAuthLogin({directory})');
+ assert.ok(walk(tree).some(node=>node.type==='form'),'clicking Connect should open PlanOAuthLogin form');
+
+ hooks=[];effects=[];
+ context.planFile={id:'plan:fixture',registration_id:'fixture',provider_name:'Official Plan',prefix:'plan',protected:true};
+ tree=render('PlanOAuthLogin({directory,file:planFile})');
+ assert.equal(tree.type,'details');
+ assert.equal(tree.props.className,'console-oauth-advanced-plan');
+ assert.equal(tree.props['data-oauth-plan-login'],true);
+ assert.equal(tree.props.open,true,'Codex Plan disclosure should auto-expand when reauthorizing a plan file');
+ assert.ok(walk(tree).some(node=>node.type==='form'),'PlanOAuthLogin form should auto-open when reauthorizing a plan file');
+ assert.ok(walk(tree).some(node=>node.type==='p'&&(node.props.children??[]).includes('oauth.planDistinctionHelp')));
+ const inputs=walk(tree).filter(node=>node.type==='input');
+ assert.equal(inputs[0].props.value,'Official Plan');
+ assert.equal(inputs[1].props.value,'plan');
  `)
 }

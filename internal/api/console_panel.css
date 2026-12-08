@@ -641,6 +641,128 @@ form.console-oauth-detail { align-items: start; }
 .console-client-import input, .console-client-import select, .console-client-import textarea { font-size: 1rem; }
 .console-client-import textarea { font-family: var(--console-code-font); line-height: 1.5; }
 [data-oauth-plan-login] { scroll-margin-top: 80px; }
+.console-oauth-advanced-plan {
+  margin-top: 8px;
+  padding: 4px 16px;
+  border: 1px solid var(--console-border);
+  border-radius: 12px;
+  background: var(--console-surface);
+}
+.console-oauth-advanced-plan > summary {
+  color: var(--console-muted);
+  font-size: .9375rem;
+  font-weight: 550;
+  padding: 10px 0;
+}
+.console-oauth-advanced-plan[open] {
+  padding-bottom: 16px;
+}
+.console-oauth-advanced-plan[open] > summary {
+  color: var(--console-text);
+}
+.console-oauth-advanced-plan-body {
+  margin-top: 8px;
+}
+.console-oauth-advanced-plan-body .card {
+  margin: 0;
+  border-color: var(--console-border);
+  background: var(--console-surface);
+}
+.console-oauth-plan-note {
+  margin: 0 0 12px;
+  font-size: .875rem;
+  line-height: 1.55;
+  color: var(--console-muted);
+}
+.console-oauth-advanced-plan-body .console-form {
+  display: grid;
+  gap: 14px;
+}
+.console-oauth-advanced-plan-body .console-field {
+  font-size: .875rem;
+}
+.console-oauth-advanced-plan-body .console-primary {
+  min-height: 36px;
+  padding: 7px 14px;
+  border: 1px solid var(--console-action);
+  border-radius: 8px;
+  background: var(--console-action);
+  color: var(--console-action-text, var(--primary-contrast, #fff));
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.console-oauth-advanced-plan-body .console-primary:hover:not(:disabled) {
+  background: var(--console-action-hover, color-mix(in srgb, var(--console-action) 88%, black));
+  border-color: var(--console-action-hover, color-mix(in srgb, var(--console-action) 88%, black));
+}
+.console-oauth-advanced-plan-body .console-button {
+  min-height: 36px;
+  padding: 7px 14px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface);
+  color: var(--console-text);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.console-oauth-advanced-plan-body .console-button:hover:not(:disabled) {
+  background: var(--console-subtle);
+  border-color: var(--console-muted);
+}
+.console-oauth-advanced-plan-body :is(.console-primary, .console-button):disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+/* Unify featured OAuth provider cards (Kimi CN / Kimi AI) with the console theme. */
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] {
+  background:
+    radial-gradient(circle at 92% -35%, color-mix(in srgb, var(--console-accent) 14%, transparent), transparent 44%),
+    linear-gradient(135deg, color-mix(in srgb, var(--console-accent) 7%, var(--console-surface)), var(--console-surface) 64%);
+  border-color: color-mix(in srgb, var(--console-accent) 28%, var(--console-border));
+  box-shadow: 0 12px 28px -24px color-mix(in srgb, var(--console-accent) 42%, transparent), var(--console-shadow, var(--shadow, 0 1px 2px 0 #00000014));
+}
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] .btn-primary {
+  background: var(--console-action);
+  border-color: var(--console-action);
+  color: var(--console-action-text, var(--primary-contrast, #fff));
+  box-shadow: none;
+}
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] .btn-primary:hover:not(:disabled) {
+  background: var(--console-action-hover, color-mix(in srgb, var(--console-action) 88%, black));
+  border-color: var(--console-action-hover, color-mix(in srgb, var(--console-action) 88%, black));
+  color: var(--console-action-text, var(--primary-contrast, #fff));
+}
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] :is(.btn-secondary, .btn-ghost) {
+  background: var(--console-surface);
+  border-color: var(--console-border);
+  color: var(--console-text);
+}
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] :is(.btn-secondary, .btn-ghost):hover:not(:disabled) {
+  background: var(--console-subtle);
+  border-color: var(--console-muted);
+  color: var(--console-text);
+}
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] a {
+  color: var(--console-accent);
+}
+.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] [class*="OAuthPage-module__cardTitleIcon"] {
+  background: var(--console-surface);
+  border: 1px solid var(--console-border);
+}
+:root:is([data-theme="dark"], [data-theme="black"]) .console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] [class*="OAuthPage-module__cardTitleIcon"] {
+  background: var(--console-surface);
+  border-color: var(--console-border);
+}
+.console-oauth-onboarding [class*="OAuthPage-module__recommendedBadge"] {
+  background: var(--console-accent-soft);
+  color: var(--console-accent);
+  border-color: color-mix(in srgb, var(--console-accent) 30%, transparent);
+}
 .console-config-source > h2 { margin: 0 0 18px; font-size: 1.25rem; }
 .console-config-source .cm-editor { border: 1px solid var(--border-color); border-radius: 10px; overflow: hidden; }
 .console-config-source .cm-scroller { font-family: var(--console-code-font) !important; font-size: .875rem; line-height: 1.6; }

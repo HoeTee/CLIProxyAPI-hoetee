@@ -1,3 +1,18 @@
+consoleRegisterRows({
+  "oauth.advancedPlanSummary": [
+    "Advanced: Protected Codex Plan session",
+    "高级：Codex Plan（受保护官方会话）",
+    "進階：Codex Plan（受保護官方工作階段）",
+    "Дополнительно: защищённая сессия Codex Plan"
+  ],
+  "oauth.planDistinctionHelp": [
+    "Only for protected official Codex Plan sessions (manual callback). For standard ChatGPT personal, Team, or Business accounts, use Codex OAuth above.",
+    "仅用于受保护的官方 Codex Plan 会话（需手动粘贴回调地址）。常规个人、Team 或 Business ChatGPT 账号请直接使用上方的 Codex OAuth 登录。",
+    "僅用於受保護的官方 Codex Plan 工作階段（需手動貼上回呼網址）。一般個人、Team 或 Business ChatGPT 帳號請直接使用上方的 Codex OAuth 登入。",
+    "Только для защищённых официальных сессий Codex Plan (ручной callback). Для обычных аккаунтов ChatGPT (личных, Team или Business) используйте Codex OAuth выше."
+  ]
+});
+
 function oauthProviderFiles(files, pools = []) {
   const seen = new Set();
   return (files || []).filter(file => file && !file.runtime_only &&
@@ -338,13 +353,20 @@ function PanelOAuthPage() {
 
 function PlanOAuthLogin({directory, file}) {
   const create = y.createElement;
+  const [expanded, setExpanded] = y.useState(Boolean(file));
   const [open, setOpen] = y.useState(Boolean(file));
   const [name, setName] = y.useState(file?.provider_name || "");
   const [prefix, setPrefix] = y.useState(file?.prefix || "");
   const [flow, setFlow] = y.useState(null), [connection, setConnection] = y.useState(null);
   const [callback, setCallback] = y.useState(""), [busy, setBusy] = y.useState(false), [error, setError] = y.useState("");
   const locked = y.useRef(false), section = y.useRef(null);
-  y.useEffect(() => {if (file) section.current?.scrollIntoView({block: "nearest"});}, [file?.id]);
+  y.useEffect(() => {
+    if (file) {
+      setExpanded(true);
+      setOpen(true);
+      section.current?.scrollIntoView({block: "nearest"});
+    }
+  }, [file?.id]);
   async function submit(event) {
     event.preventDefault();
     if (locked.current || !directory.connected || (flow && !callback.trim())) return;
@@ -368,23 +390,28 @@ function PlanOAuthLogin({directory, file}) {
       setError(oauthError(failure));
     } finally {locked.current = false; setBusy(false);}
   }
-  return create("div", {ref: section, "data-oauth-plan-login": true}, create(Vj, {title: "Codex Plan",
-    extra: !open && create(U, {variant: "secondary", onClick: () => setOpen(true), disabled: !directory.connected}, consoleText("oauth.connectPlan"))},
-    connection ? create(Yi, {to: "/auth-files?credential=" + encodeURIComponent("plan:" + connection.registration_id)}, consoleText("oauth.savedProviders")) :
-      open && create("form", {className: "console-form", onSubmit: submit},
-        flow ? [
-          create("a", {key: "link", href: flow.authorization_url, target: "_blank", rel: "noreferrer"}, consoleText("oauth.openAuthorization")),
-          create("label", {key: "redirect", className: "console-field"}, consoleText("oauth.planRedirect"),
-            create("input", {className: "input", type: "url", required: true, autoComplete: "off", value: callback, disabled: busy, onChange: event => setCallback(event.target.value)}))
-        ] : create("div", {className: "console-oauth-fields"},
-          create("label", {className: "console-field"}, consoleText("oauth.codexProviderName"),
-            create("input", {className: "input", required: true, maxLength: 80, value: name, disabled: busy, onChange: event => setName(event.target.value)})),
-          create("label", {className: "console-field"}, consoleText("providers.prefix"),
-            create("input", {className: "input", value: prefix, disabled: busy, onChange: event => setPrefix(event.target.value)}))),
-        error && create(PanelNote, {error: true}, error),
-        create("div", {className: "console-provider-actions"},
-          create("button", {className: "console-primary", type: "submit", disabled: busy || !directory.connected}, consoleText(flow ? "oauth.verifyPlan" : "oauth.connectPlan")),
-          flow && create("button", {className: "console-button", type: "button", disabled: busy, onClick: () => {setFlow(null); setCallback(""); setError("");}}, consoleText("providers.cancel"))))));
+  return create("details", {ref: section, className: "console-oauth-advanced-plan", "data-oauth-plan-login": true,
+    open: expanded, onToggle: event => setExpanded(event.currentTarget.open)},
+    create("summary", null, consoleText("oauth.advancedPlanSummary")),
+    create("div", {className: "console-oauth-advanced-plan-body"},
+      create(Vj, {title: "Codex Plan",
+        extra: !open && create(U, {variant: "secondary", onClick: () => setOpen(true), disabled: !directory.connected}, consoleText("oauth.connectPlan"))},
+        create("p", {className: "console-help console-oauth-plan-note"}, consoleText("oauth.planDistinctionHelp")),
+        connection ? create(Yi, {to: "/auth-files?credential=" + encodeURIComponent("plan:" + connection.registration_id)}, consoleText("oauth.savedProviders")) :
+          open && create("form", {className: "console-form", onSubmit: submit},
+            flow ? [
+              create("a", {key: "link", href: flow.authorization_url, target: "_blank", rel: "noreferrer"}, consoleText("oauth.openAuthorization")),
+              create("label", {key: "redirect", className: "console-field"}, consoleText("oauth.planRedirect"),
+                create("input", {className: "input", type: "url", required: true, autoComplete: "off", value: callback, disabled: busy, onChange: event => setCallback(event.target.value)}))
+            ] : create("div", {className: "console-oauth-fields"},
+              create("label", {className: "console-field"}, consoleText("oauth.codexProviderName"),
+                create("input", {className: "input", required: true, maxLength: 80, value: name, disabled: busy, onChange: event => setName(event.target.value)})),
+              create("label", {className: "console-field"}, consoleText("providers.prefix"),
+                create("input", {className: "input", value: prefix, disabled: busy, onChange: event => setPrefix(event.target.value)}))),
+            error && create(PanelNote, {error: true}, error),
+            create("div", {className: "console-provider-actions"},
+              create("button", {className: "console-primary", type: "submit", disabled: busy || !directory.connected}, consoleText(flow ? "oauth.verifyPlan" : "oauth.connectPlan")),
+              flow && create("button", {className: "console-button", type: "button", disabled: busy, onClick: () => {setFlow(null); setCallback(""); setError("");}}, consoleText("providers.cancel")))))));
 }
 
 function PlanDeploymentConfirmation({file, refresh}) {

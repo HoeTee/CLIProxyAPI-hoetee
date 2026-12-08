@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -10,6 +13,65 @@ func TestCodexOAuthUsesStandardLoginAction(t *testing.T) {
 	for _, patch := range codexOAuthPanelPatches {
 		if strings.Contains(patch.replacement, "extra:n.id===`codex`") {
 			t.Fatal("Codex OAuth login still redirects to Plan settings instead of the standard login action")
+		}
+	}
+}
+
+func TestCodexOAuthPatchesPlacePlanLoginAfterProviderSections(t *testing.T) {
+	panel, err := os.ReadFile(filepath.Join("..", "..", "static", "management.html"))
+	if err != nil {
+		t.Fatalf("read management.html: %v", err)
+	}
+	for i, patch := range codexOAuthPanelPatches {
+		marker := []byte(patch.marker)
+		if count := bytes.Count(panel, marker); count != 1 {
+			t.Fatalf("codexOAuthPanelPatches[%d] matched %d times (want 1)", i, count)
+		}
+		panel = bytes.Replace(panel, marker, []byte(patch.replacement), 1)
+	}
+	patched := string(panel)
+	rmStart := strings.Index(patched, "function RM(")
+	if rmStart < 0 {
+		t.Fatal("function RM not found in patched management.html")
+	}
+	rmEnd := strings.Index(patched[rmStart:], "var zM=")
+	if rmEnd < 0 {
+		t.Fatal("end of RM component not found in patched management.html")
+	}
+	rmBody := patched[rmStart : rmStart+rmEnd]
+	featuredIdx := strings.Index(rmBody, "j.map(e=>A(e,!0))")
+	standardIdx := strings.Index(rmBody, "M.map(e=>A(e))")
+	planIdx := strings.Index(rmBody, "PlanOAuthLogin")
+	if featuredIdx < 0 || standardIdx < 0 || planIdx < 0 {
+		t.Fatalf("missing expected OAuth page sections (featured=%d standard=%d plan=%d)", featuredIdx, standardIdx, planIdx)
+	}
+	if !(featuredIdx < standardIdx && standardIdx < planIdx) {
+		t.Fatalf("PlanOAuthLogin must appear after featured and standard OAuth provider sections (featured=%d standard=%d plan=%d)", featuredIdx, standardIdx, planIdx)
+	}
+}
+
+func TestConsolePanelCSSThemesOAuthFeaturedCards(t *testing.T) {
+	css := string(consolePanelCSS)
+	if strings.Contains(strings.ToLower(css), "#1783ff") {
+		t.Fatal("console_panel.css must not use hardcoded #1783ff blue")
+	}
+	requiredSnippets := []string{
+		".console-oauth-advanced-plan",
+		`.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"]`,
+		`.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] .btn-primary`,
+		`.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"] [class*="OAuthPage-module__cardTitleIcon"]`,
+		`.console-oauth-onboarding [class*="OAuthPage-module__recommendedBadge"]`,
+	}
+	for _, snippet := range requiredSnippets {
+		if !strings.Contains(css, snippet) {
+			t.Fatalf("console_panel.css missing expected selector %q", snippet)
+		}
+	}
+	featuredStart := strings.Index(css, `.console-oauth-onboarding [class*="OAuthPage-module__featuredCard"]`)
+	featuredSection := css[featuredStart:]
+	for _, token := range []string{"--console-accent", "--console-action", "--console-border"} {
+		if !strings.Contains(featuredSection, token) {
+			t.Fatalf("featured card CSS override missing console theme token %q", token)
 		}
 	}
 }
