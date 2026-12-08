@@ -799,6 +799,8 @@ function ArkPolicyEditor({provider, data, refresh, onClose}) {
   const [busy, setBusy] = y.useState(false);
   const [error, setError] = y.useState("");
   const noKeys = !data?.management_credentials_configured;
+  const unit = provider?.billingUnit || data?.unit || "AFP";
+  const connectionName = data?.provider_name || provider?.name || provider?.id || "";
   async function save(event) {
     event.preventDefault();
     if (busy) return;
@@ -818,21 +820,37 @@ function ArkPolicyEditor({provider, data, refresh, onClose}) {
     }
   }
   return create("form", {className: "console-editor-form", onSubmit: save, "data-ark-policy-editor": provider.id},
-    create("p", {className: "console-help"},
-      noKeys
-        ? arkText("No Volcengine IAM AK/SK is saved on this connection, so requests run under local monthly allocations only.",
-            "当前连接未配置火山引擎 IAM AK/SK，请求仅按本地月度分配限额执行。")
-        : arkText("Volcengine IAM AK/SK is configured. Upstream daily and monthly AFP windows are monitored automatically.",
-            "当前连接已配置火山引擎 IAM AK/SK，系统会自动监测上游日/月 AFP 准入窗口。")),
-    create("label", {className: "console-field"},
-      arkText("When an upstream admission window is unknown or expired", "上游准入窗口未知或过期时的处理策略"),
-      create("select", {className: "input", value: policy, disabled: busy, onChange: event => setPolicy(event.target.value)},
-        create("option", {value: "deny"}, arkText("Block calls (Recommended with IAM AK/SK)", "阻止调用（已配置 AK/SK 时推荐）")),
-        create("option", {value: "allow"}, arkText("Allow under local monthly allocations and other valid windows", "仍按本地分配和其他有效窗口限额放行")))),
-    create("p", {className: "console-help"},
-      arkText("To edit API keys, models, or IAM AK/SK credentials, open ", "如需修改 API Key、模型清单或 IAM AK/SK 凭证，请前往 "),
-      create(Yi, {to: "/ai-providers"}, arkText("API Upstreams → Volcengine Ark → Connections", "API 上游配置 → 火山方舟 Ark → 连接配置")),
-      "."),
+    create("section", {className: "console-editor-section", "data-editor-section": "connection"},
+      create("div", {className: "console-editor-section-head"},
+        create("h3", null, arkText("Upstream connection & status", "上游连接与状态")),
+        create("span", {className: "console-chip"},
+          noKeys ? arkText("Local allocations only", "仅本地分配") : arkText("IAM AK/SK configured", "已配置 IAM AK/SK"))),
+      create("div", {className: "console-editor-hints"},
+        connectionName && create("p", {className: "console-help"},
+          arkText("Connection: ", "当前连接："), create("strong", null, connectionName)),
+        create("p", {className: "console-help"},
+          noKeys
+            ? arkText("No Volcengine IAM AK/SK is saved on this connection, so requests run under local monthly allocations only.",
+                "当前连接未配置火山引擎 IAM AK/SK，请求仅按本地月度分配限额执行。")
+            : arkText("Volcengine IAM AK/SK is configured. Upstream daily and monthly AFP windows are monitored automatically.",
+                "当前连接已配置火山引擎 IAM AK/SK，系统会自动监测上游日/月 AFP 准入窗口。")),
+        create("p", {className: "console-help"},
+          arkText("To edit API keys, models, or IAM AK/SK credentials, open ", "如需修改 API Key、模型清单或 IAM AK/SK 凭证，请前往 "),
+          create(Yi, {to: "/ai-providers"}, arkText("API Upstreams → Volcengine Ark → Connections", "API 上游配置 → 火山方舟 Ark → 连接配置")),
+          "."))),
+    create("section", {className: "console-editor-section", "data-editor-section": "limits"},
+      create("div", {className: "console-editor-section-head"},
+        create("h3", null, arkText("Local limits & policy", "本地预算与策略"))),
+      create("div", {className: "console-form-grid"},
+        create("label", {className: "console-field"},
+          arkText("When an upstream admission window is unknown or expired", "上游准入窗口未知或过期时的处理策略"),
+          create("select", {className: "input", value: policy, disabled: busy, onChange: event => setPolicy(event.target.value)},
+            create("option", {value: "deny"}, arkText("Block calls (Recommended with IAM AK/SK)", "阻止调用（已配置 AK/SK 时推荐）")),
+            create("option", {value: "allow"}, arkText("Allow under local monthly allocations and other valid windows", "仍按本地分配和其他有效窗口限额放行"))))),
+      create("div", {className: "console-editor-hints"},
+        create("p", {className: "console-help"},
+          arkText("Per-user monthly " + unit + " limits are managed in the User allocation tab.",
+            "各用户的月度 " + unit + " 额度上限请在「用户分配」标签页中管理。")))),
     error && create(PanelNote, {error: true}, error),
     create("div", {className: "console-editor-actions"},
       create("button", {type: "button", className: "console-button", disabled: busy, onClick: onClose}, arkText("Cancel", "取消")),

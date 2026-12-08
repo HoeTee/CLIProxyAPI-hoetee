@@ -1,7 +1,9 @@
 package api
 
 import (
+	"os"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -272,5 +274,145 @@ function renderEditor(){index=0;effects=[];const out=vm.runInContext('ManagedPol
 `
 	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
 		t.Fatalf("DeepSeek local ceiling UI check failed: %v\n%s", err, output)
+	}
+}
+
+func TestQuotaEditorSheetUniformLayoutAndCSS(t *testing.T) {
+	cssBytes, err := os.ReadFile("console_panel.css")
+	if err != nil {
+		t.Fatalf("read console_panel.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, snippet := range []string{
+		".console-editor-form .console-form-grid { grid-template-columns: minmax(0, 1fr);",
+		".console-editor-section {",
+		".console-editor-section-head {",
+		".console-editor-connection-row {",
+		".console-editor-hints {",
+		".console-editor-toggle {",
+		"flex-direction: row !important;",
+		".console-editor-section .console-quota-card {",
+	} {
+		if !strings.Contains(css, snippet) {
+			t.Fatalf("console_panel.css missing required unified Sheet style %q", snippet)
+		}
+	}
+
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	fixture := `
+const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
+const registered = {};
+let hooks = [], index = 0, effects = [];
+const blank = new Proxy({}, {get: () => ''});
+let currentConnections = {};
+const context = {
+  console, Intl, Date, URLSearchParams, BigInt, Set, Map, Yi: 'link', E9: blank, eN: blank, PN: blank, tN: blank,
+  consoleRegisterRows: rows => Object.assign(registered, rows),
+  consoleText: (key, params = {}) => (registered[key]?.[1] ?? key).replace(/{{(\w+)}}/g, (_, n) => params[n] ?? ''),
+  consoleNumber: v => String(v), consoleLocale: () => 'zh-CN', useConsoleLocale() {}, useConsoleReadNotice() {},
+  consoleNotify() {}, historyStamp: v => v || '', ng() {},
+  Om: fn => fn({connectionStatus: 'connected'}),
+  dr: () => ({search: ''}), mr: () => () => {},
+  op: {
+    post: async (path, body) => {
+      if (path.includes('glm-coding-plan')) {
+        return {connection_id: body.connection_id, verified: true, allowed: true, capacity: {'five-hour-points': '100', 'weekly-points': '500'}, observed_at: new Date().toISOString()};
+      }
+      if (path.includes('deepseek')) {
+        return {connection_id: body.connection_id, verified: true, allowed: true, capacity: {'balance-cny': '120'}, observed_at: new Date().toISOString()};
+      }
+      return {connection_id: body.connection_id, verified: true, allowed: true, weekly_used_percent: '25', observed_at: new Date().toISOString(), weekly_reset: new Date(Date.now() + 86400000).toISOString()};
+    }
+  },
+  y: {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) { const k = index++; if (!(k in hooks)) hooks[k] = typeof initial === 'function' ? initial() : initial; return [hooks[k], v => { hooks[k] = typeof v === 'function' ? v(hooks[k]) : v; }]; },
+    useRef(v) { const k = index++; return hooks[k] ?? (hooks[k] = {current: v}); },
+    useCallback: fn => fn,
+    useEffect: fn => { effects.push(fn); }
+  }
+};
+vm.createContext(context);
+for (const file of ['quota_locale.js', 'quota_bulk_panel.js', 'client_quota_panel.js']) {
+  vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+}
+vm.runInContext('usePanelRead = () => ({data: currentConnections, pending: false, error: false, refresh: async () => {}})', context);
+context.currentConnections = currentConnections;
+
+// Verify all new i18n keys provide all 4 locales (en, zh-CN, zh-TW, ru).
+for (const key of ['quota.editorSectionConnection', 'quota.editorSectionLimits', 'quota.followUpstreamDefault', 'quota.verifyPackageForLimits']) {
+  assert.equal(registered[key]?.length, 4, key + ' must provide 4 locale entries');
+  assert.ok(registered[key].every(entry => typeof entry === 'string' && entry.trim().length > 0), key + ' has empty translation');
+}
+
+function walk(n) { if (!n || typeof n !== 'object') return []; return [n, ...(n.props?.children ?? []).flat(Infinity).flatMap(walk)]; }
+function renderEditor() {
+  index = 0; effects = [];
+  const out = vm.runInContext('ManagedPolicyEditor(editorProps)', context);
+  const pending = effects; effects = [];
+  for (const fn of pending) fn();
+  return out;
+}
+
+(async () => {
+  const specs = [
+    {id: 'codex', connId: 'codex-1', connLabel: 'Codex Account', chip: '本地分配', policy: {'weekly-credits': '200'}},
+    {id: 'glm-coding-plan', connId: 'glm-1', connLabel: 'GLM Account', chip: '共享套餐', policy: {}},
+    {id: 'deepseek', connId: 'ds-1', connLabel: 'DeepSeek Account', chip: '账户余额', policy: {}}
+  ];
+  for (const spec of specs) {
+    hooks = []; index = 0; effects = [];
+    context.currentConnections = {selected_connection_id: spec.connId, connections: [{id: spec.connId, label: spec.connLabel, models: ['m1'], disabled: false}]};
+    const provider = vm.runInContext('localizedQuotaProvider(quotaProviders.find(p => p.id === ' + JSON.stringify(spec.id) + '))', context);
+    context.editorProps = {provider, state: {revision: 'r1', policy: spec.policy}, refresh: async () => {}, disabled: false, inSheet: true, onClose() {}};
+    renderEditor();
+    renderEditor();
+    await new Promise(setImmediate);
+    let tree = renderEditor();
+
+    assert.equal(tree.type, 'form', spec.id + ' inSheet must return form directly');
+    assert.equal(tree.props.className, 'console-editor-form', spec.id + ' form must use console-editor-form');
+    const sections = walk(tree).filter(n => n.type === 'section' && n.props?.className === 'console-editor-section');
+    assert.deepEqual(sections.map(s => s.props['data-editor-section']), ['connection', 'limits'],
+      spec.id + ' must render exactly connection and limits sections in order');
+
+    const [connSection, limitsSection] = sections;
+    assert.ok(walk(connSection).some(n => n.props?.className === 'console-chip' && n.props.children[0] === spec.chip),
+      spec.id + ' connection header missing mode chip ' + spec.chip);
+    assert.ok(walk(connSection).some(n => n.props?.className === 'console-editor-connection-row'),
+      spec.id + ' connection section must align select + button with console-editor-connection-row');
+    assert.ok(walk(connSection).some(n => n.type?.name === 'QuotaCards'),
+      spec.id + ' verified connection section must display upstream QuotaCards');
+
+    if (spec.id === 'codex') {
+      assert.ok(walk(limitsSection).some(n => n.props?.className === 'console-form-grid'),
+        'Codex limits section must wrap weekly-credits input in console-form-grid');
+      assert.ok(walk(limitsSection).some(n => n.type === 'input' && n.props?.name === 'weekly-credits'),
+        'Codex limits section must keep input[name="weekly-credits"]');
+      assert.ok(walk(limitsSection).some(n => n.props?.className === 'console-editor-hints'),
+        'Codex limits section must group helper lines and doc link inside console-editor-hints');
+    } else {
+      const toggle = walk(limitsSection).find(n => n.type === 'label' && n.props?.className === 'console-editor-toggle');
+      assert.ok(toggle, spec.id + ' limits section must render inline console-editor-toggle checkbox');
+      assert.ok(walk(limitsSection).some(n => n.props?.className === 'console-editor-hints'),
+        spec.id + ' unchecked limits section must display concise helper inside console-editor-hints');
+      toggle.props.children[0].props.onChange({target: {checked: true}});
+      tree = renderEditor();
+      const updatedLimits = walk(tree).find(n => n.props?.['data-editor-section'] === 'limits');
+      assert.ok(walk(updatedLimits).some(n => n.props?.className === 'console-form-grid'),
+        spec.id + ' checked limits section must render inputs inside console-form-grid');
+    }
+
+    assert.ok(walk(tree).some(n => n.props?.className === 'console-editor-actions'),
+      spec.id + ' must render console-editor-actions footer');
+  }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("quota editor sheet uniform layout check failed: %v\n%s", err, output)
 	}
 }

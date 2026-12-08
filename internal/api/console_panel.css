@@ -834,8 +834,104 @@ form.console-oauth-detail { align-items: start; }
 .console-editor-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
 .console-editor-form { display: grid; gap: 14px; }
 .console-editor-form > fieldset { min-width: 0; }
-.console-editor-form :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { width: 100%; }
+.console-editor-form .console-form-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.console-editor-form .console-field { font-size: 0.875rem; font-weight: 600; color: var(--console-text); gap: 6px; }
+:is(.console-page, .console-editor-sheet) .console-editor-form :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.console-editor-form :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--console-border);
+  border-radius: 8px;
+  background: var(--console-surface);
+  color: var(--console-text);
+  font-size: 0.9375rem;
+}
+.console-editor-form :is(input, select, textarea):disabled { opacity: .65; cursor: not-allowed; }
+.console-editor-form .console-help { font-size: 0.84375rem; line-height: 1.5; }
+.console-editor-form > .console-status,
+.console-editor-section > .console-status { margin-block: 0; }
+.console-editor-form .console-diagnostics { margin-top: 0; }
 .console-editor-form label:has(> :is(input[type="checkbox"], input[type="radio"])) { min-height: 44px; gap: 8px; }
+.console-editor-section {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--console-border);
+  border-radius: 10px;
+  background: var(--console-subtle);
+}
+.console-editor-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.console-editor-section-head h3 {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--console-text);
+}
+.console-editor-section .console-chip {
+  margin: 0;
+  background: var(--console-surface);
+}
+.console-editor-connection-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+.console-editor-form .console-editor-connection-row > .console-button,
+.console-editor-connection-row > .console-button {
+  min-height: 40px;
+  padding: 8px 14px;
+  white-space: nowrap;
+}
+.console-editor-hints {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.console-editor-hints :is(p, a) {
+  margin: 0;
+  font-size: 0.84375rem;
+  line-height: 1.5;
+}
+.console-editor-hints a { width: fit-content; }
+.console-editor-form label.console-editor-toggle:has(> input[type="checkbox"]),
+.console-editor-form .console-editor-toggle,
+.console-editor-toggle {
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  font-size: 0.875rem;
+  font-weight: 550;
+  color: var(--console-text);
+  cursor: pointer;
+}
+.console-editor-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin: 0;
+}
+.console-editor-section .console-quota-cards {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.console-editor-section .console-quota-card {
+  padding: 14px;
+  border-color: var(--console-border);
+  background: var(--console-surface);
+}
+@media (max-width: 520px) {
+  .console-editor-connection-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+}
 .console-quota-navigation { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; padding-block-start: 12px; border-top: 1px solid var(--console-border); }
 .console-quota-navigation > a { display: inline-flex; align-items: center; min-height: 44px; }
 :is(.console-page, .console-editor-sheet) button:active:not(:disabled), .console-auth-gear:active:not(:disabled) {

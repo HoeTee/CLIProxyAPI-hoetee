@@ -647,13 +647,46 @@ assert.ok(!page.some(n => JSON.stringify(n.props?.children ?? []).includes('Ark 
 assert.ok(!page.some(n => n.props?.className === 'console-quota-cards'),
   'without IAM keys the quota page must not show empty upstream quota cards');
 assert.ok(JSON.stringify(page).includes('12.5 AFP'), 'local monthly usage total must appear in local-only mode');
-// Opening the Plan & Policy Sheet lets the operator save unknown_quota via PATCH /policy.
+// Opening the Plan & Policy Sheet lets the operator save unknown_quota via PATCH /policy
+// and renders the unified 2-section QuotaEditorSheet layout matching Codex/GLM/DeepSeek.
 const editPolicyBtn = page.find(n => n.type === 'button' && n.props.children[0] === '编辑上限与策略');
 assert.ok(editPolicyBtn, 'Ark Plan & Limits summary bar must expose the policy Sheet trigger');
 editPolicyBtn.props.onClick({currentTarget: {}});
 page = expand(quotaPage());
 const policyFormNode = page.find(n => n.type?.name === 'ArkPolicyEditor');
 assert.ok(policyFormNode, 'policy Sheet must mount ArkPolicyEditor');
+{
+  const savedHooks = hooks.slice();
+  const arkPolicyTree = mount(() => policyFormNode.type(policyFormNode.props))();
+  assert.equal(arkPolicyTree.type, 'form');
+  assert.equal(arkPolicyTree.props.className, 'console-editor-form');
+  const arkSections = walk(arkPolicyTree).filter(n => n.type === 'section' && n.props?.className === 'console-editor-section');
+  assert.deepEqual(arkSections.map(s => s.props['data-editor-section']), ['connection', 'limits'],
+    'ArkPolicyEditor must render connection and limits sections matching ManagedPolicyEditor');
+  assert.ok(walk(arkSections[0]).some(n => n.props?.className === 'console-chip' && first(n) === '仅本地分配'),
+    'ArkPolicyEditor without IAM keys must show local-only chip in connection header');
+  assert.ok(walk(arkSections[0]).some(n => n.type === 'link' && n.props?.to === '/ai-providers'),
+    'ArkPolicyEditor connection section must link to /ai-providers');
+  assert.ok(walk(arkSections[1]).some(n => n.props?.className === 'console-form-grid'),
+    'ArkPolicyEditor limits section must wrap policy selector in console-form-grid');
+  assert.ok(walk(arkSections[1]).some(n => n.props?.className === 'console-editor-hints'),
+    'ArkPolicyEditor limits section must include compact helper hints');
+  assert.ok(walk(arkPolicyTree).some(n => n.props?.className === 'console-editor-actions'),
+    'ArkPolicyEditor must render console-editor-actions footer');
+  // Verify IAM-configured state chip and PATCH /policy submission.
+  const iamPolicyProps = {...policyFormNode.props, data: {...policyFormNode.props.data, management_credentials_configured: true}};
+  const iamEditor = mount(() => policyFormNode.type(iamPolicyProps));
+  let iamTree = iamEditor();
+  const iamConn = walk(iamTree).find(n => n.props?.['data-editor-section'] === 'connection');
+  assert.ok(walk(iamConn).some(n => n.props?.className === 'console-chip' && first(n) === '已配置 IAM AK/SK'),
+    'ArkPolicyEditor with IAM keys must show IAM configured chip in connection header');
+  writes.length = 0;
+  change(walk(iamTree).find(n => n.type === 'select'), 'deny');
+  iamTree = iamEditor();
+  await submit(iamTree);
+  assert.deepEqual(local(writes.at(-1)), {method: 'patch', path: '/ark-upstreams/' + plan.id + '/policy', body: {unknown_quota: 'deny'}});
+  hooks.splice(0, hooks.length, ...savedHooks);
+}
 // With IAM keys, upstream quota cards render cleanly in strict five_hour -> daily -> weekly -> monthly order.
 statusData['/ark-upstreams/' + plan.id].management_credentials_configured = true;
 statusData['/ark-upstreams/' + plan.id].modality_rates = {
