@@ -85,6 +85,9 @@ func (c *Config) ValidateClients() error {
 	if c == nil {
 		return nil
 	}
+	if errSources := c.OfficialRateSources.Validate(); errSources != nil {
+		return errSources
+	}
 	if errNames := c.ValidateOpenAICompatibilityNames(); errNames != nil {
 		return errNames
 	}

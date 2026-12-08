@@ -37,6 +37,16 @@ var officialURLs = map[string]string{
 	arkplan.Protocol:          "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md",
 }
 
+// DefaultSourceURL returns the built-in official pricing URL for profile.
+func DefaultSourceURL(profile string) string {
+	return officialURLs[profile]
+}
+
+// DefaultExtractorURL returns the built-in AI rate-parser helper endpoint URL.
+func DefaultExtractorURL() string {
+	return extractionURL
+}
+
 type Snapshot struct {
 	Profile       string    `json:"profile"`
 	Source        string    `json:"source"`
@@ -59,12 +69,14 @@ type catalog struct {
 }
 
 type Store struct {
-	path      string
-	refreshes singleflight.Group
-	publishMu sync.Mutex
-	mu        sync.RWMutex
-	rates     map[string]catalog
-	checks    map[string]refreshStatus
+	path         string
+	refreshes    singleflight.Group
+	publishMu    sync.Mutex
+	mu           sync.RWMutex
+	sources      map[string]string
+	extractorURL string
+	rates        map[string]catalog
+	checks       map[string]refreshStatus
 }
 
 type refreshStatus struct {
@@ -74,7 +86,7 @@ type refreshStatus struct {
 }
 
 func Open(path string) (*Store, error) {
-	store := &Store{path: path, rates: map[string]catalog{}, checks: map[string]refreshStatus{}}
+	store := &Store{path: path, sources: map[string]string{}, rates: map[string]catalog{}, checks: map[string]refreshStatus{}}
 	if path == "" {
 		return store, nil
 	}
@@ -103,12 +115,96 @@ func Open(path string) (*Store, error) {
 	return store, nil
 }
 
+// SetSources atomically validates and applies custom official pricing URL overrides
+// for known profiles and the optional AI rate-parser helper endpoint URL.
+// Empty values clear the corresponding override back to its built-in default.
+func (s *Store) SetSources(overrides map[string]string, extractorURL string) error {
+	if s == nil {
+		return nil
+	}
+	nextSources := make(map[string]string)
+	for profile, raw := range overrides {
+		if _, known := officialURLs[profile]; !known {
+			return fmt.Errorf("unknown official rate profile %q", profile)
+		}
+		if raw == "" {
+			continue
+		}
+		if err := glmrates.ValidateSourceURL(raw); err != nil {
+			return fmt.Errorf("invalid official rate source URL for %s: %w", profile, err)
+		}
+		nextSources[profile] = raw
+	}
+	if extractorURL != "" {
+		if err := glmrates.ValidateSourceURL(extractorURL); err != nil {
+			return fmt.Errorf("invalid extractor URL: %w", err)
+		}
+	}
+	s.mu.Lock()
+	s.sources = nextSources
+	s.extractorURL = extractorURL
+	s.mu.Unlock()
+	return nil
+}
+
+// SourceURL returns the active effective official pricing URL for profile.
+func (s *Store) SourceURL(profile string) string {
+	if s != nil {
+		s.mu.RLock()
+		override := s.sources[profile]
+		s.mu.RUnlock()
+		if override != "" {
+			return override
+		}
+	}
+	return officialURLs[profile]
+}
+
+// ConfiguredSources returns a copy of explicitly configured non-empty profile URL overrides.
+func (s *Store) ConfiguredSources() map[string]string {
+	out := make(map[string]string)
+	if s == nil {
+		return out
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for profile, raw := range s.sources {
+		if raw != "" {
+			out[profile] = raw
+		}
+	}
+	return out
+}
+
+// ExtractorURL returns the active effective AI rate-parser helper endpoint URL:
+// store override, then DEEPSEEK_EXTRACTOR_URL environment variable, then default extractionURL.
+func (s *Store) ExtractorURL() string {
+	if s != nil {
+		s.mu.RLock()
+		override := s.extractorURL
+		s.mu.RUnlock()
+		if override != "" {
+			return override
+		}
+	}
+	if envURL, err := glmrates.LoadDeepSeekExtractionURL(); err == nil && envURL != "" {
+		return envURL
+	}
+	return extractionURL
+}
+
 func (s *Store) Snapshot(profile string) Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	snapshot := s.rates[profile].Snapshot
 	snapshot.Profile = profile
-	snapshot.Source = officialURLs[profile]
+	if snapshot.Source == "" {
+		if override := s.sources[profile]; override != "" {
+			snapshot.Source = override
+		} else {
+			snapshot.Source = officialURLs[profile]
+		}
+	}
 	status := s.checks[profile]
 	snapshot.LastError = status.err
 	snapshot.LastCheckedAt = status.checkedAt
@@ -174,10 +270,10 @@ func (s *Store) RatesAt(profile string, base quotameter.Rates) (quotameter.Rates
 }
 
 func (s *Store) Sync(ctx context.Context, profile string, client *http.Client) (Snapshot, error) {
-	source, ok := officialURLs[profile]
-	if !ok {
+	if _, ok := officialURLs[profile]; !ok {
 		return Snapshot{}, errors.New("unknown official rate profile")
 	}
+	source := s.SourceURL(profile)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -220,7 +316,7 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
 	s.mu.RLock()
 	previous := s.rates[profile]
 	s.mu.RUnlock()
-	if previous.DocumentSHA256 == digest && profile != arkplan.Protocol && profile != arkplan.EmbeddingProtocol {
+	if previous.DocumentSHA256 == digest && previous.Source == source && profile != arkplan.Protocol && profile != arkplan.EmbeddingProtocol {
 		return ctx.Err()
 	}
 	if profile == arkplan.EmbeddingProtocol {
@@ -231,7 +327,7 @@ func (s *Store) refresh(ctx context.Context, profile, source string, client *htt
 		return s.publish(ctx, profile, record)
 	}
 	if profile == arkplan.Protocol {
-		record, err := buildArkCatalog(ctx, client, source, digest, body, previous, time.Now().UTC())
+		record, err := buildArkCatalog(ctx, client, source, s.ExtractorURL(), digest, body, previous, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -276,6 +372,9 @@ func (s *Store) publish(ctx context.Context, profile string, record catalog) err
 	defer s.publishMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if record.Source != s.SourceURL(profile) {
+		return errors.New("official rate catalog source does not match configured source")
 	}
 	s.mu.RLock()
 	next := make(map[string]catalog, len(s.rates)+1)
@@ -336,7 +435,17 @@ func (s *Store) extractCodex(ctx context.Context, client *http.Client, profile s
 	if !enabled {
 		return nil, parseErr
 	}
-	prices, errExtract := extractCodex(ctx, client, profile, doc, apiKey, model)
+	s.mu.RLock()
+	endpoint := s.extractorURL
+	s.mu.RUnlock()
+	if endpoint == "" {
+		var errURL error
+		endpoint, errURL = glmrates.LoadDeepSeekExtractionURL()
+		if errURL != nil {
+			return nil, fmt.Errorf("%v (optional AI rate-parser helper DEEPSEEK_EXTRACTOR_URL config is invalid)", parseErr)
+		}
+	}
+	prices, errExtract := extractCodexWithURL(ctx, client, profile, doc, apiKey, model, endpoint)
 	if errExtract != nil {
 		if errExtract.Error() == parseErr.Error() {
 			return nil, parseErr

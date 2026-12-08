@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 )
 
 var arkVideoSection = regexp.MustCompile(`(?ms)^### 视频生成模型[ \t]*\r?\n(.*?)^#{1,3} `)
@@ -102,7 +103,7 @@ func (v arkVideoCatalog) version() string {
 }
 
 func (v arkVideoCatalog) valid() bool {
-	if v.Source != officialURLs[arkplan.Protocol] || !sha256Hex.MatchString(v.Digest) || v.Version != v.version() ||
+	if v.Source == "" || glmrates.ValidateSourceURL(v.Source) != nil || !sha256Hex.MatchString(v.Digest) || v.Version != v.version() ||
 		v.ValidFrom.IsZero() || !v.ValidUntil.After(v.ValidFrom) || len(v.Prices) == 0 {
 		return false
 	}

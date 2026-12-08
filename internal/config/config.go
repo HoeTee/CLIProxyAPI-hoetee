@@ -77,6 +77,9 @@ type Config struct {
 	// UsageStatisticsEnabled toggles in-memory usage aggregation; when false, usage data is discarded.
 	UsageStatisticsEnabled bool `yaml:"usage-statistics-enabled" json:"usage-statistics-enabled"`
 
+	// OfficialRateSources overrides official pricing page URLs and the optional AI rate-parser helper endpoint.
+	OfficialRateSources OfficialRateSourcesConfig `yaml:"official-rate-sources,omitempty" json:"official-rate-sources,omitempty"`
+
 	// UsageBoard records which providers the external read-only board may query.
 	UsageBoard *UsageBoardConfig `yaml:"usage-board,omitempty" json:"usage-board,omitempty"`
 

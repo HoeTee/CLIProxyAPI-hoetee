@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 	"golang.org/x/net/html"
 )
@@ -443,8 +444,8 @@ func validateCatalog(profile string, record catalog) error {
 	if profile == arkplan.Protocol {
 		return validateArkCatalog(record)
 	}
-	source := officialURLs[profile]
-	if source == "" || source != record.Source || profile != record.Profile || record.UpdatedAt.IsZero() ||
+	if _, known := officialURLs[profile]; !known || glmrates.ValidateSourceURL(record.Source) != nil ||
+		profile != record.Profile || record.UpdatedAt.IsZero() ||
 		!officialVersion.MatchString(record.Version) || !sha256Hex.MatchString(record.DocumentSHA256) ||
 		record.Version != rateVersion(record.Standard, record.Peak) {
 		return errors.New("stored official rate catalog provenance is invalid")

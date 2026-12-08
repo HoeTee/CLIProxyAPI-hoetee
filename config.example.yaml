@@ -187,6 +187,18 @@ plugins:
       config3: 3
       mode: "safe" # enum example: safe, fast
 
+# Optional overrides for official pricing pages and the AI rate-parser helper endpoint.
+# Empty fields use the built-in official defaults shown below.
+# HTTPS is required (HTTP is permitted only for loopback hosts such as localhost or 127.0.0.1).
+# official-rate-sources:
+#   codex-personal: "https://learn.chatgpt.com/docs/pricing.md"
+#   codex-business: "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing"
+#   deepseek: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+#   glm-coding-plan: "https://docs.bigmodel.cn/cn/coding-plan/overview.md"
+#   ark-agent-plan: "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md"
+#   ark-payg: "https://ark.volcengine.com/region:cn-beijing/docs/model-pricing.md"
+#   extractor-url: "https://api.deepseek.com/chat/completions"
+
 # When true, disable high-overhead request logging and HTTP middleware features to reduce per-request memory usage under high concurrency.
 commercial-mode: false
 

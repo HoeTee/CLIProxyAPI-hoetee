@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
@@ -29,7 +30,11 @@ Return one JSON object with zero-based table and column positions. Example (not 
 The table must include per-million-token Credits prices. Use the uncached input, cached input, and output columns in that order. Ignore USD, per-message estimates, image prices and speed multipliers. Use the context in the header and ensure the selected table includes GPT-6.1 Sol, GPT-6.2 Sol and GPT-6 Luna. If evidence is incomplete or conflicting, return {}.`
 
 func extractCodex(ctx context.Context, client *http.Client, profile string, doc sourceDocument, apiKey, model string) (map[string]quotameter.Price, error) {
-	content, err := extractCandidate(ctx, client, doc.tables, apiKey, model, extractionPrompt)
+	return extractCodexWithURL(ctx, client, profile, doc, apiKey, model, extractionURL)
+}
+
+func extractCodexWithURL(ctx context.Context, client *http.Client, profile string, doc sourceDocument, apiKey, model, endpoint string) (map[string]quotameter.Price, error) {
+	content, err := extractCandidateWithURL(ctx, client, doc.tables, apiKey, model, extractionPrompt, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -44,6 +49,16 @@ func extractCodex(ctx context.Context, client *http.Client, profile string, doc 
 }
 
 func extractCandidate(ctx context.Context, client *http.Client, tables [][][]string, apiKey, model, prompt string) (string, error) {
+	return extractCandidateWithURL(ctx, client, tables, apiKey, model, prompt, extractionURL)
+}
+
+func extractCandidateWithURL(ctx context.Context, client *http.Client, tables [][][]string, apiKey, model, prompt, endpoint string) (string, error) {
+	if endpoint == "" {
+		endpoint = extractionURL
+	}
+	if err := glmrates.ValidateSourceURL(endpoint); err != nil {
+		return "", errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) endpoint URL is invalid")
+	}
 	source, err := json.Marshal(tables)
 	if err != nil || len(source) > maxExtractionBytes {
 		return "", errors.New("official rate source is too large for optional AI rate-parser helper")
@@ -60,7 +75,7 @@ func extractCandidate(ctx context.Context, client *http.Client, tables [][][]str
 	if err != nil {
 		return "", errors.New("official rate extraction request could not be encoded")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, extractionURL, bytes.NewReader(requestBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBody))
 	if err != nil {
 		return "", errors.New("official rate extraction request could not be created")
 	}
@@ -81,6 +96,9 @@ func extractCandidate(ctx context.Context, client *http.Client, tables [][][]str
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) returned HTTP %d", resp.StatusCode)
+	}
+	if resp.Request != nil && (resp.Request.URL == nil || resp.Request.URL.String() != endpoint) {
+		return "", errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response origin is invalid")
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxExtractionBytes+1))
 	if err != nil || len(responseBody) > maxExtractionBytes {

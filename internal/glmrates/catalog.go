@@ -4,14 +4,71 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
 const DocumentURL = "https://docs.bigmodel.cn/cn/coding-plan/overview.md"
+const maxSourceURLLength = 2048
+
+// ValidateSourceURL verifies that raw is a safe HTTPS URL (or loopback HTTP URL)
+// without embedded credentials, fragments, whitespace, or control characters.
+func ValidateSourceURL(raw string) error {
+	if raw == "" {
+		return errors.New("rate source URL must not be empty")
+	}
+	if len(raw) > maxSourceURLLength {
+		return fmt.Errorf("rate source URL exceeds maximum length of %d characters", maxSourceURLLength)
+	}
+	if !utf8.ValidString(raw) {
+		return errors.New("rate source URL must be valid UTF-8")
+	}
+	if strings.ContainsFunc(raw, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) {
+		return errors.New("rate source URL must not contain whitespace or control characters")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("rate source URL is malformed: %w", err)
+	}
+	if parsed.User != nil {
+		return errors.New("rate source URL must not include credentials")
+	}
+	if parsed.Fragment != "" || strings.Contains(raw, "#") {
+		return errors.New("rate source URL must not include a fragment")
+	}
+	host := parsed.Hostname()
+	if host == "" || parsed.Opaque != "" {
+		return errors.New("rate source URL must include a hostname")
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(host) {
+			return nil
+		}
+		return errors.New("http rate source URL is only allowed for loopback hosts")
+	default:
+		return errors.New("rate source URL scheme must be https (or http for loopback hosts)")
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
 type ModelRate struct {
 	Input     string          `json:"input"`
@@ -73,7 +130,7 @@ func validateCatalog(c Catalog, persisted bool) error {
 	if c.FormatVersion != 1 || c.Unit != "points" || c.Divisor <= 0 || c.Divisor > 1_000_000_000 || len(c.Models) == 0 {
 		return errors.New("invalid GLM rate catalog format, unit or divisor")
 	}
-	if c.Source != DocumentURL || c.Version == "" || c.UpdatedAt.IsZero() {
+	if ValidateSourceURL(c.Source) != nil || c.Version == "" || c.UpdatedAt.IsZero() {
 		return errors.New("GLM rate catalog provenance is missing")
 	}
 	if persisted && (!hashPattern.MatchString(c.DocumentSHA256) || c.Version != "glm-doc-"+c.DocumentSHA256) {

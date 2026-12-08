@@ -28,15 +28,28 @@ type Extractor interface {
 }
 
 type deepSeekExtractor struct {
-	apiKey string
-	model  string
-	client HTTPDoer
+	apiKey      string
+	model       string
+	endpoint    string
+	endpointErr error
+	client      HTTPDoer
 }
 
 // NewDeepSeekExtractor confines credential-bearing requests to the official API.
 func NewDeepSeekExtractor(apiKey, model string, client HTTPDoer) Extractor {
+	return NewDeepSeekExtractorWithURL(apiKey, model, deepSeekExtractionURL, client)
+}
+
+// NewDeepSeekExtractorWithURL confines credential-bearing requests to the validated endpoint.
+func NewDeepSeekExtractorWithURL(apiKey, model, endpoint string, client HTTPDoer) Extractor {
 	if model == "" {
 		model = DefaultExtractorModel
+	}
+	var endpointErr error
+	if endpoint == "" {
+		endpoint = deepSeekExtractionURL
+	} else if err := ValidateSourceURL(endpoint); err != nil {
+		endpointErr = err
 	}
 	if client == nil {
 		client = &http.Client{}
@@ -48,7 +61,7 @@ func NewDeepSeekExtractor(apiKey, model string, client HTTPDoer) Extractor {
 		}
 		client = &copyClient
 	}
-	return &deepSeekExtractor{apiKey: apiKey, model: model, client: client}
+	return &deepSeekExtractor{apiKey: apiKey, model: model, endpoint: endpoint, endpointErr: endpointErr, client: client}
 }
 
 type extractionModel struct {
@@ -85,6 +98,23 @@ Use this exact schema (example values are placeholders, never copy them instead 
 Include every GLM model in the coefficient table, not unrelated token-allowance examples. Names must be lower-case real upstream model IDs. Input/cached/output are the exact coefficient cell strings selected by their column headers, not prices converted to another unit. A cell such as "~~2.3~~ 1.15" must remain exactly that string, retaining both values; never apply any discount yourself. The three tools must use the IDs in the example. Evidence must be a verbatim contiguous SOURCE_TEXT excerpt of that model/tool row, including its name and all coefficients. Preserve Markdown strikethrough markers in evidence. Rules must be verbatim complete source lines, including all arithmetic and conditions; keep internal Markdown emphasis on the activity label. No additional fields. If information is ambiguous, return an empty models array rather than guess.`
 
 func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Time) (Catalog, error) {
+	return e.ExtractWithSource(ctx, raw, at, DocumentURL)
+}
+
+func (e *deepSeekExtractor) ExtractWithSource(ctx context.Context, raw []byte, at time.Time, sourceURL string) (Catalog, error) {
+	targetURL := e.endpoint
+	if targetURL == "" {
+		targetURL = deepSeekExtractionURL
+	}
+	if e.endpointErr != nil || ValidateSourceURL(targetURL) != nil {
+		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) endpoint URL is invalid")
+	}
+	if sourceURL == "" {
+		sourceURL = DocumentURL
+	}
+	if ValidateSourceURL(sourceURL) != nil {
+		return Catalog{}, errors.New("official GLM rate document source URL is invalid")
+	}
 	if strings.TrimSpace(e.apiKey) == "" || len(e.apiKey) > 512 || strings.IndexFunc(e.apiKey, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}) >= 0 || !extractorModelPattern.MatchString(e.model) {
@@ -107,7 +137,7 @@ func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Tim
 	if err != nil {
 		return Catalog{}, errors.New("rate extraction request could not be encoded")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, deepSeekExtractionURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return Catalog{}, errors.New("rate extraction request could not be created")
 	}
@@ -128,7 +158,7 @@ func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Tim
 	if resp.StatusCode != http.StatusOK {
 		return Catalog{}, fmt.Errorf("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) returned HTTP %d", resp.StatusCode)
 	}
-	if resp.Request != nil && (resp.Request.URL == nil || resp.Request.URL.String() != deepSeekExtractionURL) {
+	if resp.Request != nil && (resp.Request.URL == nil || resp.Request.URL.String() != targetURL) {
 		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response origin is invalid")
 	}
 	if errRead != nil || errClose != nil || len(responseBody) > maxExtractionResponseBytes {
@@ -146,10 +176,20 @@ func (e *deepSeekExtractor) Extract(ctx context.Context, raw []byte, at time.Tim
 		response.Choices[0].FinishReason != "stop" || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
 		return Catalog{}, errors.New("optional AI rate-parser helper (DEEPSEEK_EXTRACTOR_API_KEY) response is blank, incomplete or invalid")
 	}
-	return verifyExtractionProposal([]byte(response.Choices[0].Message.Content), raw, at)
+	return verifyExtractionProposalWithSource([]byte(response.Choices[0].Message.Content), raw, at, sourceURL)
 }
 
 func verifyExtractionProposal(proposalJSON, raw []byte, at time.Time) (Catalog, error) {
+	return verifyExtractionProposalWithSource(proposalJSON, raw, at, DocumentURL)
+}
+
+func verifyExtractionProposalWithSource(proposalJSON, raw []byte, at time.Time, sourceURL string) (Catalog, error) {
+	if sourceURL == "" {
+		sourceURL = DocumentURL
+	}
+	if ValidateSourceURL(sourceURL) != nil {
+		return Catalog{}, errors.New("official GLM rate document source URL is invalid")
+	}
 	if len(proposalJSON) == 0 || len(proposalJSON) > maxExtractionResponseBytes || rejectDuplicateJSONKeys(proposalJSON) != nil {
 		return Catalog{}, errors.New("model rate proposal JSON is invalid")
 	}
@@ -229,18 +269,18 @@ func verifyExtractionProposal(proposalJSON, raw []byte, at time.Time) (Catalog, 
 	if len(seen) != len(proofs) {
 		return Catalog{}, errors.New("model rate proposal omitted official coefficient rows")
 	}
-	catalog, err := ParseDocument([]byte(canonical.String()), at)
+	catalog, err := ParseDocumentWithSource([]byte(canonical.String()), at, sourceURL)
 	if err != nil {
 		return Catalog{}, errors.New("model rate proposal contains unsupported or inconsistent charging rules")
 	}
-	if original, errParse := ParseDocument(raw, at); errParse == nil {
+	if original, errParse := ParseDocumentWithSource(raw, at, sourceURL); errParse == nil {
 		if !reflect.DeepEqual(catalog.Models, original.Models) || !reflect.DeepEqual(catalog.ToolRates, original.ToolRates) ||
 			catalog.Divisor != original.Divisor || catalog.OffPeakMultiplier != original.OffPeakMultiplier || !reflect.DeepEqual(catalog.Peak, original.Peak) {
 			return Catalog{}, errors.New("model rate proposal disagrees with the verified source document")
 		}
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
-	catalog.DocumentSHA256, catalog.Version, catalog.Source, catalog.UpdatedAt = digest, "glm-doc-"+digest, DocumentURL, at.UTC()
+	catalog.DocumentSHA256, catalog.Version, catalog.Source, catalog.UpdatedAt = digest, "glm-doc-"+digest, sourceURL, at.UTC()
 	return catalog, nil
 }
 

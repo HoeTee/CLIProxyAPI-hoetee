@@ -11,7 +11,9 @@ import (
 
 const extractorAPIKeyEnv = "DEEPSEEK_EXTRACTOR_API_KEY"
 const extractorModelEnv = "DEEPSEEK_EXTRACTOR_MODEL"
+const extractorURLEnv = "DEEPSEEK_EXTRACTOR_URL"
 const defaultExtractorModel = "deepseek-flash"
+const DefaultExtractorURL = deepSeekExtractionURL
 
 var extractorModelPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
@@ -25,6 +27,19 @@ type extractorConfig struct {
 func LoadDeepSeekExtractionConfig() (apiKey, model string, enabled bool, err error) {
 	cfg, err := loadExtractorConfig()
 	return cfg.apiKey, cfg.model, cfg.enabled, err
+}
+
+// LoadDeepSeekExtractionURL returns the configured AI rate-parser endpoint URL from
+// DEEPSEEK_EXTRACTOR_URL if set, or DefaultExtractorURL otherwise.
+func LoadDeepSeekExtractionURL() (string, error) {
+	raw := strings.TrimSpace(os.Getenv(extractorURLEnv))
+	if raw == "" {
+		return DefaultExtractorURL, nil
+	}
+	if err := ValidateSourceURL(raw); err != nil {
+		return "", errors.New("GLM rate extractor URL configuration is invalid")
+	}
+	return raw, nil
 }
 
 func loadExtractorConfig() (extractorConfig, error) {

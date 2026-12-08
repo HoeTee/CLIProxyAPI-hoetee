@@ -25,6 +25,16 @@ var replacedCoefficientPattern = regexp.MustCompile(`^~~((?:0|[1-9][0-9]*)(?:\.[
 var promotionPattern = regexp.MustCompile(`(?m)^\*\*限时活动\*\*[：:]\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日至\s*([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*日[，,]\s*调用\s*(GLM-[0-9]+(?:\.[0-9]+)?(?:-[A-Za-z0-9]+)*)\s*所产生的消耗全部按原抵扣系数的\s*([0-9]+(?:\.[0-9]+)?)%\s*结算[，,]\s*即可用额度为原来的\s*([0-9]+(?:\.[0-9]+)?)\s*倍$`)
 
 func ParseDocument(raw []byte, observedAt time.Time) (Catalog, error) {
+	return ParseDocumentWithSource(raw, observedAt, DocumentURL)
+}
+
+func ParseDocumentWithSource(raw []byte, observedAt time.Time, sourceURL string) (Catalog, error) {
+	if sourceURL == "" {
+		sourceURL = DocumentURL
+	}
+	if err := ValidateSourceURL(sourceURL); err != nil {
+		return Catalog{}, errors.New("official GLM rate document source URL is invalid")
+	}
 	if len(raw) == 0 || len(raw) > maxDocumentBytes || !utf8.Valid(raw) {
 		return Catalog{}, errors.New("official GLM rate document is empty, too large or invalid UTF-8")
 	}
@@ -57,7 +67,7 @@ func ParseDocument(raw []byte, observedAt time.Time) (Catalog, error) {
 		return Catalog{}, errors.New("official GLM peak minute is invalid")
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))
-	c := Catalog{FormatVersion: 1, Version: "glm-doc-" + digest, Source: DocumentURL, DocumentSHA256: digest,
+	c := Catalog{FormatVersion: 1, Version: "glm-doc-" + digest, Source: sourceURL, DocumentSHA256: digest,
 		UpdatedAt: observedAt.UTC(), Unit: "points", Divisor: divisor,
 		Models: map[string]ModelRate{}, ToolRates: map[string]string{}, OffPeakMultiplier: percentage.FloatString(decimalPlaces(discount[0][1]) + 2),
 		Peak: PeakWindow{UTCOffsetMinutes: number(peak[0][7]) * 60, Weekdays: weekdays,

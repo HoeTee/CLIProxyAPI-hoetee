@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
@@ -52,7 +53,7 @@ func arkEmbeddingRateVersion(digest string, rate arkplan.EmbeddingRate) string {
 func validateArkEmbeddingCatalog(record catalog) error {
 	r := record.ArkEmbedding
 	if r == nil || record.Profile != arkplan.EmbeddingProtocol || r.Model != arkplan.EmbeddingModel ||
-		r.Source != officialURLs[arkplan.EmbeddingProtocol] || record.Source != r.Source ||
+		r.Source == "" || glmrates.ValidateSourceURL(r.Source) != nil || record.Source != r.Source ||
 		!sha256Hex.MatchString(record.DocumentSHA256) || r.Version != arkEmbeddingRateVersion(record.DocumentSHA256, *r) ||
 		record.Version != r.Version || r.Text <= 0 || r.Image <= 0 || r.ValidFrom.IsZero() ||
 		!record.UpdatedAt.Equal(r.ValidFrom) || !r.ValidUntil.After(r.ValidFrom) {

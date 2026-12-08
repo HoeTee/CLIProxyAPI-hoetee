@@ -63,7 +63,7 @@ func arkImageTable(body []byte) ([][]string, error) {
 	return table, nil
 }
 
-func buildArkCatalog(ctx context.Context, client *http.Client, source, digest string, body []byte, previous catalog, at time.Time) (catalog, error) {
+func buildArkCatalog(ctx context.Context, client *http.Client, source, extractorEndpoint, digest string, body []byte, previous catalog, at time.Time) (catalog, error) {
 	table, err := arkImageTable(body)
 	if err != nil {
 		return catalog{}, err
@@ -84,8 +84,8 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
 		return catalog{}, errors.New("official Ark Seedream rate row is missing")
 	}
 	ak, model, enabled, err := glmrates.LoadDeepSeekExtractionConfig()
-	if err == nil && enabled && previous.DocumentSHA256 != digest {
-		if content, extractErr := extractCandidate(ctx, client, [][][]string{table}, ak, model, arkPrompt); extractErr == nil {
+	if err == nil && enabled && (previous.DocumentSHA256 != digest || previous.Source != source) {
+		if content, extractErr := extractCandidateWithURL(ctx, client, [][][]string{table}, ak, model, arkPrompt, extractorEndpoint); extractErr == nil {
 			var p struct {
 				Row *int   `json:"row"`
 				AFP string `json:"afp"`
@@ -125,7 +125,7 @@ func validateArkCatalog(record catalog) error {
 		return errors.New("stored official Ark video rate provenance is invalid")
 	}
 	r := record.Ark
-	if r == nil || record.Profile != arkplan.Protocol || r.Source != officialURLs[arkplan.Protocol] || record.Source != r.Source ||
+	if r == nil || record.Profile != arkplan.Protocol || r.Source == "" || glmrates.ValidateSourceURL(r.Source) != nil || record.Source != r.Source ||
 		!sha256Hex.MatchString(record.DocumentSHA256) || r.Version != arkRateVersion(r.Source, record.DocumentSHA256, r.PerOutput) ||
 		record.Version != r.Version || r.PerOutput < 0 || r.ValidFrom.IsZero() || !record.UpdatedAt.Equal(r.ValidFrom) || !r.ValidUntil.After(r.ValidFrom) {
 		return errors.New("stored official Ark rate provenance is invalid")

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,8 @@ type Store struct {
 	mu               sync.RWMutex
 	refreshes        singleflight.Group
 	path             string
+	sourceURL        string
+	extractorURL     string
 	current          Snapshot
 	nowFunc          func() time.Time
 	extractorFactory func(string, string, HTTPDoer) Extractor
@@ -59,6 +62,81 @@ func Open(path string) (*Store, error) {
 	}
 	s.current = Snapshot{Catalog: catalog, LastSuccessAt: catalog.UpdatedAt}
 	return s, nil
+}
+
+// SetSourceURL overrides the GLM official pricing document URL.
+// Passing an empty string resets the store to the built-in DocumentURL.
+func (s *Store) SetSourceURL(raw string) error {
+	if s == nil {
+		return nil
+	}
+	if raw != "" {
+		if err := ValidateSourceURL(raw); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.sourceURL = raw
+	s.mu.Unlock()
+	return nil
+}
+
+// SetExtractorURL overrides the optional AI rate-parser helper endpoint URL.
+// Passing an empty string resets the store to the environment or built-in default.
+func (s *Store) SetExtractorURL(raw string) error {
+	if s == nil {
+		return nil
+	}
+	if raw != "" {
+		if err := ValidateSourceURL(raw); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.extractorURL = raw
+	s.mu.Unlock()
+	return nil
+}
+
+// SourceURL returns the active effective GLM official pricing document URL.
+func (s *Store) SourceURL() string {
+	if s != nil {
+		s.mu.RLock()
+		source := s.sourceURL
+		s.mu.RUnlock()
+		if source != "" {
+			return source
+		}
+	}
+	return DocumentURL
+}
+
+// ConfiguredSourceURL returns the explicitly configured GLM pricing document URL override,
+// or an empty string when using the built-in default.
+func (s *Store) ConfiguredSourceURL() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sourceURL
+}
+
+// ExtractorURL returns the active effective AI rate-parser helper endpoint URL:
+// store override, then DEEPSEEK_EXTRACTOR_URL environment variable, then DefaultExtractorURL.
+func (s *Store) ExtractorURL() string {
+	if s != nil {
+		s.mu.RLock()
+		override := s.extractorURL
+		s.mu.RUnlock()
+		if override != "" {
+			return override
+		}
+	}
+	if envURL, err := LoadDeepSeekExtractionURL(); err == nil && envURL != "" {
+		return envURL
+	}
+	return DefaultExtractorURL
 }
 
 func (s *Store) Snapshot() Snapshot {
@@ -98,11 +176,12 @@ func (s *Store) Sync(ctx context.Context, client HTTPDoer) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return s.Snapshot(), err
 	}
-	result := s.refreshes.DoChan(DocumentURL, func() (any, error) {
+	targetURL := s.SourceURL()
+	result := s.refreshes.DoChan(targetURL, func() (any, error) {
 		s.mu.Lock()
 		s.current.LastCheckedAt = s.now()
 		s.mu.Unlock()
-		return s.refresh(ctx, client)
+		return s.refresh(ctx, targetURL, client)
 	})
 	select {
 	case <-ctx.Done():
@@ -112,7 +191,7 @@ func (s *Store) Sync(ctx context.Context, client HTTPDoer) (Snapshot, error) {
 	}
 }
 
-func (s *Store) refresh(ctx context.Context, client HTTPDoer) (Snapshot, error) {
+func (s *Store) refresh(ctx context.Context, targetURL string, client HTTPDoer) (Snapshot, error) {
 	failed := func(err error) (Snapshot, error) {
 		s.fail(err)
 		return s.Snapshot(), err
@@ -124,20 +203,30 @@ func (s *Store) refresh(ctx context.Context, client HTTPDoer) (Snapshot, error) 
 	if err != nil {
 		return failed(err)
 	}
+	s.mu.RLock()
+	targetExtractorURL := s.extractorURL
+	s.mu.RUnlock()
+	if extraction.enabled && s.extractorFactory == nil && targetExtractorURL == "" {
+		var errURL error
+		targetExtractorURL, errURL = LoadDeepSeekExtractionURL()
+		if errURL != nil {
+			return failed(errURL)
+		}
+	}
 	if client == nil {
 		client = &http.Client{}
 	}
 	if base, ok := client.(*http.Client); ok {
 		trusted := *base
 		trusted.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !trustedDocumentURL(req.URL) {
+			if len(via) >= 5 || !trustedDocumentURLFor(req.URL, targetURL) {
 				return errors.New("GLM rate document redirected outside the official origin")
 			}
 			return nil
 		}
 		client = &trusted
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, DocumentURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -154,7 +243,7 @@ func (s *Store) refresh(ctx context.Context, client HTTPDoer) (Snapshot, error) 
 	if resp.StatusCode != http.StatusOK {
 		return failed(fmt.Errorf("official GLM rate document returned HTTP %d", resp.StatusCode))
 	}
-	if resp.Request != nil && !trustedDocumentURL(resp.Request.URL) {
+	if resp.Request != nil && !trustedDocumentURLFor(resp.Request.URL, targetURL) {
 		return failed(errors.New("GLM rate document response is outside the official origin"))
 	}
 	if errRead != nil || errClose != nil || len(raw) > maxDocumentBytes {
@@ -164,7 +253,8 @@ func (s *Store) refresh(ctx context.Context, client HTTPDoer) (Snapshot, error) 
 	previousSnapshot := s.Snapshot()
 	if extraction.enabled {
 		digest := fmt.Sprintf("%x", sha256.Sum256(raw))
-		if !previousSnapshot.Bootstrap && previousSnapshot.Catalog.DocumentSHA256 == digest &&
+		if !previousSnapshot.Bootstrap && previousSnapshot.Catalog.Source == targetURL &&
+			previousSnapshot.Catalog.DocumentSHA256 == digest &&
 			validateCatalog(previousSnapshot.Catalog, true) == nil {
 			if err = ctx.Err(); err != nil {
 				return failed(err)
@@ -178,19 +268,29 @@ func (s *Store) refresh(ctx context.Context, client HTTPDoer) (Snapshot, error) 
 	}
 	var catalog Catalog
 	if extraction.enabled {
-		factory := s.extractorFactory
-		if factory == nil {
-			factory = NewDeepSeekExtractor
+		if s.extractorFactory != nil {
+			catalog, err = s.extractorFactory(extraction.apiKey, extraction.model, client).Extract(ctx, raw, observedAt)
+		} else {
+			extractor := NewDeepSeekExtractorWithURL(extraction.apiKey, extraction.model, targetExtractorURL, client)
+			if withSource, ok := extractor.(interface {
+				ExtractWithSource(context.Context, []byte, time.Time, string) (Catalog, error)
+			}); ok {
+				catalog, err = withSource.ExtractWithSource(ctx, raw, observedAt, targetURL)
+			} else {
+				catalog, err = extractor.Extract(ctx, raw, observedAt)
+			}
 		}
-		catalog, err = factory(extraction.apiKey, extraction.model, client).Extract(ctx, raw, observedAt)
 	} else {
-		catalog, err = ParseDocument(raw, observedAt)
+		catalog, err = ParseDocumentWithSource(raw, observedAt, targetURL)
 	}
 	if err != nil {
 		return failed(err)
 	}
 	if err = validateCatalog(catalog, true); err != nil {
 		return failed(errors.New("extracted GLM rate catalog is invalid"))
+	}
+	if catalog.Source != targetURL {
+		return failed(errors.New("extracted GLM rate catalog does not match the configured source"))
 	}
 	if catalog.DocumentSHA256 != fmt.Sprintf("%x", sha256.Sum256(raw)) {
 		return failed(errors.New("extracted GLM rate catalog does not match the downloaded document"))
@@ -219,7 +319,24 @@ func (s *Store) refresh(ctx context.Context, client HTTPDoer) (Snapshot, error) 
 }
 
 func trustedDocumentURL(u *url.URL) bool {
-	return u != nil && u.Scheme == "https" && u.Host == "docs.bigmodel.cn" && u.User == nil && u.Path == "/cn/coding-plan/overview.md"
+	return trustedDocumentURLFor(u, DocumentURL)
+}
+
+func trustedDocumentURLFor(u *url.URL, target string) bool {
+	if u == nil || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	base, err := url.Parse(target)
+	if err != nil || ValidateSourceURL(target) != nil {
+		return false
+	}
+	if u.Scheme != base.Scheme {
+		return false
+	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return false
+	}
+	return strings.EqualFold(u.Host, base.Host)
 }
 
 func (s *Store) save(c Catalog) (err error) {
