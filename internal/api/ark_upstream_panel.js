@@ -395,6 +395,64 @@ function arkDuplicateModel(models, editingIndex, row, operationID) {
     (other.alias?.trim() || other.name) === alias);
 }
 
+// arkClassifyModelOperations resolves the supported operations for a discovered upstream model ID.
+function arkClassifyModelOperations(id, officialMap) {
+  const raw = String(id ?? "").trim();
+  if (!raw) return [];
+  const official = officialMap?.get(raw) || officialMap?.get(raw.toLowerCase());
+  if (Array.isArray(official) && official.length) return official;
+  const lower = raw.toLowerCase();
+  if (lower.includes("seedream")) return ["image-generation"];
+  if (lower.includes("seedance")) return ["video-generation"];
+  if (lower.includes("embedding")) return ["embeddings", "multimodal-embeddings"];
+  if (lower.includes("tts")) return ["speech"];
+  if (lower.includes("asr")) return ["transcription", "realtime-audio"];
+  return ["chat"];
+}
+
+// arkDiscoverOperationModels builds the deduplicated candidate model list for one Ark operation
+// by merging live upstream /models, verified official_models from /catalog, and built-in suggestions.
+function arkDiscoverOperationModels(operation, catalog, configuredModels = []) {
+  if (!operation) return [];
+  const opID = operation.id;
+  const officialMap = new Map();
+  const officialList = Array.isArray(catalog?.official_models) ? catalog.official_models : [];
+  for (const item of officialList) {
+    const id = String(item?.id ?? "").trim();
+    const ops = Array.isArray(item?.operations) ? item.operations : [];
+    if (!id || !ops.length) continue;
+    officialMap.set(id, ops);
+    officialMap.set(id.toLowerCase(), ops);
+  }
+  const seen = new Set();
+  const results = [];
+  const add = (rawID, source) => {
+    const id = String(typeof rawID === "string" ? rawID : rawID?.id ?? "").trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    results.push({
+      id,
+      source,
+      configured: arkDuplicateModel(configuredModels, -1, {name: id, alias: ""}, opID),
+    });
+  };
+  const upstreamList = Array.isArray(catalog?.models) ? catalog.models : [];
+  for (const rawID of upstreamList) {
+    const id = String(typeof rawID === "string" ? rawID : rawID?.id ?? "").trim();
+    if (!id) continue;
+    if (arkClassifyModelOperations(id, officialMap).includes(opID)) add(id, "upstream");
+  }
+  for (const item of officialList) {
+    const id = String(item?.id ?? "").trim();
+    const ops = Array.isArray(item?.operations) ? item.operations : [];
+    if (id && ops.includes(opID)) add(id, "official");
+  }
+  for (const rawID of (operation.models || [operation.model])) {
+    add(rawID, "builtin");
+  }
+  return results;
+}
+
 // arkUsableConnections lists saved connections of one billing protocol that hold at least one probe-able key.
 function arkUsableConnections(resources, protocol) {
   return resources.filter(item => item.raw.protocol === protocol && !item.raw.disabled && item.raw.arkProbeKeySlots?.length);
@@ -422,6 +480,10 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
   const [picked, setPicked] = y.useState({});
   const [operationIDs, setOperationIDs] = y.useState({});
   const [modelDrafts, setModelDrafts] = y.useState({});
+  const [batchSelected, setBatchSelected] = y.useState({});
+  const [modelQuery, setModelQuery] = y.useState("");
+  const [catalogs, setCatalogs] = y.useState({});
+  const [fetchingCatalog, setFetchingCatalog] = y.useState(false);
   const [remove, setRemove] = y.useState(false);
   const [error, setError] = y.useState("");
   const modelError = y.useRef(null);
@@ -435,6 +497,7 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
   const preferred = matching.find(item => item.id === resource?.id) || matching[0];
   const source = operation ? picked[protocol] ?? preferred?.id ?? "" : "";
   const reused = editing ? resource : matching.find(item => item.id === source);
+  const reusedModels = reused?.raw.arkModels || [];
   const original = arkConnectionDraft(protocol, settings ? entry : undefined);
   const draft = drafts[protocol] || original;
   const plan = protocol === arkProtocol ? arkPlanPatch(original, draft) : {};
@@ -444,8 +507,40 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
     name: operation?.id === savedOperation?.id ? saved?.name || "" : operation?.model || "",
     alias: saved?.alias || "",
   };
-  const dirty = Object.keys(settings ? connectionPatch : drafts).length > 0 || Object.keys(modelDrafts).length > 0 || remove ||
-    (editing && operation?.id !== savedOperation?.id);
+  const catalogEntry = reused ? catalogs[reused.id] : null;
+  const fetchedCatalog = catalogEntry?.data || null;
+  const catalogError = catalogEntry?.error || "";
+  const candidates = !editing && operation ? arkDiscoverOperationModels(operation, fetchedCatalog, reusedModels) : [];
+  const queryTerm = modelQuery.trim().toLowerCase();
+  const visibleCandidates = candidates.filter(item => !queryTerm || item.id.toLowerCase().includes(queryTerm));
+  const computeBatchRows = existingModels => {
+    if (editing || !operation) return [];
+    const allowedOps = new Set(arkOperationsFor(protocol).map(item => item.id));
+    const combined = [...existingModels];
+    const rows = [];
+    for (const [opID, ids] of Object.entries(batchSelected)) {
+      if (!allowedOps.has(opID) || !Array.isArray(ids)) continue;
+      for (const rawID of ids) {
+        const id = String(rawID ?? "").trim();
+        if (!id) continue;
+        const candidate = {name: id, alias: "", operations: [opID]};
+        if (arkDuplicateModel(combined, -1, candidate, opID)) continue;
+        combined.push(candidate);
+        rows.push(candidate);
+      }
+    }
+    return rows;
+  };
+  const batchRows = computeBatchRows(reusedModels);
+  const totalBatchSelected = batchRows.length;
+  const hasBatchSelected = totalBatchSelected > 0;
+  const selectedForOp = (!editing && operation && Array.isArray(batchSelected[operation.id]) ? batchSelected[operation.id] : [])
+    .filter(id => !arkDuplicateModel(reusedModels, -1, {name: id, alias: ""}, operation.id));
+  const selectedSet = new Set(selectedForOp);
+  const selectableVisible = visibleCandidates.filter(item => !item.configured);
+  const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every(item => selectedSet.has(item.id));
+  const dirty = Object.keys(settings ? connectionPatch : drafts).length > 0 || Object.keys(modelDrafts).length > 0 ||
+    hasBatchSelected || remove || (editing && operation?.id !== savedOperation?.id);
   y.useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   y.useEffect(() => { modelError.current?.scrollIntoView({block: "nearest"}); }, [error]);
 
@@ -457,9 +552,78 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
     setError("");
     setModelDrafts(old => ({...old, [operation.id]: {...model, [key]: value}}));
   };
+  const toggleBatchModel = (opID, modelID, checked) => {
+    setError("");
+    setBatchSelected(old => {
+      const current = Array.isArray(old[opID]) ? old[opID] : [];
+      const nextList = checked
+        ? (current.includes(modelID) ? current : [...current, modelID])
+        : current.filter(item => item !== modelID);
+      const next = {...old};
+      if (nextList.length) next[opID] = nextList; else delete next[opID];
+      return next;
+    });
+  };
+  const selectAllVisible = () => {
+    if (!operation || !selectableVisible.length) return;
+    setError("");
+    setBatchSelected(old => {
+      const current = Array.isArray(old[operation.id]) ? old[operation.id] : [];
+      const merged = [...current];
+      for (const item of selectableVisible) {
+        if (!merged.includes(item.id)) merged.push(item.id);
+      }
+      return {...old, [operation.id]: merged};
+    });
+  };
+  const clearOperationSelection = () => {
+    if (!operation) return;
+    setError("");
+    setBatchSelected(old => {
+      if (!old[operation.id]?.length) return old;
+      const next = {...old};
+      delete next[operation.id];
+      return next;
+    });
+  };
+  const fetchCatalog = async () => {
+    if (!reused || fetchingCatalog || mutating) return;
+    const targetID = reused.id;
+    const keyIndex = reused.raw.arkProbeKeySlots?.[0]?.index ?? 0;
+    setFetchingCatalog(true);
+    setCatalogs(old => ({...old, [targetID]: {...old[targetID], error: ""}}));
+    try {
+      const result = await op.post("/ark-upstreams/" + encodeURIComponent(targetID) + "/catalog", {key_index: keyIndex});
+      setCatalogs(old => ({...old, [targetID]: {data: result || {}, error: ""}}));
+    } catch (err) {
+      const message = err?.data?.error || err?.response?.data?.error || err?.message ||
+        arkText("Could not fetch remote models; showing built-in suggestions.", "拉取远端模型失败，已显示内置官方模型列表。");
+      setCatalogs(old => ({...old, [targetID]: {data: old[targetID]?.data || null, error: message}}));
+    } finally {
+      setFetchingCatalog(false);
+    }
+  };
+  const catalogStatus = (() => {
+    if (catalogError) return {tone: "error", text: catalogError};
+    if (!fetchedCatalog) return null;
+    if (fetchedCatalog.state === "available" && Array.isArray(fetchedCatalog.models) && fetchedCatalog.models.length > 0) {
+      const count = fetchedCatalog.models.length;
+      return {tone: "info", text: arkText("Fetched " + count + " models from upstream /models.",
+        "已从远端 /models 拉取 " + count + " 个模型。")};
+    }
+    if (Array.isArray(fetchedCatalog.official_models) && fetchedCatalog.official_models.length > 0) {
+      const count = fetchedCatalog.official_models.length;
+      return {tone: "info", text: arkText(
+        "Upstream /models is restricted for this key; loaded " + count + " verified official Ark models.",
+        "远端 /models 未对该套餐 Key 开放，已拉取 " + count + " 个官方已核验 Ark 模型。")};
+    }
+    return {tone: "info", text: arkText(
+      "Upstream /models returned no models; showing built-in official Ark suggestions.",
+      "远端 /models 未返回可用模型，已显示内置官方 Ark 建议列表。")};
+  })();
   const billingChoice = create("label", {className: "console-field"}, arkText("Billing mode", "计费方式"),
     create("select", {className: "input", value: mode, disabled: mutating, "data-ark-billing": true,
-      "aria-label": arkText("Billing mode", "计费方式"), onChange: event => {setMode(event.target.value); setError("");}},
+      "aria-label": arkText("Billing mode", "计费方式"), onChange: event => {setMode(event.target.value); setModelQuery(""); setError("");}},
       [arkProtocol, arkPAYG].map(id => create("option", {key: id, value: id}, arkBillingLabel(id)))));
   const keySaved = settings && entry.arkPrimaryKeySaved;
   const managementSaved = settings && entry.arkManagementKeySaved;
@@ -509,6 +673,41 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
     setError("");
     try {
       const models = reused?.raw.arkModels || [];
+      const toAddBatch = computeBatchRows(models);
+      const manualTouched = Boolean(operation && modelDrafts[operation.id]);
+      if (toAddBatch.length > 0) {
+        const toAdd = [...toAddBatch];
+        if (manualTouched && model.name.trim()) {
+          const manualRow = {name: model.name.trim(), alias: model.alias.trim(), operations: [operation.id]};
+          if (arkDuplicateModel(models, -1, manualRow, operation.id)) {
+            setError(arkText("This connection already publishes this public alias for the same operation.",
+              "此连接已为相同操作发布相同的公开别名。"));
+            return;
+          }
+          if (!arkDuplicateModel(toAdd, -1, manualRow, operation.id)) toAdd.push(manualRow);
+        }
+        if (arkPlanIncomplete(draft)) {
+          setError(arkText("Enter both the IAM Access Key and Secret Key, or leave both empty.", "请同时填写 IAM Access Key 和 Secret Key，或两者均留空。"));
+          return;
+        }
+        if (reused) {
+          await onSubmit({models: [...models, ...toAdd]}, models, reused);
+        } else {
+          const fields = arkConnectionFields(draft);
+          if (!fields.name || !fields["base-url"]) {
+            setError(arkText("Enter a name and service URL.", "请填写名称和服务地址。"));
+            return;
+          }
+          if (!draft.key.trim()) {
+            setError(arkText("Enter an API key.", "请填写 API Key。"));
+            return;
+          }
+          await onSubmit({...fields, protocol, "api-key-entries": [{"api-key": draft.key.trim()}],
+            ...(Object.keys(plan).length ? {"ark-plan": plan} : {}),
+            models: toAdd});
+        }
+        return;
+      }
       const row = operation && {...saved, name: model.name.trim(), alias: model.alias.trim(),
         operations: saved && operation.id === savedOperation?.id ? saved.operations : [operation.id]};
       if (operation && !remove && arkDuplicateModel(models, modelIndex, row, operation.id)) {
@@ -551,12 +750,13 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
     "data-ark-model-editor": operation ? true : undefined},
     !settings && !editing && create(ArkCategoryPicker, {family, disabled: mutating,
       emptyLabel: modelIndex === undefined ? () => arkText("Connection only", "仅连接") : undefined,
-      onChange: id => { setFamily(id); setError(""); }}),
+      onChange: id => { setFamily(id); setModelQuery(""); setError(""); }}),
     operation && create("label", {className: "console-field"}, arkText("Operation", "操作"),
       create("select", {className: "input", value: operation.id, disabled: mutating || remove, "data-ark-operation": true,
         "aria-label": arkText("Operation", "操作"),
         onChange: event => {
           setOperationIDs(old => ({...old, [family]: event.target.value}));
+          setModelQuery("");
           setError("");
         }},
         choices.map(item => create("option", {key: item.id, value: item.id}, item.label())))),
@@ -578,10 +778,53 @@ function ArkUpstreamEditor({resource, resources = [], family: initialFamily, mod
     editing && create("p", {className: "console-help"},
       arkText("Connection", "连接") + " · " + entry.name),
     operation && create("section", {className: "console-form", "aria-label": operation.familyLabel()},
+      !editing && create("div", {className: "ark-model-discovery", "data-ark-model-discovery": "true"},
+        create("div", {className: "ark-model-discovery-head"},
+          create("div", {className: "ark-model-discovery-title"},
+            create("h4", null, arkText("Select models (multi-select)", "选择模型（支持多选）")),
+            totalBatchSelected > 0 && create("span", {className: "console-chip", "data-ark-selected-count": totalBatchSelected},
+              arkText(totalBatchSelected + " selected", "已选 " + totalBatchSelected + " 个"))),
+          reused && create("button", {type: "button", className: "console-button", "data-ark-fetch-models": true,
+            disabled: mutating || fetchingCatalog, onClick: fetchCatalog},
+            fetchingCatalog ? arkText("Fetching…", "拉取中…") : arkText("Fetch models", "拉取远端模型"))),
+        catalogStatus && create("p", {className: "console-help ark-model-discovery-status", role: "status",
+          "data-ark-catalog-status": catalogStatus.tone}, catalogStatus.text),
+        create("div", {className: "ark-model-picker-toolbar"},
+          create("input", {type: "search", className: "input", value: modelQuery, disabled: mutating,
+            "data-ark-model-search": true, "aria-label": arkText("Filter models", "筛选模型"),
+            placeholder: arkText("Filter models…", "搜索模型 ID…"),
+            onChange: event => setModelQuery(event.target.value)}),
+          create("div", {className: "ark-model-picker-actions"},
+            create("button", {type: "button", className: "console-button", "data-ark-select-all": true,
+              disabled: mutating || selectableVisible.length === 0 || allVisibleSelected, onClick: selectAllVisible},
+              arkText("Select all", "全选未配置")),
+            create("button", {type: "button", className: "console-button", "data-ark-clear-selection": true,
+              disabled: mutating || selectedForOp.length === 0, onClick: clearOperationSelection},
+              arkText("Clear", "清空选择")))),
+        create("div", {className: "ark-model-picker-list", role: "group", "aria-label": arkText("Available models", "可选模型")},
+          visibleCandidates.length > 0 ? visibleCandidates.map(item => {
+            const checked = item.configured || selectedSet.has(item.id);
+            return create("label", {key: item.id, className: "ark-model-picker-item" + (item.configured ? " is-configured" : "")},
+              create("input", {type: "checkbox", "data-ark-model-option": item.id, checked,
+                disabled: mutating || item.configured,
+                onChange: event => toggleBatchModel(operation.id, item.id, event.target.checked)}),
+              create("code", {className: "ark-model-picker-id"}, item.id),
+              item.configured
+                ? create("span", {className: "console-chip ark-model-picker-tag", "data-ark-option-tag": "configured"},
+                    arkText("Configured", "已配置"))
+                : item.source === "upstream"
+                  ? create("span", {className: "console-chip ark-model-picker-tag", "data-ark-option-tag": "upstream"},
+                      arkText("Upstream", "远端"))
+                  : null);
+          }) : create("p", {className: "console-help ark-model-picker-empty"},
+            arkText("No matching models.", "没有匹配的模型。")))),
+      !editing && create("p", {className: "ark-manual-model-heading"},
+        arkText("Manual model / custom alias", "手动填写模型 ID / 公开别名")),
       create("datalist", {id: arkModelSuggestions},
-        (operation.models || [operation.model]).map(name => create("option", {key: name, value: name}))),
+        (candidates.length ? candidates.map(item => item.id) : (operation.models || [operation.model]))
+          .map(name => create("option", {key: name, value: name}))),
       field(consoleText("providers.rawModel"), model.name, value => setModel("name", value),
-        {required: true, pattern: ".*\\S.*", disabled: mutating || remove, "data-ark-upstream-id": true, list: arkModelSuggestions}),
+        {required: !hasBatchSelected, pattern: hasBatchSelected ? undefined : ".*\\S.*", disabled: mutating || remove, "data-ark-upstream-id": true, list: arkModelSuggestions}),
       field(arkText("Public alias", "公开别名"), model.alias, value => setModel("alias", value),
         {disabled: mutating || remove, "data-ark-alias": true}),
       create("p", {className: "console-help"}, consoleText("providers.publicModel") + " " +

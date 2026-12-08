@@ -797,6 +797,205 @@ assert.ok(JSON.stringify(page).includes('12.5 AFP'), 'Ark User Allocations must 
 assert.ok(page.some(n => n.type === 'button' && n.props.children[0] === '批量额度分配'),
   'Ark User Allocations must support bulk editing');
 assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', context)), ['chat', 'image', 'embedding', 'video', 'audio']);
+
+// Multi-select model discovery inside ArkUpstreamEditor supports cross-category batch addition,
+// remote /catalog fetching (both live /models and 401 official_models fallback), and select-all unconfigured.
+{
+  const multiPlan = {
+    id: 'openai-compatible-multi',
+    raw: {
+      providerID: 'openai-compatible-multi',
+      name: 'multi-plan',
+      protocol: 'ark-agent-plan',
+      baseUrl: 'http://127.0.0.1:1/api/plan/v3',
+      prefix: '',
+      apiKeyEntries: [{'api-key': 'multi-key-1234'}],
+      arkPrimaryKeySaved: true,
+      arkManagementKeySaved: false,
+      arkAccessKeyPreview: '',
+      arkPlan: {'account-id': 'acct-multi'},
+      arkProbeKeySlots: slots([{'api-key': 'multi-key-1234'}]),
+      arkModels: [
+        {name: 'doubao-seed-2.1-pro', operations: ['chat']},
+        {name: 'doubao-seedream-5.0-pro', operations: ['image-generation']},
+      ],
+    },
+  };
+  const checkOption = (tree, id, checked) => {
+    const box = walk(tree).find(n => n.type === 'input' && n.props?.['data-ark-model-option'] === id);
+    assert.ok(box, 'model option checkbox missing: ' + id);
+    box.props.onChange({target: {checked}});
+  };
+  const optionBox = (tree, id) => walk(tree).find(n => n.type === 'input' && n.props?.['data-ark-model-option'] === id);
+  const categoryBtn = (tree, cat) => expand(tree).find(n => n.type === 'button' && n.props?.['data-ark-category'] === cat);
+
+  // Editing an existing single model must not show the multi-select discovery section.
+  const editSingle = editor({resource: multiPlan, modelIndex: 0});
+  assert.ok(!walk(editSingle()).some(n => n.props?.['data-ark-model-discovery']),
+    'editing an existing model must not render batch discovery UI');
+
+  // Adding models to an existing connection shows multi-select discovery, marks configured models disabled,
+  // and saves multiple Chat + multiple Image models in ONE atomic onSubmit call.
+  writes.length = 0;
+  const multiEditor = editor({resources: [multiPlan, payg], family: 'chat', modelIndex: -1});
+  tree = multiEditor();
+  assert.ok(walk(tree).some(n => n.props?.['data-ark-model-discovery'] === 'true'),
+    'adding models must render data-ark-model-discovery');
+  const configuredChat = optionBox(tree, 'doubao-seed-2.1-pro');
+  assert.equal(configuredChat.props.checked, true, 'already configured model must appear checked');
+  assert.equal(configuredChat.props.disabled, true, 'already configured model must be disabled');
+  assert.equal(optionBox(tree, 'doubao-seed-2.1-lite').props.disabled, false);
+  assert.equal(upstream().props.required, true, 'manual input stays required when no batch checkbox is selected');
+
+  // Check two unconfigured Chat models.
+  checkOption(tree, 'doubao-seed-2.1-lite', true);
+  checkOption(tree, 'glm-5.4', true);
+  tree = multiEditor();
+  assert.equal(upstream().props.required, false, 'manual input must drop required once batch models are selected');
+  assert.equal(walk(tree).find(n => n.props?.['data-ark-selected-count'])?.props['data-ark-selected-count'], 2);
+
+  // Switch to Image category, verify configured Seedream 5.0 Pro is disabled, and check two unconfigured Image models.
+  categoryBtn(tree, 'image').props.onClick();
+  tree = multiEditor();
+  assert.equal(optionBox(tree, 'doubao-seedream-5.0-pro').props.disabled, true);
+  assert.equal(optionBox(tree, 'doubao-seedream-5.0-pro').props.checked, true);
+  checkOption(tree, 'doubao-seedream-5.0-flash', true);
+  checkOption(tree, 'doubao-seedream-5.5', true);
+  tree = multiEditor();
+  assert.equal(walk(tree).find(n => n.props?.['data-ark-selected-count'])?.props['data-ark-selected-count'], 4,
+    'selected count badge must sum selections across all operations');
+
+  // Submit once and confirm all 4 selected models are appended atomically.
+  await submit(tree);
+  assert.equal(writes.length, 1, 'cross-category multi-select must submit in one atomic onSubmit call');
+  assert.equal(writes[0].reused, multiPlan.id);
+  assert.equal(writes[0].value.models.length, 6, '2 existing + 4 newly selected models must be saved');
+  assert.deepEqual(local(writes[0].value.models.slice(2)), [
+    {name: 'doubao-seed-2.1-lite', alias: '', operations: ['chat']},
+    {name: 'glm-5.4', alias: '', operations: ['chat']},
+    {name: 'doubao-seedream-5.0-flash', alias: '', operations: ['image-generation']},
+    {name: 'doubao-seedream-5.5', alias: '', operations: ['image-generation']},
+  ]);
+
+  // Clear selection clears only the current operation (Image), keeping Chat selections intact.
+  const clearBtn = walk(tree).find(n => n.props?.['data-ark-clear-selection']);
+  assert.equal(clearBtn.props.disabled, false);
+  clearBtn.props.onClick();
+  tree = multiEditor();
+  assert.equal(walk(tree).find(n => n.props?.['data-ark-clear-selection']).props.disabled, true,
+    'clear button must disable when 0 models are selected in the current operation');
+  assert.equal(walk(tree).find(n => n.props?.['data-ark-selected-count'])?.props['data-ark-selected-count'], 2,
+    'clearing Image must preserve Chat selections');
+
+  // Select-all unconfigured in Image selects only unconfigured Image models (2 of 3) without duplicating configured ones.
+  const selectAllBtn = walk(tree).find(n => n.props?.['data-ark-select-all']);
+  selectAllBtn.props.onClick();
+  tree = multiEditor();
+  assert.equal(optionBox(tree, 'doubao-seedream-5.0-flash').props.checked, true);
+  assert.equal(optionBox(tree, 'doubao-seedream-5.5').props.checked, true);
+  assert.equal(walk(tree).find(n => n.props?.['data-ark-selected-count'])?.props['data-ark-selected-count'], 4);
+  writes.length = 0;
+  await submit(tree);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].value.models.filter(m => m.name === 'doubao-seedream-5.0-pro').length, 1,
+    'select-all must never duplicate an already configured model');
+
+  // Explicitly edited manual model + alias is appended alongside batch-selected models on submit.
+  change(byLabel(tree, '公开别名'), 'custom-flash');
+  tree = multiEditor();
+  writes.length = 0;
+  await submit(tree);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].value.models.length, 7, 'touched manual input must be included alongside batch models');
+  assert.deepEqual(local(writes[0].value.models.at(-1)),
+    {name: 'doubao-seedream-5.0-flash', alias: 'custom-flash', operations: ['image-generation']});
+
+  // Fetch models (live upstream /models available) calls POST /ark-upstreams/:id/catalog and merges classified upstream models.
+  writes.length = 0;
+  replies.catalog = {
+    state: 'available',
+    status: 200,
+    models: ['doubao-custom-chat-next', 'doubao-seedream-6.0-beta', 'doubao-seedance-3.0-preview'],
+    official_models: [
+      {id: 'doubao-seed-2.1-pro', operations: ['chat']},
+      {id: 'doubao-seedream-5.0-flash', operations: ['image-generation']},
+    ],
+  };
+  const fetchEditor = editor({resources: [multiPlan, payg], family: 'chat', modelIndex: -1});
+  tree = fetchEditor();
+  await walk(tree).find(n => n.props?.['data-ark-fetch-models']).props.onClick();
+  tree = fetchEditor();
+  assert.deepEqual(local(writes.at(-1)), {
+    method: 'post',
+    path: '/ark-upstreams/' + multiPlan.id + '/catalog',
+    body: {key_index: 0},
+  });
+  assert.ok(first(walk(tree).find(n => n.props?.['data-ark-catalog-status']))?.includes('已从远端 /models 拉取 3 个模型'),
+    'available catalog fetch must report live /models count');
+  assert.ok(optionBox(tree, 'doubao-custom-chat-next'), 'live upstream chat model must appear in Chat checklist');
+  assert.ok(!optionBox(tree, 'doubao-seedream-6.0-beta'), 'seedream model must not be classified under Chat');
+  assert.ok(walk(tree).some(n => n.props?.['data-ark-option-tag'] === 'upstream'), 'live upstream model must carry Upstream chip');
+  categoryBtn(tree, 'image').props.onClick();
+  tree = fetchEditor();
+  assert.ok(optionBox(tree, 'doubao-seedream-6.0-beta'), 'seedream heuristic must classify upstream model under Image');
+  categoryBtn(tree, 'video').props.onClick();
+  tree = fetchEditor();
+  assert.ok(optionBox(tree, 'doubao-seedance-3.0-preview'), 'seedance heuristic must classify upstream model under Video');
+
+  // Fetch models fallback when upstream /models returns 401 authentication_error loads official_models cleanly.
+  replies.catalog = {
+    state: 'authentication_error',
+    status: 401,
+    models: [],
+    official_models: [
+      {id: 'doubao-seed-3.0-verified', operations: ['chat']},
+      {id: 'doubao-seedream-5.9-verified', operations: ['image-generation']},
+    ],
+  };
+  const fallbackEditor = editor({resources: [multiPlan, payg], family: 'chat', modelIndex: -1});
+  tree = fallbackEditor();
+  await walk(tree).find(n => n.props?.['data-ark-fetch-models']).props.onClick();
+  tree = fallbackEditor();
+  assert.ok(first(walk(tree).find(n => n.props?.['data-ark-catalog-status']))?.includes('已拉取 2 个官方已核验 Ark 模型'),
+    '401 fallback must inform operator that verified official_models were loaded');
+  assert.ok(optionBox(tree, 'doubao-seed-3.0-verified'), 'verified official chat model must be selectable after 401 fallback');
+  checkOption(tree, 'doubao-seed-3.0-verified', true);
+  tree = fallbackEditor();
+  writes.length = 0;
+  await submit(tree);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(local(writes[0].value.models.at(-1)), {name: 'doubao-seed-3.0-verified', alias: '', operations: ['chat']});
+
+  // Search filter narrows checklist items so Select All only picks matching unconfigured models.
+  const searchEditor = editor({resources: [multiPlan, payg], family: 'chat', modelIndex: -1});
+  tree = searchEditor();
+  change(walk(tree).find(n => n.props?.['data-ark-model-search']), 'kimi');
+  tree = searchEditor();
+  const visibleBoxes = walk(tree).filter(n => n.type === 'input' && n.props?.['data-ark-model-option']);
+  assert.equal(visibleBoxes.length, 3, 'filtering by kimi must show the 3 kimi models');
+  walk(tree).find(n => n.props?.['data-ark-select-all']).props.onClick();
+  tree = searchEditor();
+  assert.equal(walk(tree).find(n => n.props?.['data-ark-selected-count'])?.props['data-ark-selected-count'], 3,
+    'select-all while filtered must only select visible matching models');
+
+  // Creating a brand-new connection with multiple batch-selected models submits all selected models together.
+  const createMulti = editor({resources: [], family: 'chat', modelIndex: -1});
+  tree = createMulti();
+  assert.ok(!walk(tree).some(n => n.props?.['data-ark-fetch-models']),
+    'fetch button must be hidden when creating a brand-new connection');
+  checkOption(tree, 'doubao-seed-2.1-pro', true);
+  checkOption(tree, 'glm-5.4', true);
+  change(byLabel(tree, '名称'), 'fresh-multi');
+  change(byLabel(tree, 'API Key'), 'fresh-key');
+  tree = createMulti();
+  writes.length = 0;
+  await submit(tree);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(local(writes[0].value.models), [
+    {name: 'doubao-seed-2.1-pro', alias: '', operations: ['chat']},
+    {name: 'glm-5.4', alias: '', operations: ['chat']},
+  ]);
+}
 })().catch(error => {console.error(error); process.exitCode = 1;});
 `
 	dir := t.TempDir()
