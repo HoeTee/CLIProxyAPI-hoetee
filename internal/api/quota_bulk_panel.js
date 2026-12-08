@@ -121,6 +121,7 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
           };
         });
         await op.patch("/ark-upstreams/" + encodeURIComponent(provider.id) + "/allocations", {changes: arkChanges});
+        if (typeof notifyQuotaChanged === "function") notifyQuotaChanged();
         if (alive.current) {
           consoleNotify("quota.saved", {}, "success");
           clearSelection();
@@ -132,6 +133,7 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
           expected_revision:preview.revision,
           clients:changes
         });
+        if (typeof notifyQuotaChanged === "function") notifyQuotaChanged();
         if (alive.current) {
           quotaSaveFeedback(result);
           clearSelection();
