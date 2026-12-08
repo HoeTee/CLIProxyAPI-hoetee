@@ -64,7 +64,7 @@ func TestArkSeedreamGateway(t *testing.T) {
 			calls.Add(1)
 			body, _ := io.ReadAll(r.Body)
 			if !gjson.ValidBytes(body) || gjson.GetBytes(body, "model").String() != arkplan.Model ||
-				gjson.GetBytes(body, "response_format").String() != "url" || gjson.GetBytes(body, "sequential_image_generation").String() != "disabled" ||
+				gjson.GetBytes(body, "response_format").String() != "url" || gjson.GetBytes(body, "sequential_image_generation").Exists() ||
 				gjson.GetBytes(body, "n").Exists() || gjson.GetBytes(body, "stream").Exists() {
 				t.Errorf("invalid upstream payload %s", body)
 				w.WriteHeader(http.StatusBadRequest)

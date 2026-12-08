@@ -273,7 +273,7 @@ function quickStartRequest(providerID, rawBase, model, useStream, operation = "c
       return {
         baseURL, endpoint, method, operation: op, model: trimmedModel,
         protocol: "Audio Speech (TTS)", stream: false, supportsStream: false, supportsClientConfig: false,
-        body: {model: trimmedModel, input: "Hello from CLIProxyAPI.", voice: "zh_female_cancan_mars_bigtts", response_format: "mp3"},
+        body: {model: trimmedModel, input: "Hello from CLIProxyAPI.", voice: "zh_female_vv_uranus_bigtts", response_format: "mp3"},
         headers: {"Content-Type": "application/json", Accept: "audio/mpeg"},
         multipart: false, binaryOutput: "speech.mp3",
       };

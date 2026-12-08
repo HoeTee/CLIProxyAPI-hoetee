@@ -36,9 +36,10 @@ func PrepareImage(raw []byte, model string) ([]byte, error) {
 	}
 	delete(payload, "n")
 	delete(payload, "stream")
+	// Seedream 5.0/5.5 reject sequential_image_generation with HTTP 400 InvalidParameter, so strip it instead of forwarding.
+	delete(payload, "sequential_image_generation")
 	payload["model"], _ = json.Marshal(model)
 	payload["response_format"] = json.RawMessage(`"url"`)
-	payload["sequential_image_generation"] = json.RawMessage(`"disabled"`)
 	return json.Marshal(payload)
 }
 

@@ -2,6 +2,7 @@ package arkplan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -218,6 +219,47 @@ func TestAgentPlanModelWhitelists(t *testing.T) {
 	}
 	if SupportsEmbeddingModel("openai-compatibility", EmbeddingModel) || SupportsEmbeddingModel("", PlanEmbeddingModel) {
 		t.Fatal("an unknown protocol accepted an embedding model")
+	}
+}
+
+func TestPrepareImageSequentialImageGeneration(t *testing.T) {
+	for _, model := range []string{"doubao-seedream-5.0-flash", "doubao-seedream-5.0-pro", "doubao-seedream-5.5"} {
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{"omitted", `{"prompt":"a cat"}`},
+			{"explicit disabled", `{"prompt":"a cat","sequential_image_generation":"disabled"}`},
+		} {
+			t.Run(model+"/"+tc.name, func(t *testing.T) {
+				out, err := PrepareImage([]byte(tc.raw), model)
+				if err != nil {
+					t.Fatalf("PrepareImage failed: %v", err)
+				}
+				var got map[string]any
+				if err := json.Unmarshal(out, &got); err != nil {
+					t.Fatalf("unmarshal prepared payload: %v", err)
+				}
+				if _, exists := got["sequential_image_generation"]; exists {
+					t.Fatalf("prepared payload must omit sequential_image_generation, got %s", out)
+				}
+				if got["model"] != model {
+					t.Fatalf("model = %v, want %q", got["model"], model)
+				}
+				if got["response_format"] != "url" {
+					t.Fatalf("response_format = %v, want %q", got["response_format"], "url")
+				}
+			})
+		}
+		for _, raw := range []string{
+			`{"prompt":"a cat","sequential_image_generation":"auto"}`,
+			`{"prompt":"a cat","sequential_image_generation":"enabled"}`,
+			`{"prompt":"a cat","sequential_image_generation":true}`,
+		} {
+			if _, err := PrepareImage([]byte(raw), model); err == nil {
+				t.Errorf("PrepareImage(%s, %q) unexpectedly succeeded", raw, model)
+			}
+		}
 	}
 }
 
