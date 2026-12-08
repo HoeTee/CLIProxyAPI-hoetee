@@ -39,7 +39,7 @@ func (state *quotaObservation) nextRefresh(ttl time.Duration) time.Time {
 	if state.checkedAt.IsZero() {
 		return time.Time{}
 	}
-	if o.LastError != "" || o.Tier != "Large" || o.PlanStatus != "Running" || !state.checkedAt.Before(o.PlanEndsAt) ||
+	if o.LastError != "" || !IsPersonalPlanTier(o.Tier) || o.PlanStatus != "Running" || !state.checkedAt.Before(o.PlanEndsAt) ||
 		!o.Daily.valid(state.checkedAt) || !o.Monthly.valid(state.checkedAt) {
 		return state.checkedAt.Add(refreshBackoff)
 	}

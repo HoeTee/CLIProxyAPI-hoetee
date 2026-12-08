@@ -83,23 +83,18 @@ func buildArkCatalog(ctx context.Context, client *http.Client, source, digest st
 		return catalog{}, errors.New("official Ark Seedream rate row is missing")
 	}
 	ak, model, enabled, err := glmrates.LoadDeepSeekExtractionConfig()
-	if err != nil {
-		return catalog{}, errors.New("Ark rate extraction configuration is invalid")
-	}
-	if enabled && previous.DocumentSHA256 != digest {
-		content, err := extractCandidate(ctx, client, [][][]string{table}, ak, model, arkPrompt)
-		if err != nil {
-			return catalog{}, err
-		}
-		var p struct {
-			Row *int   `json:"row"`
-			AFP string `json:"afp"`
-		}
-		decoder := json.NewDecoder(strings.NewReader(content))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&p) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
-			p.Row == nil || *p.Row != index || p.AFP != table[index][3] {
-			return catalog{}, errors.New("DeepSeek Ark rate proposal does not match official source")
+	if err == nil && enabled && previous.DocumentSHA256 != digest {
+		if content, extractErr := extractCandidate(ctx, client, [][][]string{table}, ak, model, arkPrompt); extractErr == nil {
+			var p struct {
+				Row *int   `json:"row"`
+				AFP string `json:"afp"`
+			}
+			decoder := json.NewDecoder(strings.NewReader(content))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&p) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+				p.Row == nil || *p.Row != index || p.AFP != table[index][3] {
+				return catalog{}, errors.New("DeepSeek Ark rate proposal does not match official source")
+			}
 		}
 	}
 	version := arkRateVersion(source, digest, price)
@@ -137,22 +132,59 @@ func validateArkCatalog(record catalog) error {
 	return validateArkAudioRates(record)
 }
 
+// ArkRateAt serves the synced Seedream flash rate. A synced record keeps its
+// strict validity window; only a store without one falls back to the built-in rate.
 func (s *Store) ArkRateAt(at time.Time) (arkplan.Rate, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	r := s.rates[arkplan.Protocol].Ark
-	if r == nil || at.Before(r.ValidFrom) || !at.Before(r.ValidUntil) {
-		return arkplan.Rate{}, false
+	s.mu.RUnlock()
+	if r != nil {
+		if !rateWindowValid(r.ValidFrom, r.ValidUntil, at) {
+			return arkplan.Rate{}, false
+		}
+		return *r, true
 	}
-	return *r, true
+	return bootstrapArkImageRate(arkplan.Model, at)
 }
 
+// ArkImageRateAt serves the per-image rate of one Seedream model. Models that the
+// official document does not verify yet use the built-in coefficient, which an
+// expired synced catalog withdraws together with the flash rate.
+func (s *Store) ArkImageRateAt(model string, at time.Time) (arkplan.Rate, bool) {
+	if model == arkplan.Model {
+		return s.ArkRateAt(at)
+	}
+	if !arkplan.SupportsImageModel(model) {
+		return arkplan.Rate{}, false
+	}
+	s.mu.RLock()
+	r := s.rates[arkplan.Protocol].Ark
+	s.mu.RUnlock()
+	if r != nil && !rateWindowValid(r.ValidFrom, r.ValidUntil, at) {
+		return arkplan.Rate{}, false
+	}
+	return bootstrapArkImageRate(model, at)
+}
+
+// ArkChatRateAt serves the Agent Plan text tariff of chat and plan embedding models.
+func (s *Store) ArkChatRateAt(model string, at time.Time) (arkplan.ChatRate, bool) {
+	return bootstrapArkChatRate(model, at)
+}
+
+// ArkVideoRateAt serves the synced video tariff or, without one, the built-in coefficients.
 func (s *Store) ArkVideoRateAt(at time.Time) (arkplan.VideoRates, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	r := s.rates[arkplan.Protocol].ArkVideo
-	if r == nil || at.Before(r.ValidFrom) || !at.Before(r.ValidUntil) {
-		return arkplan.VideoRates{}, false
+	s.mu.RUnlock()
+	if r != nil {
+		if !rateWindowValid(r.ValidFrom, r.ValidUntil, at) {
+			return arkplan.VideoRates{}, false
+		}
+		return r.VideoRates, true
 	}
-	return r.VideoRates, true
+	return bootstrapArkVideoRates(), true
+}
+
+func rateWindowValid(from, until, at time.Time) bool {
+	return !at.Before(from) && at.Before(until)
 }

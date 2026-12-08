@@ -69,7 +69,7 @@ func (s *Server) refreshArkPlan(ctx context.Context, currentConfig func() *confi
 		if cfg != nil && !cfg.Home.Enabled {
 			client := helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0)
 			for _, entry := range cfg.OpenAICompatibility {
-				if entry.Disabled || entry.ArkPlan == nil {
+				if entry.Disabled || entry.ArkPlan == nil || !entry.ArkPlan.HasManagementCredentials() {
 					continue
 				}
 				due := s.arkRuntime.RefreshIfDue(ctx, *entry.ArkPlan, client)

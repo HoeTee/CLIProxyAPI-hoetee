@@ -265,6 +265,15 @@ openai-compatibility:
 		}
 	})
 	apply(cfg)
+	// A fresh store serves the built-in voice coefficients. The fixture withdraws them to exercise the admission failure.
+	var audioRateMissing atomic.Bool
+	bootstrapAudioRate := gateway.arkRuntime.AudioRateAt
+	gateway.arkRuntime.AudioRateAt = func(model string, at time.Time) (arkplan.AudioRate, bool) {
+		if audioRateMissing.Load() || bootstrapAudioRate == nil {
+			return arkplan.AudioRate{}, false
+		}
+		return bootstrapAudioRate(model, at)
+	}
 	const admin = "audio-fixture-admin"
 	const user = "audio-fixture-user"
 	const mgmt = "/v0/management"
@@ -311,7 +320,11 @@ openai-compatibility:
 		return jsonRequest(http.MethodPost, arkAudioFixtureSpeech, key, speechJSON(model, input, format))
 	}
 	if !browser {
+		// The built-in coefficient is published before any sync, so a new connection never waits for a rate catalog.
+		expect(jsonRequest(http.MethodGet, probe, admin, ""), 200, `"coefficient":"1350","version":"bootstrap-`)
+		audioRateMissing.Store(true)
 		expect(speech(user, "lab-tts", text, "wav"), 503, "ark_rate_unavailable")
+		audioRateMissing.Store(false)
 	}
 	transport := arkFixtureTransport(func(r *http.Request) (*http.Response, error) {
 		raw := string(rates)

@@ -29,8 +29,10 @@ func (h *Handler) arkEmbeddingStatus(c *gin.Context, entry *config.OpenAICompati
 }
 
 func (h *Handler) probeArkEmbedding(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
-	if entry.Protocol != arkplan.EmbeddingProtocol || entry.ArkPAYG == nil || !arkplan.ValidEmbeddingBaseURL(entry.BaseURL) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Ark embeddings require a PAYG connection"})
+	arkConnection := entry.Protocol == arkplan.EmbeddingProtocol && entry.ArkPAYG != nil && arkplan.ValidEmbeddingBaseURL(entry.BaseURL) ||
+		entry.Protocol == arkplan.Protocol && entry.ArkPlan != nil
+	if !arkConnection {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Ark embeddings require a PAYG or Agent Plan connection"})
 		return
 	}
 	operation := c.Param("operation")
@@ -58,7 +60,7 @@ func (h *Handler) probeArkEmbedding(c *gin.Context, cfg *config.Config, entry *c
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if request.Count() != 1 || request.Model != arkplan.EmbeddingModel {
+	if request.Count() != 1 || !arkplan.SupportsEmbeddingModel(entry.Protocol, request.Model) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved model operation and one probe input"})
 		return
 	}
@@ -67,7 +69,7 @@ func (h *Handler) probeArkEmbedding(c *gin.Context, cfg *config.Config, entry *c
 	}
 	ctx := c.Request.Context()
 	client := helps.NewProxyAwareHTTPClient(ctx, cfg, &coreauth.Auth{ProxyURL: key.ProxyURL}, 0)
-	_, used, status, callErr := arkplan.CallEmbedding(ctx, client, entry.BaseURL, strings.TrimSpace(key.APIKey), request, 0)
+	_, used, status, callErr := arkplan.CallEmbeddingModel(ctx, client, entry.BaseURL, strings.TrimSpace(key.APIKey), request.Model, request, 0)
 	switch {
 	case callErr == nil:
 		c.JSON(http.StatusOK, gin.H{"state": "available", "status": status, "dimensions": request.Dimension(), "input_tokens": used})

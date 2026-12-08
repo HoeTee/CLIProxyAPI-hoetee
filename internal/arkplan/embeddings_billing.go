@@ -47,6 +47,16 @@ func (r EmbeddingRate) Charge(tokens EmbeddingTokens) (quotameter.Amount, error)
 	return quotameter.Round(amount)
 }
 
+// PlanEmbeddingCharge prices Agent Plan embeddings from total input tokens only.
+func PlanEmbeddingCharge(rate ChatRate, tokens EmbeddingTokens) (quotameter.Amount, bool) {
+	return rate.Charge(tokens.Total(), 0)
+}
+
+// PlanEmbeddingReservation bounds the input tokens of one request under the plan's single input coefficient.
+func (r EmbeddingRequest) PlanEmbeddingReservation() EmbeddingTokens {
+	return EmbeddingTokens{Text: int64(len(r.inputs)) * maxEmbeddingTokens}
+}
+
 func (r EmbeddingRequest) reserveTokens(rate EmbeddingRate) EmbeddingTokens {
 	var tokens EmbeddingTokens
 	for _, input := range r.inputs {

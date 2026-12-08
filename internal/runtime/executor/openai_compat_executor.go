@@ -129,10 +129,14 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 		return resp, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "Ark PAYG supports embedding operations only")
 	}
 	if entry != nil && entry.ArkPlan != nil {
-		if opts.Stream || openAICompatImageEndpointPath(opts) != openAICompatImagesGenerationsPath {
+		switch {
+		case !opts.Stream && openAICompatImageEndpointPath(opts) == openAICompatImagesGenerationsPath:
+			return e.executeArkImage(ctx, auth, req, entry)
+		case opts.Alt == "" && openAICompatImageEndpointPath(opts) == "":
+			return e.executeArkChat(ctx, auth, req, opts, entry)
+		default:
 			return resp, arkOperationError()
 		}
-		return e.executeArkImage(ctx, auth, req, entry)
 	}
 	if e.nativeChatProvider() {
 		return e.executeNativeChat(ctx, auth, req, opts)
@@ -383,6 +387,9 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 	if entry := e.resolveCompatConfig(auth); arkplan.IsEmbeddingOperation(opts.SourceFormat.String()) || (entry != nil && entry.ArkPAYG != nil) {
 		return nil, arkEmbeddingError(http.StatusBadRequest, "model_operation_not_supported", "Ark PAYG embeddings are synchronous")
 	} else if entry != nil && entry.ArkPlan != nil {
+		if opts.Alt == "" && openAICompatImageEndpointPath(opts) == "" {
+			return e.executeArkChatStream(ctx, auth, req, opts, entry)
+		}
 		return nil, arkOperationError()
 	}
 	if e.nativeChatProvider() {

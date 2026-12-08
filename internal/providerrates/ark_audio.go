@@ -88,9 +88,13 @@ func validateArkAudioRates(record catalog) error {
 	return nil
 }
 
+// ArkAudioRateAt serves the synced voice coefficient or, without one, the built-in rate.
 func (s *Store) ArkAudioRateAt(model string, at time.Time) (arkplan.AudioRate, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	r, ok := s.rates[arkplan.Protocol].ArkAudio[model]
-	return r, ok && !at.Before(r.ValidFrom) && at.Before(r.ValidUntil)
+	r, synced := s.rates[arkplan.Protocol].ArkAudio[model]
+	s.mu.RUnlock()
+	if synced {
+		return r, rateWindowValid(r.ValidFrom, r.ValidUntil, at)
+	}
+	return bootstrapArkAudioRate(model, at)
 }

@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -122,6 +124,82 @@ openai-compatibility:
 		t.Fatal("key replacement changed provider identity, credential metadata, quota, or monitoring")
 	}
 
+	id := previous.ProviderKey()
+	read := func(route string) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/v0/management"+route, nil)
+		r.RemoteAddr = "127.0.0.1:12345"
+		r.Header.Set("Authorization", "Bearer workbench-admin")
+		out := httptest.NewRecorder()
+		server.Handler().ServeHTTP(out, r)
+		if out.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", route, out.Code, out.Body)
+		}
+		return out.Body.String()
+	}
+	// Direct IAM AK/SK are write-only. A patch keeps the account, allocations, env references, and inference keys.
+	write(http.MethodPatch, "/openai-compatibility", http.StatusBadRequest, map[string]any{"provider_id": id,
+		"value": map[string]any{"ark-plan": map[string]any{"access-key": "AKIA0000000000001234"}}})
+	if saved := load().OpenAICompatibility[0]; !reflect.DeepEqual(saved.ArkPlan, previous.ArkPlan) {
+		t.Fatal("a half IAM credential pair changed the saved settings")
+	}
+	write(http.MethodPatch, "/openai-compatibility", http.StatusOK, map[string]any{"provider_id": id,
+		"value": map[string]any{"ark-plan": map[string]any{"access-key": "AKIA0000000000001234", "secret-key": "workbench-iam-secret", "unknown-quota": "deny"}}})
+	wantPlan := *previous.ArkPlan
+	wantPlan.AccessKey, wantPlan.SecretKey, wantPlan.UnknownQuota = "AKIA0000000000001234", "workbench-iam-secret", "deny"
+	if saved := load().OpenAICompatibility[0]; !reflect.DeepEqual(saved.ArkPlan, &wantPlan) ||
+		!reflect.DeepEqual(saved.APIKeyEntries, wantKeys) || saved.ProviderKey() != id {
+		t.Fatalf("saving IAM keys changed the account binding, allocations, env references, or inference keys: %+v", saved.ArkPlan)
+	}
+	listed := read("/openai-compatibility")
+	for _, want := range []string{`"ark-management-key-saved":true`, `"ark-access-key-preview":"****1234"`, `"studio":"60"`, `"snapshot-ttl-seconds":777`} {
+		if !strings.Contains(listed, want) {
+			t.Fatalf("management GET lacks %s: %s", want, listed)
+		}
+	}
+	status := read("/ark-upstreams/" + id)
+	for _, want := range []string{`"management_credentials_configured":true`, `"unknown_quota":"deny"`, `"studio":"60"`} {
+		if !strings.Contains(status, want) {
+			t.Fatalf("Ark status lacks %s: %s", want, status)
+		}
+	}
+	for _, secret := range []string{"workbench-iam-secret", "AKIA0000000000001234", `"secret-key":`, `"access-key":`} {
+		if strings.Contains(listed, secret) || strings.Contains(status, secret) {
+			t.Fatalf("a management GET disclosed %q", secret)
+		}
+	}
+	// Duplicate public alias and operation rows are rejected before anything is saved.
+	duplicate := []config.OpenAICompatibilityModel{
+		{Name: "doubao-seed-2.1-pro", Alias: "workbench-image", Operations: []config.ModelOperation{config.OperationChat}},
+		{Name: "glm-5.4", Alias: "workbench-image", Operations: []config.ModelOperation{config.OperationChat}},
+	}
+	write(http.MethodPatch, "/openai-compatibility", http.StatusBadRequest, map[string]any{
+		"provider_id": id, "expected_models": models, "value": map[string]any{"models": duplicate},
+	})
+	if saved := load().OpenAICompatibility[0]; !reflect.DeepEqual(saved.Models, models) {
+		t.Fatal("a duplicate alias and operation row replaced the saved models")
+	}
+	shared := append(slices.Clone(models), config.OpenAICompatibilityModel{Name: "doubao-seed-2.1-pro", Alias: "workbench-image",
+		Operations: []config.ModelOperation{config.OperationChat}})
+	write(http.MethodPatch, "/openai-compatibility", http.StatusOK, map[string]any{
+		"provider_id": id, "expected_models": models, "value": map[string]any{"models": shared},
+	})
+	// A routine model save keeps the saved IAM pair, and an explicit clear removes only that pair.
+	if saved := load().OpenAICompatibility[0]; !reflect.DeepEqual(saved.ArkPlan, &wantPlan) || !reflect.DeepEqual(saved.Models, shared) {
+		t.Fatalf("a model save changed the IAM settings or models: %+v %v", saved.ArkPlan, saved.Models)
+	}
+	write(http.MethodPatch, "/openai-compatibility", http.StatusOK, map[string]any{"provider_id": id,
+		"value": map[string]any{"ark-plan": map[string]any{"clear-management-keys": true}}})
+	wantPlan.AccessKey, wantPlan.SecretKey = "", ""
+	if saved := load().OpenAICompatibility[0]; !reflect.DeepEqual(saved.ArkPlan, &wantPlan) || !reflect.DeepEqual(saved.APIKeyEntries, wantKeys) {
+		t.Fatalf("clearing IAM keys changed other settings: %+v", saved.ArkPlan)
+	}
+	// The cleared pair falls back to the saved environment references, so the preview names the variable instead of a masked key.
+	if cleared := read("/openai-compatibility"); !strings.Contains(cleared, `"ark-access-key-preview":"env:WORKBENCH_TEST_AK"`) ||
+		strings.Contains(cleared, "****1234") {
+		t.Fatalf("clearing the direct IAM pair did not fall back to the environment references: %s", cleared)
+	}
+
 	create := config.OpenAICompatibility{Name: "vector", Protocol: arkplan.EmbeddingProtocol,
 		BaseURL: "http://127.0.0.1:1/api/v3", APIKeyEntries: []config.OpenAICompatibilityAPIKey{{APIKey: "workbench-vector"}}}
 	write(http.MethodPost, "/openai-compatibility", http.StatusOK, create)
@@ -151,5 +229,399 @@ openai-compatibility:
 	if after.Name != "vector-renamed" || after.ProviderKey() != payg.ProviderKey() ||
 		after.ArkPAYG.AccountID != payg.ArkPAYG.AccountID || after.ArkPAYG.Allocations["studio"].String() != "3" {
 		t.Fatal("concurrent saves lost the rename, changed the binding, or lost the new PAYG allocation")
+	}
+	// A new Agent Plan connection can carry its IAM pair and its first chat model in the same create payload.
+	write(http.MethodPost, "/openai-compatibility", http.StatusOK, map[string]any{
+		"name": "chat", "protocol": arkplan.Protocol, "base-url": "http://127.0.0.1:1/api/plan/v3",
+		"api-key-entries": []config.OpenAICompatibilityAPIKey{{APIKey: "workbench-chat"}},
+		"models":          []config.OpenAICompatibilityModel{{Name: "doubao-seed-2.1-pro", Alias: "seed", Operations: []config.ModelOperation{config.OperationChat}}},
+		"ark-plan":        map[string]any{"access-key": "AKIA0000000000005678", "secret-key": "workbench-chat-secret", "unknown-quota": "allow"},
+	})
+	created := load().OpenAICompatibility[2]
+	if created.ArkPlan == nil || created.ArkPlan.AccountID == "" || created.ArkPlan.AccessKey != "AKIA0000000000005678" ||
+		created.ArkPlan.SecretKey != "workbench-chat-secret" || created.ArkPlan.UnknownQuota != "allow" || len(created.Models) != 1 {
+		t.Fatalf("a new Agent Plan connection lost its IAM credentials, binding, or model: %+v", created.ArkPlan)
+	}
+	if strings.Contains(read("/openai-compatibility"), "workbench-chat-secret") {
+		t.Fatal("a management GET disclosed the created IAM secret")
+	}
+}
+
+// TestArkWorkbenchPanelScripts drives the embedded workbench scripts against the record shape
+// the management adapter hands to the browser.
+func TestArkWorkbenchPanelScripts(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is unavailable for embedded JavaScript interaction checks")
+	}
+	fixture := `
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const hooks = []; let index = 0;
+const blank = new Proxy({}, {get: () => ''});
+const context = {Intl, URLSearchParams, BigInt, console, Date, Set, Map, window: {location: {hash: ''}},
+  statusData: {}, writes: [], replies: {},
+  Om: fn => fn({connectionStatus: 'connected', managementKey: 'admin', apiBase: ''}),
+  ng(){}, Yi: 'link', E9: blank, eN: blank, PN: blank, tN: blank, jw: blank,
+  Sw: new Proxy({}, {get: (_, k) => 'Sw-' + String(k)}),
+  cw: 'table', lw: 'thead', uw: 'tbody', dw: 'tr', fw: 'th', pw: 'td',
+  ks: 'plus', Vs: 'eye', As: 'edit', Es: 'trash', js: 'off', Ms: 'on', hw: 'switch',
+  op: {post: async (path, body) => {context.writes.push({method: 'post', path, body}); return context.replies[path.split('/').pop()] ?? {};},
+    patch: async (path, body) => {context.writes.push({method: 'patch', path, body}); return {status: 'ok'};}},
+  onSubmit: async (value, expected, reused) => context.writes.push({value, expected, reused: reused?.id}),
+  y: {Fragment: 'fragment', createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) {const key = index++; if (!(key in hooks)) hooks[key] = typeof initial === 'function' ? initial() : initial;
+      return [hooks[key], value => {hooks[key] = typeof value === 'function' ? value(hooks[key]) : value;}];},
+    useRef(value) {const key = index++; return hooks[key] ?? (hooks[key] = {current: value});},
+    useEffect() {}, useCallback: fn => fn},
+};
+vm.createContext(context);
+const rows = {};
+context.consoleRegisterRows = entries => Object.assign(rows, entries);
+context.consoleText = (key, params = {}) => (rows[key]?.[1] ?? key).replace(/{{(\w+)}}/g, (_, name) => params[name] ?? '');
+context.consoleLocale = context.useConsoleLocale = () => 'zh-CN';
+context.consoleNumber = value => new Intl.NumberFormat('zh-CN').format(value);
+context.consoleDate = () => '2026/12/09 00:00:00';
+context.notifications = [];
+context.consoleNotify = (key, params, tone) => context.notifications.push({key, params, tone});
+context.useConsoleReadNotice = () => {};
+for (const file of ['quota_locale.js', 'quota_bulk_panel.js', 'provider_catalog.js', 'client_quota_panel.js',
+  'ark_embeddings_panel.js', 'ark_video_panel.js', 'ark_audio_panel.js', 'ark_upstream_panel.js'])
+  vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+vm.runInContext('usePanelRead = function(path, enabled) { return {pending: false, error: false, refresh: async () => {}, data: enabled ? statusData[path] : null}; };', context);
+const {statusData, writes, replies} = context;
+const local = value => JSON.parse(JSON.stringify(value));
+
+// The adapter patch hands the workbench masked management credential state and labelled probe slots.
+const patch = fs.readFileSync('client_quota_panel.go', 'utf8').match(/"l=\{name:String\(n\),baseUrl:String\(r\),apiKeyEntries:i,(.*)\}"\},/);
+assert.ok(patch, 'resource normalization patch is missing');
+context.sample = {name: 'plan', 'base-url': 'http://127.0.0.1:1/api/plan/v3', protocol: 'ark-agent-plan', 'provider-id': 'openai-compatible-plan',
+  'api-key-entries': [{'api-key': 'plan-key-1234'}, {'api-key': 'plan-backup-5678'}, {'api-key': 'plan-disabled-9999', weight: 0}, {'api-key': '   '}],
+  'ark-management-key-saved': true, 'ark-access-key-preview': '****1234', models: []};
+const normalized = vm.runInContext('(e => ({name: String(e.name), baseUrl: String(e["base-url"]), apiKeyEntries: e["api-key-entries"], ' + patch[1] + '}))(sample)', context);
+assert.equal(normalized.arkManagementKeySaved, true);
+assert.equal(normalized.arkAccessKeyPreview, '****1234');
+assert.deepEqual(local(normalized.arkProbeKeySlots), [{index: 0, label: 'API Key #1 · ****1234'}, {index: 1, label: 'API Key #2 · ****5678'}],
+  'probe slots must skip unusable keys and label the rest by slot and masked suffix');
+assert.deepEqual(local(normalized.arkModels), []);
+context.sample.protocol = 'openai-compatibility';
+delete context.sample['ark-management-key-saved']; delete context.sample['ark-access-key-preview'];
+const ordinary = vm.runInContext('(e => ({' + patch[1] + '}))(sample)', context);
+assert.equal(ordinary.arkManagementKeySaved, false); assert.equal(ordinary.arkAccessKeyPreview, undefined);
+assert.equal(ordinary.arkProbeKeySlots, undefined); assert.equal(ordinary.arkModels, undefined);
+
+const slots = keys => local(vm.runInContext('arkProbeKeySlots(' + JSON.stringify(keys) + ')', context));
+const plan = {id: 'openai-compatible-plan', raw: {providerID: 'openai-compatible-plan', name: 'plan', protocol: 'ark-agent-plan',
+  baseUrl: 'http://127.0.0.1:1/api/plan/v3', prefix: '', apiKeyEntries: [{'api-key': 'plan-key-1234'}, {'api-key': 'plan-backup-5678'}],
+  arkPrimaryKeySaved: true, arkManagementKeySaved: false, arkAccessKeyPreview: '', arkPlan: {'account-id': 'acct'},
+  arkProbeKeySlots: slots([{'api-key': 'plan-key-1234'}, {'api-key': 'plan-backup-5678'}]),
+  arkModels: [
+    {name: 'doubao-seedream-5.0-flash', alias: 'seed', operations: ['image-generation']},
+    {name: 'doubao-seedream-5.0-pro', operations: ['image-generation']},
+    {name: 'glm-5.4', alias: 'glm', operations: ['chat']},
+    {name: 'doubao-embedding-vision', alias: 'plan-text', operations: ['embeddings']},
+  ]}};
+const payg = {id: 'openai-compatible-vector', raw: {providerID: 'openai-compatible-vector', name: 'vector', protocol: 'ark-payg',
+  baseUrl: 'http://127.0.0.1:1/api/v3', prefix: 'vector', apiKeyEntries: [{'api-key': 'vector-key'}], arkPrimaryKeySaved: true,
+  arkManagementKeySaved: false, arkAccessKeyPreview: '', arkProbeKeySlots: slots([{'api-key': 'vector-key'}]),
+  arkModels: [{name: 'doubao-embedding-vision-251215', alias: 'text', operations: ['embeddings']},
+    {name: 'doubao-embedding-vision-251215', operations: ['multimodal-embeddings']}]}};
+context.resources = [plan, payg];
+context.provider = {id: plan.id, name: 'plan', kind: 'ark-agent-plan', billingUnit: 'AFP'};
+
+function walk(node) { if (!node || typeof node !== 'object') return []; return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)]; }
+const pure = new Set(['PanelSection', 'PanelNote', 'ArkQuotaWindows', 'QuotaCards', 'QuotaDetailCard', 'ArkCategoryPicker']);
+function expand(node) {
+  if (!node || typeof node !== 'object') return [];
+  if (typeof node.type === 'function' && pure.has(node.type.name)) return expand(node.type(node.props));
+  return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(expand)];
+}
+const mount = render => { hooks.length = 0; return () => { index = 0; return render(); }; };
+const byLabel = (tree, label) => walk(tree).find(n => n.type === 'label' && n.props.children[0] === label).props.children[1];
+const change = (node, value) => node.props.onChange({target: {value}});
+const first = node => node.props?.children?.[0];
+const options = node => walk(node).filter(n => n.type === 'option');
+const submit = tree => walk(tree).find(n => n.type === 'form').props.onSubmit({preventDefault(){}});
+const button = (tree, label) => walk(tree).find(n => n.type === 'button' && n.props.children[0] === label);
+const status = (tree, prefix) => walk(tree).find(n => n.props?.role === 'status' && typeof first(n) === 'string' && first(n).startsWith(prefix)).props.children[0];
+const renderListRoot = (family, filter = '') =>
+  mount(() => vm.runInContext('ArkResourceList({resources, family: ' + JSON.stringify(family) + ', filter: ' + JSON.stringify(filter) + '})', context))();
+const renderList = (family, filter = '') => {
+  const list = renderListRoot(family, filter);
+  return walk(list).filter(n => typeof n.type === 'function' && (n.type.name === 'ArkConnectionResources' || n.type.name === 'ArkConnectionCard'))
+    .map(node => ({id: node.props.resource.id, tree: mount(() => node.type(node.props))()}));
+};
+const shown = entries => entries.map(entry => entry.id);
+
+(async () => {
+// Toolbar exposes a dedicated Connections tab alongside model categories, matches OpenAI Compatible toolbar weight, and switches the action button.
+const toolbar = family => expand(mount(() => vm.runInContext('ArkResourceToolbar({family: ' + JSON.stringify(family) + ', onFamilyChange(){}, onAdd(){}})', context))());
+const allModelsTab = toolbar('').find(n => n.type === 'button' && n.props['data-ark-category'] === '');
+assert.equal(allModelsTab?.props.className, 'ark-category-btn', 'category tabs must use lightweight toolbar styling instead of heavy .btn');
+assert.ok(toolbar('').some(n => n.type === 'button' && n.props['data-ark-category'] === 'connections' && first(n) === '连接配置'),
+  'the toolbar must include a dedicated Connections tab');
+assert.ok(toolbar('').some(n => n.type === 'button' && n.props.children?.[1] === '添加模型'));
+assert.ok(toolbar('connections').some(n => n.type === 'button' && n.props.children?.[1] === '添加连接'));
+// Both Connections and model category tabs render unified OpenAI-Compatible-style tables without bold <strong> names or repeated headers.
+assert.ok(walk(renderListRoot('connections')).some(n => n.type === 'table' && n.props.className === 'ark-resource-table'));
+assert.ok(walk(renderListRoot('')).some(n => n.type === 'table' && n.props.className === 'ark-resource-table'));
+const connectionCards = renderList('connections');
+assert.deepEqual(shown(connectionCards), [plan.id, payg.id]);
+assert.ok(connectionCards.every(({tree}) => tree.type === 'tr' && walk(tree).some(n => n.type === 'span' && n.props.className === 'Sw-primaryName')),
+  'the Connections tab must render stock table rows with Sw.primaryName');
+assert.deepEqual(shown(renderList('')), [plan.id, payg.id]);
+assert.ok(renderList('').every(({tree}) => !walk(tree).some(n => n.type === 'strong' || n.props?.className === 'ark-connection-header')),
+  'model category tabs must use Sw.primaryName without bold <strong> or repeated connection headers');
+assert.deepEqual(shown(renderList('chat')), [plan.id]);
+assert.deepEqual(shown(renderList('embedding')), [plan.id, payg.id], 'both billing protocols serve embeddings');
+assert.deepEqual(shown(renderList('video')), [], 'an empty category must not render an empty connection header card');
+assert.ok(walk(renderListRoot('video')).some(n => n.type === 'div' && first(n) === '尚未配置此类模型，点击右上角「添加模型」即可默认使用已配置的连接添加。'),
+  'an empty category with a configured connection must explain that Add model reuses the saved connection');
+assert.deepEqual(shown(renderList('video', 'no-such-model')), [], 'a search that matches nothing still hides models');
+// The upstream ID is shown once: only when it differs from the public alias.
+const identities = walk(renderList('image')[0].tree).filter(n => String(n.props?.className || '').includes('ark-model-identity'));
+assert.equal(identities.length, 2);
+assert.equal(identities[0].props.children[0].props.className, 'Sw-primaryName');
+assert.equal(first(identities[0].props.children[1]), 'doubao-seedream-5.0-flash');
+assert.equal(identities[1].props.children[1], false, 'an identical upstream ID was rendered twice');
+// Rate readiness follows the operation: chat and plan embeddings read the per-model AFP tariff.
+statusData['/ark-upstreams/' + plan.id] = {state: 'unknown', observation: {}, allocations: {}, unknown_quota: 'allow',
+  rate: {afp_per_output: '60', valid_until: '2026-12-09T00:00:00Z'},
+  image_rates: {'doubao-seedream-5.0-pro': {afp_per_output: '150', valid_until: '2026-12-09T00:00:00Z'}},
+  chat_rates: {'glm-5.4': {input_afp_per_10k: '3.6', output_afp_per_10k: '3.6', valid_until: '2026-12-09T00:00:00Z'},
+    'doubao-embedding-vision': {input_afp_per_10k: '0.5', output_afp_per_10k: '0.5', valid_until: '2026-12-09T00:00:00Z'}}};
+const readiness = entry => expand(entry.tree).filter(n => n.props?.['data-ark-model-rate']).map(first);
+assert.deepEqual(readiness(renderList('chat')[0]), ['输入 3.6 / 输出 3.6 AFP / 万 Token · 核验有效期至 2026/12/09 00:00:00']);
+assert.deepEqual(readiness(renderList('embedding')[0]), ['输入 0.5 / 输出 0.5 AFP / 万 Token · 核验有效期至 2026/12/09 00:00:00'],
+  'a plan embedding model must show its AFP tariff');
+assert.deepEqual(readiness(renderList('image')[0]), ['60 AFP / 张 · 核验有效期至 2026/12/09 00:00:00', '150 AFP / 张 · 核验有效期至 2026/12/09 00:00:00'],
+  'each Seedream model must show its own verified rate');
+statusData['/ark-upstreams/' + payg.id] = {unit: 'CNY', allocations: {}, rate: {cny_per_million_text_tokens: '0.7', cny_per_million_image_tokens: '1.8'}};
+assert.deepEqual(readiness(renderList('embedding')[1]), ['文本 0.7 · 图片 1.8 CNY / 百万 Token', '文本 0.7 · 图片 1.8 CNY / 百万 Token']);
+
+// The Test sheet leads with inference, hides the credential selector for a single key, and keeps the catalog secondary.
+const probeView = (resource, modelIndex) => mount(() => {
+  const details = vm.runInContext('ArkModelDetails({resource: resources[' + resource + '], modelIndex: ' + modelIndex + '})', context);
+  return details.type(details.props);
+});
+const component = (tree, name) => walk(tree).find(n => typeof n.type === 'function' && n.type.name === name);
+const embeddingProbe = tree => component(tree, 'ArkTextEmbeddingProbe') ?? component(tree, 'ArkMultimodalEmbeddingProbe');
+let imageProbe = probeView(0, 0);
+let tree = imageProbe();
+const flat = walk(tree);
+const inferenceAt = flat.findIndex(n => n.props?.role === 'status' && first(n)?.startsWith('推理'));
+const catalogAt = flat.findIndex(n => n.props?.['data-ark-catalog']);
+assert.ok(inferenceAt >= 0 && catalogAt > inferenceAt, 'the catalog check must follow the inference test');
+assert.equal(flat[catalogAt].props.children[0].type, 'summary', 'the catalog must sit in a collapsible secondary area');
+assert.ok(first(flat[catalogAt].props.children[1])?.includes('目录 401 不代表模型不可用'), 'the plan catalog note is missing');
+assert.deepEqual(local(options(walk(tree).find(n => n.type === 'select' && n.props['data-ark-probe-key'])).map(first)),
+  ['API Key #1 · ****1234', 'API Key #2 · ****5678']);
+replies.catalog = {state: 'authentication_error', status: 401};
+await walk(tree).find(n => n.type === 'button' && n.props.children[0] === '查询目录').props.onClick();
+tree = imageProbe();
+assert.equal(status(tree, '目录'), '目录 · 鉴权失败 · HTTP 401');
+assert.equal(status(tree, '鉴权'), '鉴权 · 未核验', 'a plan catalog 401 must not report failed authentication');
+replies['image-generation'] = {state: 'authentication_error', status: 401};
+await component(tree, 'ArkImageProbe').props.run({prompt: 'x'});
+tree = imageProbe();
+assert.equal(status(tree, '鉴权'), '鉴权 · 鉴权失败', 'a failed inference probe must report failed authentication');
+assert.ok(writes.some(w => w.path === '/ark-upstreams/' + plan.id + '/image-generation' && w.body.key_index === 0 &&
+  w.body.model === 'doubao-seedream-5.0-flash' && w.body.model_alias === 'seed' && w.body.prompt === 'x'));
+tree = probeView(1, 0)();
+assert.ok(!walk(tree).some(n => n.type === 'select' && n.props['data-ark-probe-key']), 'a single saved key must not show a credential selector');
+assert.ok(!walk(tree).some(n => n.type === 'label' && n.props.children[0] === '测试凭据'));
+assert.equal(walk(tree).find(n => n.props?.['data-ark-catalog']).props.children[1], false, 'the plan catalog note leaked onto a PAYG connection');
+const paygEmbedding = embeddingProbe(tree).type(embeddingProbe(tree).props);
+const paygProbe = mount(() => paygEmbedding.type(paygEmbedding.props))();
+assert.ok(button(paygProbe, '测试向量（按 CNY 计费）'));
+tree = probeView(0, 3)();
+const planEmbedding = embeddingProbe(tree).type(embeddingProbe(tree).props);
+assert.equal(planEmbedding.props.protocol, 'ark-agent-plan');
+const planProbe = mount(() => planEmbedding.type(planEmbedding.props))();
+assert.ok(button(planProbe, '测试向量（消耗 AFP）'), 'a plan embedding probe must announce AFP billing');
+replies.chat = {state: 'available', status: 200, reply: '你好', usage: {prompt_tokens: 12, completion_tokens: 5, total_tokens: 17}};
+let chatModel = probeView(0, 2);
+tree = chatModel();
+assert.equal(component(tree, 'ArkChatProbe').props.protocol, 'ark-agent-plan');
+await component(tree, 'ArkChatProbe').props.run({prompt: '你好'});
+tree = chatModel();
+assert.ok(writes.some(w => w.path === '/ark-upstreams/' + plan.id + '/chat' && w.body.prompt === '你好' && w.body.model === 'glm-5.4' && w.body.model_alias === 'glm'));
+assert.deepEqual(local(component(tree, 'ArkChatProbe').props.result), replies.chat);
+// The chat probe component gates the billed call on a prompt and shows the reply and token usage.
+const chatRuns = [];
+let chatResult;
+const chatProbe = mount(() => vm.runInContext('ArkChatProbe', context)({disabled: false, protocol: 'ark-agent-plan', result: chatResult,
+  run: async body => {chatRuns.push(body); chatResult = replies.chat; return replies.chat;}}));
+tree = chatProbe();
+assert.equal(button(tree, '测试对话（消耗 AFP）').props.disabled, true, 'an empty prompt must not run a billed chat probe');
+change(walk(tree).find(n => n.type === 'input'), '你好');
+tree = chatProbe();
+await button(tree, '测试对话（消耗 AFP）').props.onClick();
+tree = chatProbe();
+assert.deepEqual(local(chatRuns), [{prompt: '你好'}]);
+assert.equal(status(tree, '回复'), '回复 · 你好');
+assert.equal(status(tree, '输入'), '输入 12 · 输出 5 Token');
+
+// The model form suggests official IDs, stays free of probes, and refuses duplicate alias and operation rows.
+writes.length = 0;
+const editor = props => mount(() => vm.runInContext('ArkUpstreamEditor(Object.assign(' + JSON.stringify(props) + ', {formId: "form", onSubmit}))', context));
+const upstream = () => walk(tree).find(n => n.props?.['data-ark-upstream-id']);
+const billing = () => walk(tree).find(n => n.props?.['data-ark-billing']);
+const quota = () => walk(tree).find(n => n.props?.['data-ark-unknown-quota']);
+const management = () => walk(tree).find(n => n.props?.['data-ark-management']);
+const picker = label => walk(tree).find(n => n.props?.['aria-label'] === label);
+const alert = () => first(walk(tree).find(n => n.props?.role === 'alert') ?? {}) ?? null;
+let addChat = editor({resources: [plan, payg], family: 'chat', modelIndex: -1});
+tree = addChat();
+assert.ok(upstream(), 'the chat category is missing');
+assert.equal(upstream().props.value, 'doubao-seed-2.1-pro');
+assert.equal(upstream().props.list, 'ark-upstream-model-suggestions');
+assert.equal(options(walk(tree).find(n => n.type === 'datalist')).length, 14);
+assert.equal(billing(), undefined, 'chat must not ask for a billing mode');
+assert.ok(!walk(tree).some(n => n.props?.['data-ark-model-probe']), 'the model form must not embed a test probe');
+assert.equal(picker('连接 · 套餐（AFP）').props.value, plan.id);
+await submit(tree);
+assert.equal(writes.at(-1).value.models.length, 5, 'adding a model must keep the saved rows');
+assert.deepEqual(local(writes.at(-1).value.models.at(-1)), {name: 'doubao-seed-2.1-pro', alias: '', operations: ['chat']});
+assert.equal(writes.at(-1).reused, plan.id);
+change(byLabel(tree, '公开别名'), 'glm'); tree = addChat();
+await submit(tree); tree = addChat();
+assert.equal(writes.length, 1, 'a duplicate alias and operation row was saved');
+assert.equal(alert(), '此连接已为相同操作发布相同的公开别名。');
+change(byLabel(tree, '公开别名'), 'seed'); tree = addChat();
+await submit(tree);
+assert.equal(writes.length, 2, 'an alias shared across different operations was rejected');
+assert.equal(writes.at(-1).value.models.at(-1).alias, 'seed');
+const editChat = editor({resource: plan, modelIndex: 2});
+tree = editChat();
+await submit(tree);
+assert.equal(writes.at(-1).value.models.length, 4, 'editing a row must treat its own alias as unique');
+
+// Embeddings exist for both billing protocols; the billing selector picks the descriptors and the default model.
+const addEmbedding = editor({resources: [plan, payg], family: 'embedding', modelIndex: -1});
+tree = addEmbedding();
+assert.equal(billing().props.value, 'ark-agent-plan', 'embeddings default to an existing plan connection');
+assert.equal(options(walk(tree).find(n => n.props?.['data-ark-operation'])).length, 2);
+assert.equal(upstream().props.value, 'doubao-embedding-vision');
+assert.equal(options(walk(tree).find(n => n.type === 'datalist')).length, 2);
+change(billing(), 'ark-payg'); tree = addEmbedding();
+assert.equal(upstream().props.value, 'doubao-embedding-vision-251215');
+assert.equal(picker('连接 · 按量（CNY）').props.value, payg.id);
+await submit(tree);
+assert.equal(writes.at(-1).value.models.length, 3);
+assert.deepEqual(local(writes.at(-1).value.models.at(-1)), {name: 'doubao-embedding-vision-251215', alias: '', operations: ['embeddings']});
+assert.equal(writes.at(-1).reused, payg.id, 'a PAYG embedding must join the PAYG connection');
+const paygOnly = editor({resources: [payg], family: 'embedding', modelIndex: -1});
+tree = paygOnly();
+assert.equal(billing().props.value, 'ark-payg', 'embeddings default to the only usable billing protocol');
+
+// Upstream quota settings are optional. A new plan connection defaults to allow and writes IAM keys with the displayed policy.
+const create = editor({resources: [], family: 'chat', modelIndex: -1});
+const beforeCreate = writes.length;
+tree = create();
+assert.ok(management(), 'a new plan connection must offer upstream quota settings');
+assert.ok(walk(management()).some(n => n.type === 'a' && n.props?.href === 'https://console.volcengine.com/iam/keymanage'),
+  'IAM guidance must link directly to Volcengine Console API Access Keys');
+assert.equal(quota().props.value, 'allow', 'without IAM keys the default policy is allow');
+change(byLabel(tree, '名称'), 'fresh'); change(byLabel(tree, 'API Key'), 'inference-key');
+change(walk(tree).find(n => n.props?.['data-ark-access-key']), 'AKIA0000000000001234'); tree = create();
+await submit(tree); tree = create();
+assert.equal(writes.length, beforeCreate, 'a half IAM credential pair was submitted');
+assert.equal(alert(), '请同时填写 IAM Access Key 和 Secret Key，或两者均留空。');
+change(walk(tree).find(n => n.props?.['data-ark-secret-key']), 'super-secret-sk'); tree = create();
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value['ark-plan']), {'access-key': 'AKIA0000000000001234', 'secret-key': 'super-secret-sk', 'unknown-quota': 'allow'});
+assert.equal(writes.at(-1).value.protocol, 'ark-agent-plan');
+assert.equal(writes.at(-1).value['api-key-entries'][0]['api-key'], 'inference-key');
+const paygCreate = editor({resources: [], family: 'embedding', modelIndex: -1});
+tree = paygCreate();
+change(billing(), 'ark-payg'); tree = paygCreate();
+assert.equal(management(), undefined, 'a PAYG connection must not offer Agent Plan quota settings');
+
+// Connection settings save only the edited management fields and never re-submit an untouched pair.
+writes.length = 0;
+const editConnection = editor({resource: plan});
+tree = editConnection();
+assert.equal(upstream(), undefined, 'connection settings must not show model fields');
+assert.ok(management());
+change(walk(tree).find(n => n.props?.['data-ark-access-key']), 'AKIA0000000000001234');
+change(walk(tree).find(n => n.props?.['data-ark-secret-key']), 'super-secret-sk'); tree = editConnection();
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'access-key': 'AKIA0000000000001234', 'secret-key': 'super-secret-sk', 'unknown-quota': 'allow'}});
+Object.assign(plan.raw, {arkManagementKeySaved: true, arkAccessKeyPreview: '****1234'}); plan.raw.arkPlan['unknown-quota'] = 'allow';
+const saved = editor({resource: plan});
+tree = saved();
+assert.equal(byLabel(tree, 'Access Key (AK)').props.value, '****1234', 'a saved IAM key must be shown masked');
+assert.ok(!walk(tree).some(n => n.props?.['data-ark-access-key']), 'a saved IAM key must not be an editable field');
+assert.equal(quota().props.value, 'allow');
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value), {}, 'an unchanged connection must not write management settings');
+await button(tree, '替换 IAM 密钥').props.onClick(); tree = saved();
+assert.ok(walk(tree).some(n => n.props?.['data-ark-access-key']), 'replacing must reveal the IAM inputs');
+await button(tree, '保留已保存的 IAM 密钥').props.onClick(); tree = saved();
+assert.ok(!walk(tree).some(n => n.props?.['data-ark-access-key']));
+await button(tree, '替换 IAM 密钥').props.onClick(); tree = saved();
+change(walk(tree).find(n => n.props?.['data-ark-access-key']), 'AKIA0000000000009999');
+change(walk(tree).find(n => n.props?.['data-ark-secret-key']), 'rotated-secret'); tree = saved();
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'access-key': 'AKIA0000000000009999', 'secret-key': 'rotated-secret'}});
+await button(tree, '清除 IAM 密钥').props.onClick(); tree = saved();
+assert.equal(quota().props.value, 'allow', 'an explicit policy survives clearing the keys');
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'clear-management-keys': true}});
+plan.raw.arkPlan['unknown-quota'] = '';
+const implicit = editor({resource: plan});
+tree = implicit();
+assert.equal(quota().props.value, 'deny', 'saved keys without an explicit policy default to deny');
+await button(tree, '清除 IAM 密钥').props.onClick(); tree = implicit();
+assert.equal(quota().props.value, 'allow', 'clearing the keys previews the allow fallback');
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'clear-management-keys': true, 'unknown-quota': 'allow'}});
+plan.raw.arkPlan = {'account-id': 'acct', 'access-key-env': 'ARK_AK', 'secret-key-env': 'ARK_SK', 'unknown-quota': 'deny'};
+Object.assign(plan.raw, {arkAccessKeyPreview: 'env:ARK_AK'});
+const clearEnv = editor({resource: plan});
+tree = clearEnv();
+assert.equal(byLabel(tree, 'Access Key (AK)').props.value, 'env:ARK_AK');
+assert.ok(!walk(tree).some(n => n.type === 'label' && String(n.props?.children?.[0] || '').includes('环境变量')),
+  'redundant env-var inputs must stay hidden from the connection editor UI');
+await button(tree, '清除 IAM 密钥').props.onClick(); tree = clearEnv();
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'clear-management-keys': true, 'access-key-env': '', 'secret-key-env': ''}});
+
+// Quotas and Allocations matches other providers (no Usage History toolbar link) and omits upstream quota cards/errors without IAM keys.
+statusData['/ark-upstreams/' + plan.id] = {state: 'unknown', observation: {}, allocations: {}, unknown_quota: 'allow',
+  management_credentials_configured: false,
+  latest_refresh: {state: 'failed', checked_at: '2026-12-07T10:08:05Z', error: 'Ark management AK/SK are unavailable'}};
+const quotaPage = mount(() => vm.runInContext('ArkQuotaPage({provider, connected: true, selection: {tenant: "", client: ""}, select(){}})', context));
+const refreshQuota = nodes => nodes.find(n => n.type === 'button' && n.props.children[0] === '刷新额度');
+const explains = nodes => nodes.some(n => n.type === 'p' && JSON.stringify(n.props?.children ?? []).includes('此连接未配置火山引擎 AK/SK'));
+let page = expand(quotaPage());
+assert.ok(!page.some(n => n.type === 'a' && String(n.props?.href || '').includes('/usage-history')),
+  'ArkQuotaPage must not render an extra Usage History button in its toolbar');
+assert.ok(page.some(n => n.type === 'a' && n.props?.href === 'https://console.volcengine.com/iam/keymanage'),
+  'ArkQuotaPage must link directly to Volcengine Console API Access Keys when AK/SK are absent');
+assert.equal(refreshQuota(page).props.disabled, true, 'without IAM keys the upstream refresh must stay disabled');
+assert.ok(explains(page), 'the quota page must explain local-allocation-only mode');
+assert.ok(!page.some(n => JSON.stringify(n.props?.children ?? []).includes('Ark management AK/SK are unavailable')),
+  'without IAM keys the quota page must not show a failed refresh banner');
+assert.ok(!page.some(n => n.props?.className === 'console-quota-cards'),
+  'without IAM keys the quota page must not show empty upstream quota cards');
+statusData['/ark-upstreams/' + plan.id].management_credentials_configured = true;
+page = expand(quotaPage());
+assert.equal(refreshQuota(page).props.disabled, false);
+assert.ok(!explains(page));
+assert.ok(page.some(n => n.props?.className === 'console-quota-cards'),
+  'with IAM keys the quota page must render the upstream quota cards');
+assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', context)), ['chat', 'image', 'embedding', 'video', 'audio']);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ark-workbench.cjs")
+	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(node, path).CombinedOutput(); err != nil {
+		t.Fatalf("Ark workbench interaction failed: %v\n%s", err, output)
 	}
 }

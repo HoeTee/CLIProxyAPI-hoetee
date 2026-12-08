@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 )
 
+var imageModels = []string{"doubao-seedream-5.0-flash", "doubao-seedream-5.0-pro", "doubao-seedream-5.5"}
+
+// SupportsImageModel reports whether a Seedream model is covered by the Agent Plan image tariff.
+func SupportsImageModel(model string) bool { return slices.Contains(imageModels, model) }
+
 func PrepareImage(raw []byte, model string) ([]byte, error) {
 	var payload map[string]json.RawMessage
-	if model != Model || json.Unmarshal(raw, &payload) != nil || payload == nil {
+	if !SupportsImageModel(model) || json.Unmarshal(raw, &payload) != nil || payload == nil {
 		return nil, errors.New("Ark requires a Seedream JSON image generation request")
 	}
 	var prompt string

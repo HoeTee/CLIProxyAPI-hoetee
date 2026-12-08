@@ -116,12 +116,12 @@ func (p OpenAICompatibility) validateOperations() error {
 			return err
 		}
 		for _, model := range p.Models {
-			if model.Name != arkplan.EmbeddingModel || model.Image || len(model.Operations) != 1 ||
+			if !arkplan.SupportsEmbeddingModel(arkplan.EmbeddingProtocol, model.Name) || model.Image || len(model.Operations) != 1 ||
 				!arkplan.IsEmbeddingOperation(string(model.Operations[0])) {
 				return fmt.Errorf("Ark PAYG requires %s with one embedding operation per row", arkplan.EmbeddingModel)
 			}
 		}
-		return nil
+		return p.validateUniqueArkOperations()
 	}
 	if p.ArkPAYG != nil {
 		return fmt.Errorf("ark-payg settings require the ark-payg protocol")
@@ -136,14 +136,19 @@ func (p OpenAICompatibility) validateOperations() error {
 		if err := p.ArkPlan.Validate(); err != nil {
 			return err
 		}
+		for _, model := range p.Models {
+			if len(model.Operations) != 1 {
+				return fmt.Errorf("Ark model %q requires exactly one operation per row", model.Name)
+			}
+			if op := string(model.Operations[0]); !arkplanModelSupportsOperation(model.Name, op) {
+				return fmt.Errorf("Ark model %q has unsupported operation %q", model.Name, op)
+			}
+		}
+		return p.validateUniqueArkOperations()
 	} else if p.ArkPlan != nil {
 		return fmt.Errorf("ark-plan requires the ark-agent-plan protocol")
 	}
 	for _, model := range p.Models {
-		if p.Protocol == arkplan.Protocol && len(model.Operations) == 1 &&
-			arkplan.SupportsAudioModel(model.Name, string(model.Operations[0])) {
-			continue
-		}
 		for _, op := range model.Operations {
 			switch op {
 			case OperationChat, OperationImageGeneration, OperationImageEdit:
@@ -155,15 +160,41 @@ func (p OpenAICompatibility) validateOperations() error {
 				return fmt.Errorf("model %q has unsupported operation %q", model.Name, op)
 			}
 		}
-		if p.Protocol == arkplan.Protocol {
-			if len(model.Operations) == 1 && model.Operations[0] == OperationVideoGeneration && arkplan.SupportsVideoModel(model.Name) {
-				continue
+	}
+	return nil
+}
+
+// arkplanModelSupportsOperation binds an Agent Plan upstream model to the operations of its modality.
+func arkplanModelSupportsOperation(model, operation string) bool {
+	switch operation {
+	case string(OperationChat):
+		return arkplan.SupportsChatModel(model)
+	case string(OperationImageGeneration):
+		return arkplan.SupportsImageModel(model)
+	case string(OperationEmbeddings), string(OperationMultimodalEmbeddings):
+		return arkplan.SupportsEmbeddingModel(arkplan.Protocol, model)
+	case string(OperationVideoGeneration):
+		return arkplan.SupportsVideoModel(model)
+	case string(OperationSpeech), string(OperationTranscription), string(OperationRealtimeAudio):
+		return arkplan.SupportsAudioModel(model, operation)
+	}
+	return false
+}
+
+// validateUniqueArkOperations keeps one public alias per operation inside an Ark connection.
+func (p OpenAICompatibility) validateUniqueArkOperations() error {
+	seen := map[[2]string]bool{}
+	for _, model := range p.Models {
+		alias := strings.TrimSpace(model.Alias)
+		if alias == "" {
+			alias = strings.TrimSpace(model.Name)
+		}
+		for _, op := range model.Operations {
+			key := [2]string{PublicModelName(p.Prefix, alias), string(op)}
+			if seen[key] {
+				return fmt.Errorf("Ark public model %q repeats operation %q", key[0], key[1])
 			}
-			if model.Name != arkplan.Model || !model.SupportsOperation(OperationImageGeneration) ||
-				model.SupportsOperation(OperationImageEdit) || model.SupportsOperation(OperationChat) ||
-				model.SupportsOperation(OperationVideoGeneration) {
-				return fmt.Errorf("Ark model %q requires a supported upstream model and operation", model.Name)
-			}
+			seen[key] = true
 		}
 	}
 	return nil

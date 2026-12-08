@@ -28,7 +28,7 @@ func (e arkStop) Unwrap() error       { return e.error }
 func (e arkStop) IsRequestStop() bool { return true }
 
 func arkOperationError() error {
-	return arkStop{&clienterror.GatewayError{Status: http.StatusBadRequest, Code: "model_operation_not_supported", Message: "Ark supports single URL image generation"}}
+	return arkStop{&clienterror.GatewayError{Status: http.StatusBadRequest, Code: "model_operation_not_supported", Message: "The operation is not supported by this Ark connection"}}
 }
 
 func (e *OpenAICompatExecutor) executeArkImage(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, entry *config.OpenAICompatibility) (resp cliproxyexecutor.Response, err error) {
@@ -62,7 +62,7 @@ func (e *OpenAICompatExecutor) executeArkImage(ctx context.Context, auth *clipro
 		AdmittedAt: at, DispatchAt: at, BillingAt: at, UpdatedAt: at,
 		Usage: &quotameter.Usage{Model: model, Mode: "image-generation"},
 	}
-	reservation, err := runtime.Admit(ctx, *entry.ArkPlan, b)
+	reservation, err := runtime.AdmitImage(ctx, *entry.ArkPlan, model, b)
 	if err != nil {
 		var gateway *clienterror.GatewayError
 		if errors.As(err, &gateway) {

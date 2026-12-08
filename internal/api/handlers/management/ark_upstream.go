@@ -28,7 +28,8 @@ func isArkProtocol(protocol string) bool {
 }
 
 func (h *Handler) bindNewArkConnection(c *gin.Context, entry *config.OpenAICompatibility) bool {
-	if !isArkProtocol(entry.Protocol) || entry.ArkPlan != nil || entry.ArkPAYG != nil {
+	// A create payload may carry management settings beside the server-owned account binding.
+	if !isArkProtocol(entry.Protocol) || entry.ArkPlan != nil && entry.ArkPlan.AccountID != "" || entry.ArkPAYG != nil {
 		return true
 	}
 	if len(entry.APIKeyEntries) == 0 || entry.APIKeyEntries[0].APIKey == "" {
@@ -51,9 +52,12 @@ func (h *Handler) bindNewArkConnection(c *gin.Context, entry *config.OpenAICompa
 	accountID := "ark-" + rand.Text()
 	if entry.Protocol == arkplan.EmbeddingProtocol {
 		entry.ArkPAYG = &arkplan.EmbeddingPAYGSettings{AccountID: accountID}
-	} else {
-		entry.ArkPlan = &arkplan.Settings{AccountID: accountID}
+		return true
 	}
+	if entry.ArkPlan == nil {
+		entry.ArkPlan = &arkplan.Settings{}
+	}
+	entry.ArkPlan.AccountID = accountID
 	return true
 }
 
@@ -125,20 +129,33 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 	runtime := cfg.ArkRuntime()
 	now := time.Now()
 	observation, state, latest := runtime.QuotaStatus(*entry.ArkPlan, now)
-	policy := entry.ArkPlan.UnknownQuota
-	if policy == "" {
-		policy = "deny"
-	}
 	status := gin.H{"provider": entry.ProviderKey(), "unit": arkplan.Unit, "state": state, "observation": observation,
 		"allocations": entry.ArkPlan.Allocations, "latest_refresh": latest, "disabled": entry.Disabled,
-		"unknown_quota": policy}
+		"unknown_quota":                     entry.ArkPlan.EffectiveUnknownQuota(),
+		"management_credentials_configured": entry.ArkPlan.HasManagementCredentials()}
 	if refresh != nil {
 		status["refresh"] = refresh
 	}
-	if runtime.RateAt != nil {
-		if rate, available := runtime.RateAt(now); available {
-			status["rate"] = rate
+	chatRates, imageRates := map[string]arkplan.ChatRate{}, map[string]arkplan.Rate{}
+	for _, model := range entry.Models {
+		if runtime.ChatRateAt != nil && slices.ContainsFunc(model.Operations, func(operation config.ModelOperation) bool {
+			return operation == config.OperationChat || arkplan.IsEmbeddingOperation(string(operation))
+		}) {
+			if _, listed := chatRates[model.Name]; !listed {
+				if rate, available := runtime.ChatRateAt(model.Name, now); available {
+					chatRates[model.Name] = rate
+				}
+			}
 		}
+		if slices.Contains(model.Operations, config.OperationImageGeneration) {
+			if rate, available := arkImageRateAt(runtime, model.Name, now); available {
+				imageRates[model.Name] = rate
+			}
+		}
+	}
+	status["chat_rates"], status["image_rates"] = chatRates, imageRates
+	if flash, available := arkImageRateAt(runtime, arkplan.Model, now); available {
+		status["rate"] = flash
 	}
 	if runtime.VideoRateAt != nil {
 		if rates, available := runtime.VideoRateAt(now); available {
@@ -153,6 +170,17 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 		status["latest_rate_check"] = store.Snapshot(arkplan.Protocol)
 	}
 	c.JSON(http.StatusOK, status)
+}
+
+// arkImageRateAt reads one Seedream model's rate through the per-model lookup, falling back to the legacy flash lookup.
+func arkImageRateAt(runtime *arkplan.Runtime, model string, at time.Time) (arkplan.Rate, bool) {
+	switch {
+	case runtime.ImageRateAt != nil:
+		return runtime.ImageRateAt(model, at)
+	case model == arkplan.Model && runtime.RateAt != nil:
+		return runtime.RateAt(at)
+	}
+	return arkplan.Rate{}, false
 }
 
 func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
@@ -188,6 +216,8 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
 		}
 		snapshot, err := store.Sync(ctx, entry.Protocol, helps.NewProxyAwareHTTPClient(ctx, cfg, nil, 0))
 		respondOfficialRateSync(c, snapshot, err)
+	case string(config.OperationChat):
+		h.probeArkChat(c, cfg, entry)
 	case arkplan.EmbeddingText, arkplan.EmbeddingMultimodal:
 		h.probeArkEmbedding(c, cfg, entry)
 	case arkplan.VideoOperation:
@@ -201,7 +231,7 @@ func (h *Handler) PostArkUpstreamOperation(c *gin.Context) {
 	}
 }
 
-// preserveArkAllocations keeps compatibility and raw YAML saves outside the allocation write path.
+// preserveArkAllocations keeps compatibility and raw YAML saves outside the allocation and IAM credential write path.
 func preserveArkAllocations(next, previous *config.Config) error {
 	previousEntries := make(map[string]config.OpenAICompatibility)
 	if previous != nil {
@@ -233,10 +263,77 @@ func preserveArkAllocations(next, previous *config.Config) error {
 		plan.Allocations = nil
 		if old.ArkPlan != nil {
 			plan.Allocations = maps.Clone(old.ArkPlan.Allocations)
+			// JSON omits the write-only IAM pair, so an absent pair keeps the saved credentials.
+			if plan.AccessKey == "" && plan.SecretKey == "" {
+				plan.AccessKey, plan.SecretKey = old.ArkPlan.AccessKey, old.ArkPlan.SecretKey
+			}
 		}
 		entry.ArkPlan = &plan
 	}
 	return nil
+}
+
+// arkPlanPatch carries the management settings that an ark-plan write may change.
+// The account binding and monthly allocations never travel through this patch.
+type arkPlanPatch struct {
+	AccessKey           *string `json:"access-key"`
+	SecretKey           *string `json:"secret-key"`
+	ClearManagementKeys *bool   `json:"clear-management-keys"`
+	AccessKeyEnv        *string `json:"access-key-env"`
+	SecretKeyEnv        *string `json:"secret-key-env"`
+	UnknownQuota        *string `json:"unknown-quota"`
+	SnapshotTTLSeconds  *int    `json:"snapshot-ttl-seconds"`
+}
+
+// decodeArkPlanPatch reads one ark-plan JSON object. Credentials are write-only.
+func decodeArkPlanPatch(raw json.RawMessage) (arkPlanPatch, error) {
+	var patch arkPlanPatch
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return patch, nil
+	}
+	err := json.Unmarshal(raw, &patch)
+	return patch, err
+}
+
+// applyArkPlanPatch merges management settings and reports whether the write explicitly replaces or clears the credentials.
+func applyArkPlanPatch(settings *arkplan.Settings, patch arkPlanPatch) (credentialsWritten bool) {
+	if patch.ClearManagementKeys != nil && *patch.ClearManagementKeys {
+		settings.AccessKey, settings.SecretKey = "", ""
+		credentialsWritten = true
+	}
+	if patch.AccessKey != nil {
+		settings.AccessKey = strings.TrimSpace(*patch.AccessKey)
+		credentialsWritten = true
+	}
+	if patch.SecretKey != nil {
+		settings.SecretKey = strings.TrimSpace(*patch.SecretKey)
+		credentialsWritten = true
+	}
+	if patch.AccessKeyEnv != nil {
+		settings.AccessKeyEnv = strings.TrimSpace(*patch.AccessKeyEnv)
+	}
+	if patch.SecretKeyEnv != nil {
+		settings.SecretKeyEnv = strings.TrimSpace(*patch.SecretKeyEnv)
+	}
+	if patch.UnknownQuota != nil {
+		settings.UnknownQuota = strings.TrimSpace(*patch.UnknownQuota)
+	}
+	if patch.SnapshotTTLSeconds != nil {
+		settings.SnapshotTTLSeconds = *patch.SnapshotTTLSeconds
+	}
+	return credentialsWritten
+}
+
+// keepArkCredentials preserves an explicit credential write or clear across routine preservation.
+// Preservation restores the saved pair whenever a JSON round trip omits it, so the
+// intended pair is reapplied to the prepared configuration before it is saved.
+func keepArkCredentials(next *config.Config, providerID, accessKey, secretKey string) {
+	for i := range next.OpenAICompatibility {
+		entry := &next.OpenAICompatibility[i]
+		if entry.ProviderKey() == providerID && entry.ArkPlan != nil {
+			entry.ArkPlan.AccessKey, entry.ArkPlan.SecretKey = accessKey, secretKey
+		}
+	}
 }
 
 func (h *Handler) PatchArkAllocation(c *gin.Context) {
@@ -321,20 +418,104 @@ func (h *Handler) saveArkAllocation(c *gin.Context, providerID, clientID string,
 	return snapshot, saved
 }
 
-func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
-	var input struct {
-		Model      string `json:"model"`
-		ModelAlias string `json:"model_alias"`
-		Prompt     string `json:"prompt"`
-		KeyIndex   int    `json:"key_index"`
+// arkProbeInput selects one saved inference credential and one configured model for a management probe.
+type arkProbeInput struct {
+	Model      string `json:"model"`
+	ModelAlias string `json:"model_alias"`
+	Prompt     string `json:"prompt"`
+	KeyIndex   int    `json:"key_index"`
+}
+
+// arkProbeClient returns a redirect-free client bound to the selected credential's proxy.
+func arkProbeClient(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility, keyIndex int) (*http.Client, string, bool) {
+	if keyIndex < 0 || keyIndex >= len(entry.APIKeyEntries) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved Ark credential"})
+		return nil, "", false
 	}
-	if c.ShouldBindJSON(&input) != nil || input.KeyIndex < 0 || input.KeyIndex >= len(entry.APIKeyEntries) {
+	key := entry.APIKeyEntries[keyIndex]
+	if key.APIKey == "" || (key.Weight != nil && *key.Weight <= 0) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Ark credential is unavailable"})
+		return nil, "", false
+	}
+	client := helps.NewProxyAwareHTTPClient(c.Request.Context(), cfg, &coreauth.Auth{ProxyURL: key.ProxyURL}, 0)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client, key.APIKey, true
+}
+
+func (h *Handler) probeArkChat(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
+	var input arkProbeInput
+	if c.ShouldBindJSON(&input) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved Ark credential"})
 		return
 	}
-	key := entry.APIKeyEntries[input.KeyIndex]
-	if key.APIKey == "" || (key.Weight != nil && *key.Weight <= 0) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Ark credential is unavailable"})
+	client, key, ok := arkProbeClient(c, cfg, entry, input.KeyIndex)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(input.Prompt) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide a test prompt"})
+		return
+	}
+	if !checkArkProbeModel(c, entry, input.Model, input.ModelAlias, config.OperationChat, false) {
+		return
+	}
+	body, err := json.Marshal(map[string]any{
+		"model": input.Model, "messages": []map[string]string{{"role": "user", "content": input.Prompt}},
+		"max_tokens": 32, "stream": false,
+	})
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not construct Ark request"})
+		return
+	}
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, strings.TrimRight(entry.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not construct Ark request"})
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	req.GetBody = nil
+	resp, err := client.Do(req)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{"state": "network_error"})
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	state := "upstream_error"
+	result := gin.H{"status": resp.StatusCode}
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		state = "authentication_error"
+	case http.StatusTooManyRequests:
+		state = "quota_error"
+	case http.StatusOK:
+		const maxProbe = 1 << 20
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbe+1))
+		state = "invalid_response"
+		if readErr == nil && len(raw) <= maxProbe {
+			parsed := gjson.ParseBytes(raw)
+			if reply := parsed.Get("choices.0.message.content"); reply.Exists() {
+				state = "available"
+				result["reply"] = reply.String()
+				if parsed.Get("usage.prompt_tokens").Exists() && parsed.Get("usage.completion_tokens").Exists() {
+					result["usage"] = gin.H{"prompt_tokens": parsed.Get("usage.prompt_tokens").Int(),
+						"completion_tokens": parsed.Get("usage.completion_tokens").Int(), "total_tokens": parsed.Get("usage.total_tokens").Int()}
+				}
+			}
+		}
+	}
+	result["state"] = state
+	c.JSON(http.StatusOK, result)
+}
+
+func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *config.OpenAICompatibility) {
+	var input arkProbeInput
+	if c.ShouldBindJSON(&input) != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "select a saved Ark credential"})
+		return
+	}
+	client, key, ok := arkProbeClient(c, cfg, entry, input.KeyIndex)
+	if !ok {
 		return
 	}
 	method, path := http.MethodGet, "/models"
@@ -358,11 +539,9 @@ func (h *Handler) probeArkUpstream(c *gin.Context, cfg *config.Config, entry *co
 		c.JSON(http.StatusBadRequest, gin.H{"error": "could not construct Ark request"})
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+key.APIKey)
+	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	req.GetBody = nil
-	client := helps.NewProxyAwareHTTPClient(ctx, cfg, &coreauth.Auth{ProxyURL: key.ProxyURL}, 0)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"state": "network_error"})

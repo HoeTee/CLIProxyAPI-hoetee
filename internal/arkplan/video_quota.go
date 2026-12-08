@@ -23,7 +23,7 @@ func (r *Runtime) VideoReservation(s Settings, b quotameter.AttemptSnapshot, rat
 	b.ContractVersion, b.Unit, b.AccountID = quotameter.ContractVersion, Unit, s.AccountID
 	b.AttemptID = rand.Text()
 	b.State, b.Reason, b.Reserved = "pending", "ark_video_unobserved", amount
-	if !verified {
+	if !verified && s.HasManagementCredentials() {
 		b.Reason = "ark_plan_unverified"
 	}
 	rates.DispatchAt = b.DispatchAt
@@ -40,7 +40,7 @@ func (r *Runtime) visualQuotaReservation(s Settings, client string, at time.Time
 	o := r.Observation(s)
 	verified := o.identityVerified(at, s.ttl())
 	if o.PlanStatus != "" && !verified && at.Before(o.CollectedAt.Add(s.ttl())) {
-		return Reservation{}, false, unavailable("ark_plan_inactive", "Ark management did not verify an active personal Large plan")
+		return Reservation{}, false, unavailable("ark_plan_inactive", "Ark management did not verify an active personal Agent Plan")
 	}
 	reservation := Reservation{ObservedAt: o.CollectedAt, MonthlyAllocation: &allocation}
 	shanghai := time.FixedZone("Asia/Shanghai", 8*60*60)
@@ -53,7 +53,7 @@ func (r *Runtime) visualQuotaReservation(s Settings, client string, at time.Time
 	}{{"daily", o.Daily}, {"monthly", o.Monthly}} {
 		w := item.window
 		if !verified || !w.valid(at) {
-			if s.UnknownQuota != "allow" {
+			if s.EffectiveUnknownQuota() != "allow" {
 				return Reservation{}, false, unavailable("ark_quota_unknown", "Ark daily or monthly AFP quota is missing or stale")
 			}
 			continue

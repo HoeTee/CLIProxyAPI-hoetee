@@ -44,11 +44,15 @@ type openAICompatibilityAPIKeyWithAuthIndex struct {
 	AuthIndex string `json:"auth-index,omitempty"`
 }
 
+// openAICompatibilityWithAuthIndex is the management view of one provider connection.
+// Ark IAM credentials are write-only: readers only learn whether a pair is saved and see a masked access key.
 type openAICompatibilityWithAuthIndex struct {
 	ProviderID            string                                   `json:"provider-id"`
 	Protocol              string                                   `json:"protocol,omitempty"`
 	ArkPAYG               *arkplan.EmbeddingPAYGSettings           `json:"ark-payg,omitempty"`
 	ArkPlan               *arkplan.Settings                        `json:"ark-plan,omitempty"`
+	ArkManagementKeySaved bool                                     `json:"ark-management-key-saved,omitempty"`
+	ArkAccessKeyPreview   string                                   `json:"ark-access-key-preview,omitempty"`
 	Name                  string                                   `json:"name"`
 	Priority              int                                      `json:"priority,omitempty"`
 	Disabled              bool                                     `json:"disabled"`
@@ -62,6 +66,23 @@ type openAICompatibilityWithAuthIndex struct {
 	RequestRetry          *int                                     `json:"request-retry,omitempty"`
 	RequestScopedErrors   []config.RequestScopedErrorRule          `json:"request-scoped-errors,omitempty"`
 	AuthIndex             string                                   `json:"auth-index,omitempty"`
+}
+
+// arkAccessKeyPreview masks a saved IAM access key to its last four characters or names its environment reference.
+func arkAccessKeyPreview(settings *arkplan.Settings) string {
+	if settings == nil {
+		return ""
+	}
+	if key := strings.TrimSpace(settings.AccessKey); key != "" {
+		if len(key) <= 4 {
+			return "****"
+		}
+		return "****" + key[len(key)-4:]
+	}
+	if env := strings.TrimSpace(settings.AccessKeyEnv); env != "" {
+		return "env:" + env
+	}
+	return ""
 }
 
 func (h *Handler) liveAuthIndexByID() map[string]string {
@@ -360,6 +381,8 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			RequestRetry:          entry.RequestRetry,
 			RequestScopedErrors:   entry.RequestScopedErrors,
 			AuthIndex:             "",
+			ArkManagementKeySaved: entry.ArkPlan != nil && entry.ArkPlan.HasManagementCredentials(),
+			ArkAccessKeyPreview:   arkAccessKeyPreview(entry.ArkPlan),
 		}
 		if len(entry.APIKeyEntries) == 0 {
 			id, _ := idGen.Next(idKind, entry.BaseURL)

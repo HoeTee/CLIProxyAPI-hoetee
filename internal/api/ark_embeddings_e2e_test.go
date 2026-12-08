@@ -245,6 +245,15 @@ openai-compatibility:
 		}
 	})
 	apply(cfg)
+	// A fresh store serves the built-in verified PAYG tariff. The fixture withdraws it to exercise the admission failure.
+	var embeddingRateMissing atomic.Bool
+	bootstrapEmbeddingRate := server.arkRuntime.EmbeddingRateAt
+	server.arkRuntime.EmbeddingRateAt = func(at time.Time) (arkplan.EmbeddingRate, bool) {
+		if embeddingRateMissing.Load() || bootstrapEmbeddingRate == nil {
+			return arkplan.EmbeddingRate{}, false
+		}
+		return bootstrapEmbeddingRate(at)
+	}
 	rates, err := os.ReadFile(filepath.Join("..", "..", "test", "fixtures", "ark_embeddings", "pricing.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +306,9 @@ openai-compatibility:
 	has(get(settings, admin), 200, `"unit":"CNY"`)
 	has(get(management+"/ark-upstreams/"+planProvider, admin), 200, `"unit":"AFP"`)
 	has(get(management+"/provider-overview", admin), 200, `"unit":"CNY"`)
+	// The built-in tariff is published before any sync, so a new PAYG connection never waits for a rate catalog.
+	has(get(settings, admin), 200, `"model":"`+arkplan.EmbeddingModel+`","cny_per_million_text_tokens":"0.7","cny_per_million_image_tokens":"1.8"`)
+	has(get(settings, admin), 200, `"version":"bootstrap-`)
 	inventory := get("/v1/models", user)
 	has(inventory, 200, `"id":"vector-text"`)
 	has(inventory, 200, `"id":"vector-joint"`)
@@ -315,7 +327,9 @@ openai-compatibility:
 	allocation := settings + "/allocations/vector-user"
 	has(text(user, `"alpha"`), 403, "ark_allocation_missing")
 	has(patch(allocation, `{"expected_allocation":null,"allocation":"0"}`), 200, `"allocation":"0"`)
+	embeddingRateMissing.Store(true)
 	has(text(user, `"alpha"`), 503, "ark_rate_unavailable")
+	embeddingRateMissing.Store(false)
 	has(post(settings+"/sync-official-rates", admin, "{}"), 200, `"synced":true`)
 	malformedRate = true
 	has(post(settings+"/sync-official-rates", admin, "{}"), 200, `"synced":false`)
@@ -328,7 +342,8 @@ openai-compatibility:
 	has(post(textRoute, user, `{"model":"vector-joint","input":"alpha"}`), 400, "model_operation_not_supported")
 	has(post(jointRoute, user, `{"model":"vector-text","input":[{"type":"text","text":"alpha"}]}`), 400, "model_operation_not_supported")
 	has(post(textRoute, user, `{"model":"plan-image","input":"alpha"}`), 400, "")
-	has(post(management+"/ark-upstreams/"+planProvider+"/embeddings", admin, `{"model":"x","input":"alpha"}`), 400, "require a PAYG connection")
+	// An Agent Plan connection passes the connection check and is then validated against its own saved model operation.
+	has(post(management+"/ark-upstreams/"+planProvider+"/embeddings", admin, `{"model":"x","input":"alpha"}`), 400, "select a saved model operation")
 	has(post("/v1/chat/completions", user, `{"model":"vector-text","messages":[{"role":"user","content":"alpha"}]}`), 400, "model_operation_not_supported")
 	has(post(textRoute, user, `{"model":"vector-text","dimensions":768,"input":"alpha"}`), 400, "dimensions")
 	has(post(textRoute, user, `{"model":"vector-text","encoding_format":"null","input":"alpha"}`), 400, "encoding_format")

@@ -1,7 +1,7 @@
 const arkAudioOperations = [
-  {id: "speech", label: () => arkText("Speech synthesis", "语音合成"), model: "doubao-seed-tts-2.0", Probe: ArkSpeechProbe},
-  {id: "transcription", label: () => arkText("File transcription", "文件转写"), model: "doubao-seed-asr-2.0", Probe: ArkTranscriptionProbe},
-  {id: "realtime-audio", label: () => arkText("Realtime transcription", "实时转写"), model: "doubao-seed-asr-2.0", Probe: ArkTranscriptionProbe},
+  {id: "speech", label: () => arkText("Speech synthesis", "语音合成"), model: "doubao-seed-tts-2.0", models: ["doubao-seed-tts-2.0"], Probe: ArkSpeechProbe},
+  {id: "transcription", label: () => arkText("File transcription", "文件转写"), model: "doubao-seed-asr-2.0", models: ["doubao-seed-asr-2.0"], Probe: ArkTranscriptionProbe},
+  {id: "realtime-audio", label: () => arkText("Realtime transcription", "实时转写"), model: "doubao-seed-asr-2.0", models: ["doubao-seed-asr-2.0"], Probe: ArkTranscriptionProbe},
 ].map(operation => ({...operation, family: "audio", familyLabel: () => arkText("Audio", "语音")}));
 
 function arkAudioRateText(rate, model) {

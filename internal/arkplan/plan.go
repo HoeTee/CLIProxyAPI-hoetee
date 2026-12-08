@@ -22,8 +22,12 @@ const (
 	Unit     = "AFP"
 )
 
+// Settings binds one Agent Plan connection. Direct IAM credentials are optional and write-only:
+// YAML persists them while management JSON never echoes them.
 type Settings struct {
 	AccountID          string                       `yaml:"account-id" json:"account-id"`
+	AccessKey          string                       `yaml:"access-key,omitempty" json:"-"`
+	SecretKey          string                       `yaml:"secret-key,omitempty" json:"-"`
 	AccessKeyEnv       string                       `yaml:"access-key-env,omitempty" json:"access-key-env,omitempty"`
 	SecretKeyEnv       string                       `yaml:"secret-key-env,omitempty" json:"secret-key-env,omitempty"`
 	UnknownQuota       string                       `yaml:"unknown-quota,omitempty" json:"unknown-quota,omitempty"`
@@ -37,6 +41,11 @@ var envName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 func (s Settings) Validate() error {
 	if !bindingName.MatchString(s.AccountID) {
 		return errors.New("Ark requires a stable account-id")
+	}
+	if s.AccessKey != "" || s.SecretKey != "" {
+		if strings.TrimSpace(s.AccessKey) == "" || strings.TrimSpace(s.SecretKey) == "" {
+			return errors.New("Ark direct management credentials require both access-key and secret-key")
+		}
 	}
 	if s.AccessKeyEnv != "" || s.SecretKeyEnv != "" {
 		if !envName.MatchString(s.AccessKeyEnv) || !envName.MatchString(s.SecretKeyEnv) || s.AccessKeyEnv == s.SecretKeyEnv {
@@ -55,6 +64,23 @@ func (s Settings) Validate() error {
 		}
 	}
 	return nil
+}
+
+// HasManagementCredentials reports whether IAM credentials are configured by value or by environment reference.
+func (s Settings) HasManagementCredentials() bool {
+	return strings.TrimSpace(s.AccessKey) != "" && strings.TrimSpace(s.SecretKey) != "" ||
+		strings.TrimSpace(s.AccessKeyEnv) != "" && strings.TrimSpace(s.SecretKeyEnv) != ""
+}
+
+// EffectiveUnknownQuota keeps upstream quota protection opt-in while no management credential can observe it.
+func (s Settings) EffectiveUnknownQuota() string {
+	if s.UnknownQuota != "" {
+		return s.UnknownQuota
+	}
+	if !s.HasManagementCredentials() {
+		return "allow"
+	}
+	return "deny"
 }
 
 func (s Settings) ttl() time.Duration {
@@ -96,8 +122,17 @@ type Observation struct {
 	LastError   string    `json:"last_error,omitempty"`
 }
 
+// IsPersonalPlanTier reports whether a tier belongs to the personal Agent Plan family.
+func IsPersonalPlanTier(tier string) bool {
+	switch tier {
+	case "Small", "Medium", "Large", "Max":
+		return true
+	}
+	return false
+}
+
 func (o Observation) identityVerified(at time.Time, ttl time.Duration) bool {
-	return o.Tier == "Large" && o.PlanStatus == "Running" && at.Before(o.PlanEndsAt) &&
+	return IsPersonalPlanTier(o.Tier) && o.PlanStatus == "Running" && at.Before(o.PlanEndsAt) &&
 		!o.CollectedAt.IsZero() && at.Before(o.CollectedAt.Add(ttl))
 }
 
@@ -125,6 +160,8 @@ type Ledger interface {
 type Runtime struct {
 	Ledger          Ledger
 	RateAt          func(time.Time) (Rate, bool)
+	ImageRateAt     func(string, time.Time) (Rate, bool)
+	ChatRateAt      func(string, time.Time) (ChatRate, bool)
 	EmbeddingRateAt func(time.Time) (EmbeddingRate, bool)
 	VideoRateAt     func(time.Time) (VideoRates, bool)
 	AudioRateAt     func(string, time.Time) (AudioRate, bool)
@@ -134,8 +171,12 @@ type Runtime struct {
 	refreshWake  chan struct{}
 }
 
+// credentials prefers direct IAM keys and falls back to the configured environment references.
 func credentials(s Settings) (ak, sk string, key [32]byte) {
-	ak, sk = strings.TrimSpace(os.Getenv(s.AccessKeyEnv)), strings.TrimSpace(os.Getenv(s.SecretKeyEnv))
+	ak, sk = strings.TrimSpace(s.AccessKey), strings.TrimSpace(s.SecretKey)
+	if ak == "" || sk == "" {
+		ak, sk = strings.TrimSpace(os.Getenv(s.AccessKeyEnv)), strings.TrimSpace(os.Getenv(s.SecretKeyEnv))
+	}
 	return ak, sk, sha256.Sum256([]byte(s.AccountID + "\x00" + ak + "\x00" + sk))
 }
 
@@ -174,7 +215,7 @@ func (r *Runtime) QuotaStatus(s Settings, at time.Time) (Observation, string, Re
 		return o, "unknown", latest
 	case !at.Before(o.CollectedAt.Add(s.ttl())) || !at.Before(o.PlanEndsAt):
 		return o, "stale", latest
-	case o.Tier != "Large" || o.PlanStatus != "Running":
+	case !IsPersonalPlanTier(o.Tier) || o.PlanStatus != "Running":
 		return o, "inactive", latest
 	case o.Daily.valid(at) && o.Monthly.valid(at):
 		return o, "fresh", latest
@@ -190,12 +231,23 @@ func (w *Window) expired(at time.Time) bool {
 }
 
 func (r *Runtime) Admit(ctx context.Context, s Settings, b quotameter.AttemptSnapshot) (Reservation, error) {
+	return r.AdmitImage(ctx, s, Model, b)
+}
+
+// AdmitImage reserves the verified per-image AFP rate of the requested Seedream model.
+func (r *Runtime) AdmitImage(ctx context.Context, s Settings, model string, b quotameter.AttemptSnapshot) (Reservation, error) {
 	return r.AdmitQuoted(ctx, s, b, func() (quotameter.Amount, quotameter.Rates, error) {
-		if r.RateAt != nil {
-			if rate, ok := r.RateAt(b.DispatchAt); ok {
-				return rate.PerOutput, quotameter.Rates{Provider: Protocol, Version: rate.Version, Source: rate.Source, DispatchAt: b.DispatchAt,
-					ToolRates: map[string]string{"output_image": rate.PerOutput.String()}}, nil
-			}
+		var rate Rate
+		var ok bool
+		switch {
+		case r.ImageRateAt != nil:
+			rate, ok = r.ImageRateAt(model, b.DispatchAt)
+		case model == Model && r.RateAt != nil:
+			rate, ok = r.RateAt(b.DispatchAt)
+		}
+		if ok {
+			return rate.PerOutput, quotameter.Rates{Provider: Protocol, Version: rate.Version, Source: rate.Source, DispatchAt: b.DispatchAt,
+				ToolRates: map[string]string{"output_image": rate.PerOutput.String()}}, nil
 		}
 		return 0, quotameter.Rates{}, unavailable("ark_rate_unavailable", "No verified Seedream AFP rate is available")
 	})
@@ -223,7 +275,7 @@ func (r *Runtime) AdmitQuoted(ctx context.Context, s Settings, b quotameter.Atte
 	b.ContractVersion, b.Unit, b.AccountID = quotameter.ContractVersion, Unit, s.AccountID
 	b.AttemptID = rand.Text()
 	b.State, b.Reason, b.Reserved = "pending", "ark_output_unobserved", amount
-	if !verified {
+	if !verified && s.HasManagementCredentials() {
 		b.Reason = "ark_plan_unverified"
 	}
 	b.Policy.Rates = rates

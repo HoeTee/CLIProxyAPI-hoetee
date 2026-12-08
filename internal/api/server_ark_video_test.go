@@ -210,6 +210,8 @@ openai-compatibility:
 `
 	var videoRateSource atomic.Value
 	videoRateSource.Store(rateDocument)
+	// A fresh store serves the built-in video tariff. The fixture withdraws it to exercise the admission failure.
+	var videoRateMissing atomic.Bool
 	quota := &arkQuotaTransport{}
 	transport := arkFixtureTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "ark.volcengine.com" {
@@ -261,6 +263,13 @@ openai-compatibility:
 				apply(next)
 				applied <- struct{}{}
 			}))
+		bootstrapVideoRates := server.arkRuntime.VideoRateAt
+		server.arkRuntime.VideoRateAt = func(at time.Time) (arkplan.VideoRates, bool) {
+			if videoRateMissing.Load() || bootstrapVideoRates == nil {
+				return arkplan.VideoRates{}, false
+			}
+			return bootstrapVideoRates(at)
+		}
 		apply(cfg)
 		// Only upstream rate and quota reads use the controlled transport.
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -327,7 +336,11 @@ openai-compatibility:
 		}
 		return fmt.Sprintf(`{"model":%q,"resolution":"480p","duration":4,"content":[{"type":"text","text":%q}%s]}`, alias, prompt, media)
 	}
+	// The built-in tariff is published before any sync; withdrawing it proves admission still fails closed.
+	expect("GET", ark, admin, "", "", 200, `"version":"bootstrap-`)
+	videoRateMissing.Store(true)
 	expect("POST", route, owner, "unquoted", payload("unquoted", false), 503, "ark_rate_unavailable")
+	videoRateMissing.Store(false)
 	expect("POST", ark+"/sync-official-rates", admin, "", "{}", 200, "")
 	expect("GET", ark, admin, "", "", 200, "official-video-")
 	expect("POST", route, owner, "", payload("bad key", false), 400, "ark_video_idempotency_key_required")

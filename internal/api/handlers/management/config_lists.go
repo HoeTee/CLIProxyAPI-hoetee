@@ -852,8 +852,13 @@ func (h *Handler) GetOpenAICompat(c *gin.Context) {
 }
 
 func (h *Handler) PostOpenAICompat(c *gin.Context) {
+	data, err := c.GetRawData()
+	if err != nil {
+		c.JSON(400, gin.H{"error": "failed to read body"})
+		return
+	}
 	var entry config.OpenAICompatibility
-	if c.ShouldBindJSON(&entry) != nil || strings.TrimSpace(entry.BaseURL) == "" {
+	if json.Unmarshal(data, &entry) != nil || strings.TrimSpace(entry.BaseURL) == "" {
 		c.JSON(400, gin.H{"error": "a provider base URL is required"})
 		return
 	}
@@ -867,6 +872,19 @@ func (h *Handler) PostOpenAICompat(c *gin.Context) {
 	defer h.mu.Unlock()
 	if !h.bindNewArkConnection(c, &entry) {
 		return
+	}
+	if entry.ArkPlan != nil {
+		// The entry decoder drops write-only credentials, so the management fields are read once more.
+		var wrapper struct {
+			ArkPlan json.RawMessage `json:"ark-plan"`
+		}
+		_ = json.Unmarshal(data, &wrapper)
+		patch, errPatch := decodeArkPlanPatch(wrapper.ArkPlan)
+		if errPatch != nil {
+			c.JSON(400, gin.H{"error": "invalid ark-plan settings"})
+			return
+		}
+		applyArkPlanPatch(entry.ArkPlan, patch)
 	}
 	h.persistOpenAICompatibilityLocked(c, append(slices.Clone(h.cfg.OpenAICompatibility), entry))
 }
@@ -984,13 +1002,28 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		}
 		entry.ArkPAYG = settings
 	}
-	if body.Value.ArkPlan != nil {
-		var plan *arkplan.Settings
-		if err := json.Unmarshal(body.Value.ArkPlan, &plan); err != nil {
-			c.JSON(400, gin.H{"error": "invalid ark-plan settings"})
-			return
+	var keepCredentials func(next *config.Config)
+	if raw := body.Value.ArkPlan; raw != nil {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			entry.ArkPlan = nil
+		} else {
+			patch, errPatch := decodeArkPlanPatch(raw)
+			if errPatch != nil {
+				c.JSON(400, gin.H{"error": "invalid ark-plan settings"})
+				return
+			}
+			// Merge into a copy so a rejected save never changes the live settings.
+			plan := arkplan.Settings{}
+			if entry.ArkPlan != nil {
+				plan = *entry.ArkPlan
+			}
+			entry.ArkPlan = &plan
+			if applyArkPlanPatch(&plan, patch) {
+				// Routine preservation restores the saved IAM pair that JSON omits, so an explicit write or clear is reapplied after it.
+				accessKey, secretKey, providerID := plan.AccessKey, plan.SecretKey, entry.ProviderKey()
+				keepCredentials = func(next *config.Config) { keepArkCredentials(next, providerID, accessKey, secretKey) }
+			}
 		}
-		entry.ArkPlan = plan
 	}
 	entry.ProviderID = entry.ProviderKey()
 	entry.APIKeyEntries = slices.Clone(entry.APIKeyEntries)
@@ -1065,6 +1098,9 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		}
 		previous := h.cfg
 		if next := h.prepareOpenAICompatibilityLocked(c, entries); next != nil {
+			if !adjustOpenAICompatibility(c, next, keepCredentials) {
+				return
+			}
 			h.cfg = next
 			var saved bool
 			modelSave, saved = h.saveConfigAndSnapshotLocked(c)
@@ -1074,7 +1110,7 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		}
 		return
 	}
-	h.persistOpenAICompatibilityLocked(c, entries)
+	h.persistOpenAICompatibilityLockedWith(c, entries, keepCredentials)
 }
 
 func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
@@ -1115,9 +1151,18 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 }
 
 func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) {
+	h.persistOpenAICompatibilityLockedWith(c, entries, nil)
+}
+
+// persistOpenAICompatibilityLockedWith saves a provider list and lets an explicit
+// management write run after routine Ark preservation has restored saved settings.
+func (h *Handler) persistOpenAICompatibilityLockedWith(c *gin.Context, entries []config.OpenAICompatibility, adjust func(next *config.Config)) {
 	previous := h.cfg
 	next := h.prepareOpenAICompatibilityLocked(c, entries)
 	if next == nil {
+		return
+	}
+	if !adjustOpenAICompatibility(c, next, adjust) {
 		return
 	}
 	h.cfg = next
@@ -1126,6 +1171,19 @@ func (h *Handler) persistOpenAICompatibilityLocked(c *gin.Context, entries []con
 		previous.Plugins = next.Plugins
 	}
 	h.cfg = previous
+}
+
+// adjustOpenAICompatibility applies an explicit post-preservation change and revalidates the configuration.
+func adjustOpenAICompatibility(c *gin.Context, next *config.Config, adjust func(next *config.Config)) bool {
+	if adjust == nil {
+		return true
+	}
+	adjust(next)
+	if errNames := next.ValidateOpenAICompatibilityNames(); errNames != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errNames.Error()})
+		return false
+	}
+	return true
 }
 
 func (h *Handler) prepareOpenAICompatibilityLocked(c *gin.Context, entries []config.OpenAICompatibility) *config.Config {

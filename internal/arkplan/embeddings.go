@@ -20,6 +20,7 @@ const (
 	EmbeddingProtocol   = "ark-payg"
 	EmbeddingUnit       = "CNY"
 	EmbeddingModel      = "doubao-embedding-vision-251215"
+	PlanEmbeddingModel  = "doubao-embedding-vision"
 	EmbeddingText       = "embeddings"
 	EmbeddingMultimodal = "multimodal-embeddings"
 	EmbeddingPath       = "/embeddings/multimodal"
@@ -29,6 +30,17 @@ const (
 	maxEmbeddingBatch   = 64
 	maxEmbeddingTokens  = 128 * 1024
 )
+
+// SupportsEmbeddingModel reports whether an embedding model ID belongs to the billing protocol's endpoint.
+func SupportsEmbeddingModel(protocol, model string) bool {
+	switch protocol {
+	case EmbeddingProtocol:
+		return model == EmbeddingModel || model == PlanEmbeddingModel
+	case Protocol:
+		return model == PlanEmbeddingModel || model == EmbeddingModel
+	}
+	return false
+}
 
 func IsEmbeddingOperation(operation string) bool {
 	return operation == EmbeddingText || operation == EmbeddingMultimodal
@@ -157,17 +169,27 @@ func (r EmbeddingRequest) Count() int     { return len(r.inputs) }
 func (r EmbeddingRequest) Dimension() int { return r.dimensions }
 
 func (r EmbeddingRequest) Upstream(index int) ([]byte, error) {
+	return r.UpstreamForModel(EmbeddingModel, index)
+}
+
+// UpstreamForModel encodes one input with the model ID of the selected billing endpoint.
+func (r EmbeddingRequest) UpstreamForModel(upstreamModel string, index int) ([]byte, error) {
 	return json.Marshal(struct {
 		Model        string          `json:"model"`
 		Input        []embeddingPart `json:"input"`
 		Dimensions   int             `json:"dimensions"`
 		Encoding     string          `json:"encoding_format"`
 		Instructions string          `json:"instructions,omitempty"`
-	}{EmbeddingModel, r.inputs[index], r.dimensions, "float", r.instruction})
+	}{upstreamModel, r.inputs[index], r.dimensions, "float", r.instruction})
 }
 
 func CallEmbedding(ctx context.Context, client *http.Client, base, key string, request EmbeddingRequest, index int) (EmbeddingResult, *EmbeddingTokens, int, error) {
-	payload, err := request.Upstream(index)
+	return CallEmbeddingModel(ctx, client, base, key, EmbeddingModel, request, index)
+}
+
+// CallEmbeddingModel sends one input to the multimodal embedding route with an explicit upstream model ID.
+func CallEmbeddingModel(ctx context.Context, client *http.Client, base, key, upstreamModel string, request EmbeddingRequest, index int) (EmbeddingResult, *EmbeddingTokens, int, error) {
+	payload, err := request.UpstreamForModel(upstreamModel, index)
 	if err != nil {
 		return EmbeddingResult{}, nil, 0, err
 	}
@@ -237,7 +259,8 @@ func (r EmbeddingRequest) Observe(raw []byte, index int) (EmbeddingResult, *Embe
 	}
 	// Decode vector data separately so malformed vectors cannot discard valid usage.
 	invalid := errors.New("Ark returned an invalid embedding response")
-	if json.Unmarshal(raw, &upstream) != nil || hasError(upstream.Error) || upstream.Model != EmbeddingModel {
+	if json.Unmarshal(raw, &upstream) != nil || hasError(upstream.Error) ||
+		upstream.Model != EmbeddingModel && upstream.Model != PlanEmbeddingModel && !strings.HasPrefix(upstream.Model, PlanEmbeddingModel+"-") {
 		return EmbeddingResult{}, nil, invalid
 	}
 	var hasText, hasImage bool

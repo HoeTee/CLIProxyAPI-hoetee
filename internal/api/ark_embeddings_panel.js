@@ -1,5 +1,6 @@
 const arkEmbeddingBase = "https://ark.cn-beijing.volces.com/api/v3";
 const arkEmbeddingModel = "doubao-embedding-vision-251215";
+const arkPlanEmbeddingModel = "doubao-embedding-vision";
 
 function arkOperationsFor(protocol) {
   return arkOperations.filter(operation => (operation.protocol || arkProtocol) === protocol);
@@ -12,12 +13,16 @@ function arkEmbeddingRateText(rate) {
     arkText("million tokens", "百万 Token");
 }
 
-const arkEmbeddingOperations = [
-  {id: "embeddings", protocol: arkPAYG, family: "embedding", model: arkEmbeddingModel,
-    label: () => arkText("Text embeddings", "文本向量"), Probe: ArkTextEmbeddingProbe},
-  {id: "multimodal-embeddings", protocol: arkPAYG, family: "embedding", model: arkEmbeddingModel,
-    label: () => arkText("Multimodal embeddings", "图文联合向量"), Probe: ArkMultimodalEmbeddingProbe},
-].map(operation => ({...operation, familyLabel: () => arkText("Embeddings", "向量")}));
+// Embeddings run on an Agent Plan connection in AFP or on a PAYG connection in CNY.
+// Each billing protocol sends its own upstream model family ID first.
+const arkEmbeddingOperations = [arkProtocol, arkPAYG].flatMap(protocol => {
+  const model = protocol === arkPAYG ? arkEmbeddingModel : arkPlanEmbeddingModel;
+  return [
+    {id: "embeddings", label: () => arkText("Text embeddings", "文本向量"), Probe: ArkTextEmbeddingProbe},
+    {id: "multimodal-embeddings", label: () => arkText("Multimodal embeddings", "图文联合向量"), Probe: ArkMultimodalEmbeddingProbe},
+  ].map(operation => ({...operation, protocol, family: "embedding", familyLabel: () => arkText("Embeddings", "向量"),
+    model, models: [model, model === arkEmbeddingModel ? arkPlanEmbeddingModel : arkEmbeddingModel]}));
+});
 
 function ArkTextEmbeddingProbe(props) {
   return y.createElement(ArkEmbeddingProbe, props);
@@ -27,7 +32,7 @@ function ArkMultimodalEmbeddingProbe(props) {
   return y.createElement(ArkEmbeddingProbe, {...props, multimodal: true});
 }
 
-function ArkEmbeddingProbe({disabled, result, run, multimodal = false}) {
+function ArkEmbeddingProbe({disabled, result, run, multimodal = false, protocol = arkPAYG}) {
   const create = y.createElement;
   const [text, setText] = y.useState("");
   const [image, setImage] = y.useState("");
@@ -41,7 +46,8 @@ function ArkEmbeddingProbe({disabled, result, run, multimodal = false}) {
       create("input", {className: "input", value: image, disabled, onChange: event => setImage(event.target.value)})),
     create("button", {type: "button", className: "btn", disabled: disabled || !input.length,
       onClick: () => run({input: multimodal ? input : text, dimensions: 1024})},
-      arkText("Test embedding (billed in CNY)", "测试向量（按 CNY 计费）")),
+      protocol === arkPAYG ? arkText("Test embedding (billed in CNY)", "测试向量（按 CNY 计费）") :
+        arkText("Test embedding (uses AFP)", "测试向量（消耗 AFP）")),
     result?.dimensions && create("p", {role: "status"}, result.dimensions + arkText(" dimensions", " 维") +
       " · " + arkText("Text ", "文本 ") + result.input_tokens.text_tokens + " · " +
       arkText("Image ", "图片 ") + result.input_tokens.image_tokens + " Token"));

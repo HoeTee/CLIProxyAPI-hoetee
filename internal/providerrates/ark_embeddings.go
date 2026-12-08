@@ -61,12 +61,16 @@ func validateArkEmbeddingCatalog(record catalog) error {
 	return nil
 }
 
+// ArkEmbeddingRateAt serves the synced PAYG embedding tariff or, without one, the built-in rates.
 func (s *Store) ArkEmbeddingRateAt(at time.Time) (arkplan.EmbeddingRate, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	r := s.rates[arkplan.EmbeddingProtocol].ArkEmbedding
-	if r == nil || at.Before(r.ValidFrom) || !at.Before(r.ValidUntil) {
-		return arkplan.EmbeddingRate{}, false
+	s.mu.RUnlock()
+	if r != nil {
+		if !rateWindowValid(r.ValidFrom, r.ValidUntil, at) {
+			return arkplan.EmbeddingRate{}, false
+		}
+		return *r, true
 	}
-	return *r, true
+	return bootstrapArkEmbeddingRate(at)
 }

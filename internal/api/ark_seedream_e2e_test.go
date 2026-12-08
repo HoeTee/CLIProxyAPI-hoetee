@@ -199,6 +199,15 @@ usage-board:
 		}
 	})
 	entryConfig := cfg.OpenAICompatibility[0]
+	// A fresh store serves the built-in verified Seedream rate. The fixture withdraws it to exercise the admission failure.
+	var imageRateMissing atomic.Bool
+	bootstrapImageRate := server.arkRuntime.ImageRateAt
+	server.arkRuntime.ImageRateAt = func(model string, at time.Time) (arkplan.Rate, bool) {
+		if imageRateMissing.Load() || bootstrapImageRate == nil {
+			return arkplan.Rate{}, false
+		}
+		return bootstrapImageRate(model, at)
+	}
 	apply(cfg)
 	var managementUnavailable atomic.Bool
 	var fixtureTransport *http.Client
@@ -251,9 +260,13 @@ usage-board:
 	}
 	has(post("/v1/chat/completions", "fixture-designer", fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hello"}]}`, publicModel)), 400, "model_operation_not_supported")
 	has(generate("fixture-outsider", "denied"), 403, "provider_not_allowed")
+	// The built-in rate is published before any sync, so an API-key-only connection never waits for a rate catalog.
+	has(get(probe, localPassword), 200, `"version":"bootstrap-`)
+	imageRateMissing.Store(true)
 	has(generate("fixture-designer", "no rate"), 503, "ark_rate_unavailable")
+	imageRateMissing.Store(false)
 	if calls.Load() != 1 {
-		t.Fatalf("denied requests reached upstream: %d", calls.Load())
+		t.Fatalf("denied requests reached upstream: %d calls", calls.Load())
 	}
 	rates, err := os.ReadFile(filepath.Join("..", "providerrates", "testdata", "ark-image.md"))
 	if err != nil {

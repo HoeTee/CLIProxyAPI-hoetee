@@ -236,6 +236,8 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 	if s.officialRateStore != nil {
 		s.arkRuntime.RateAt = s.officialRateStore.ArkRateAt
+		s.arkRuntime.ImageRateAt = s.officialRateStore.ArkImageRateAt
+		s.arkRuntime.ChatRateAt = s.officialRateStore.ArkChatRateAt
 		s.arkRuntime.EmbeddingRateAt = s.officialRateStore.ArkEmbeddingRateAt
 		s.arkRuntime.VideoRateAt = s.officialRateStore.ArkVideoRateAt
 		s.arkRuntime.AudioRateAt = s.officialRateStore.ArkAudioRateAt

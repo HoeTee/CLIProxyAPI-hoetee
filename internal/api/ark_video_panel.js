@@ -23,6 +23,7 @@ const arkVideoOperation = {
   label: () => arkText("Video generation", "视频生成"),
   familyLabel: () => arkText("Video", "视频"),
   model: "doubao-seedance-2.0",
+  models: ["doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"],
   Probe: ArkVideoProbe,
 };
 
