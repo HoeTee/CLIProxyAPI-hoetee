@@ -14,14 +14,19 @@ import (
 )
 
 func (h *Handler) arkEmbeddingStatus(c *gin.Context, entry *config.OpenAICompatibility) {
-	status := gin.H{"provider": entry.ProviderKey(), "unit": arkplan.EmbeddingUnit, "disabled": entry.Disabled,
+	now := time.Now()
+	status := gin.H{"provider": entry.ProviderKey(), "provider_name": entry.Name, "base_url": entry.BaseURL,
+		"unit": arkplan.EmbeddingUnit, "disabled": entry.Disabled,
 		"allocations": entry.ArkPAYG.Allocations}
+	if monthly := h.readArkMonthlyUsage(c.Request.Context(), entry.ArkPAYG.AccountID, now); monthly != nil {
+		status["monthly_usage"] = monthly
+	}
 	h.mu.Lock()
 	store := h.officialRateStore
 	h.mu.Unlock()
 	if store != nil {
 		status["latest_rate_check"] = store.Snapshot(arkplan.EmbeddingProtocol)
-		if rate, ok := store.ArkEmbeddingRateAt(time.Now()); ok {
+		if rate, ok := store.ArkEmbeddingRateAt(now); ok {
 			status["rate"] = rate
 		}
 	}

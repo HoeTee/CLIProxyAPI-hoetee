@@ -728,9 +728,20 @@ function arkAFP(value, unit = "AFP") {
   return value == null ? arkText("Unknown", "未知") : quotaPretty(value) + " " + unit;
 }
 
-function ArkQuotaWindows({data}) {
+function arkAllocatedTotal(allocations) {
+  let total = 0n;
+  for (const val of Object.values(allocations || {})) {
+    const parsed = quotaNano(val);
+    if (parsed != null) total += parsed;
+  }
+  return quotaDecimal(total);
+}
+
+function ArkQuotaWindows({data, unit = "AFP"}) {
   const create = y.createElement;
-  const observation = data.observation;
+  const observation = data.observation || {};
+  const monthly = data.monthly_usage;
+  const allocatedTotal = arkAllocatedTotal(data.allocations);
   const state = {
     fresh: arkText("Valid", "有效"), stale: arkText("Expired", "已过期"),
     unknown: arkText("Unknown", "未知"),
@@ -747,33 +758,33 @@ function ArkQuotaWindows({data}) {
     const quota = window?.Quota == null ? null : quotaNano(window.Quota);
     const used = window?.Used == null ? null : quotaNano(window.Used);
     const remaining = quota == null || used == null ? null : quotaDecimal(quota > used ? quota - used : 0n);
-    return {key, title, reason: admission ? arkText("Used for admission", "用于调用准入") : arkText("Reference only", "仅供参考"),
-      rows: [
-        {id: "used", label: "ark.used", value: arkAFP(window?.Used)},
-        {id: "remaining", label: "ark.remaining", value: arkAFP(remaining)},
-        {id: "total", label: "ark.total", value: arkAFP(window?.Quota)},
-        {id: "reset", label: "quota.card.reset", value: arkStamp(window?.ResetTime)},
-      ]};
+    const rows = [
+      {id: "used", label: "ark.used", value: arkAFP(window?.Used, unit)},
+      {id: "remaining", label: "ark.remaining", value: arkAFP(remaining, unit)},
+      {id: "total", label: "ark.total", value: arkAFP(window?.Quota, unit)},
+    ];
+    if (key === "monthly") {
+      rows.push(
+        {id: "allocated", label: "quota.card.allocated", value: arkAFP(allocatedTotal, unit)},
+        {id: "local_used", label: "quota.monthlyUsed", value: monthly?.total?.used != null ? arkAFP(monthly.total.used, unit) : consoleText("quota.not_provided")},
+        {id: "pending", label: "quota.card.pendingUsage", value: monthly?.total?.pending != null ? arkAFP(monthly.total.pending, unit) : consoleText("quota.not_provided")},
+      );
+    }
+    rows.push({id: "reset", label: "quota.card.reset", value: arkStamp(window?.ResetTime)});
+    return {
+      key, title,
+      badge: admission ? arkText("Used for admission", "用于调用准入") : arkText("Reference only", "仅供参考"),
+      badgeTone: admission ? "accent" : "neutral",
+      rows
+    };
   });
-  const latest = data.latest_refresh;
   return create(y.Fragment, null,
-    create("p", {role: "status", "data-ark-snapshot": data.state},
+    create("p", {role: "status", className: "console-help console-quota-snapshot-meta", "data-ark-snapshot": data.state},
       [state, data.disabled && arkText("Provider disabled", "供应商已停用"),
         observation.tier && arkText("Personal ", "个人版 ") + observation.tier, observation.plan_status,
-        arkText("Plan ends", "套餐到期") + " " + arkStamp(observation.plan_ends_at),
-        arkText("Snapshot collected (Beijing time)", "快照采集时间（北京时间）") + " " + arkStamp(observation.collected_at)].filter(Boolean).join(" · ")),
-    latest?.state === "failed" ? create(PanelNote, {error: true},
-      arkText("Latest refresh failed", "最近刷新失败") + " · " + arkStamp(latest.checked_at) + " · " + latest.error) :
-      create("p", {className: "console-help"}, latest?.state === "succeeded" ?
-        arkText("Latest refresh succeeded", "最近刷新成功") + " · " + arkStamp(latest.checked_at) :
-        arkText("Quota has not been refreshed yet", "尚未刷新额度")),
-    create(PanelNote, null, data.unknown_quota === "allow" ?
-      arkText("If an admission window is unknown or expired, the local allocation and any valid admission windows still apply.",
-        "准入窗口未知或过期时，仍按本地分配和其他有效准入窗口限额。") :
-      arkText("The configured policy blocks calls if either admission window is unknown or expired.",
-        "任一准入窗口未知或过期时，当前策略阻止调用。")),
-    create(QuotaCards, {cards}),
-    create("p", {className: "console-help"}, arkRateText(data.rate)));
+        observation.plan_ends_at && arkText("Plan ends", "套餐到期") + " " + arkStamp(observation.plan_ends_at),
+        observation.collected_at && arkText("Snapshot collected (Beijing time)", "快照采集时间（北京时间）") + " " + arkStamp(observation.collected_at)].filter(Boolean).join(" · ")),
+    create(QuotaCards, {cards}));
 }
 
 consoleRegisterRows({
@@ -782,7 +793,69 @@ consoleRegisterRows({
   "ark.total": ["Total", "总额", "總額", "Всего"],
 });
 
-function ArkAllocationEditor({provider, client, current, refresh, onClose}) {
+function ArkPolicyEditor({provider, data, refresh, onClose}) {
+  const create = y.createElement;
+  const [policy, setPolicy] = y.useState(data?.unknown_quota || "deny");
+  const [busy, setBusy] = y.useState(false);
+  const [error, setError] = y.useState("");
+  const noKeys = !data?.management_credentials_configured;
+  async function save(event) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await op.patch("/ark-upstreams/" + encodeURIComponent(provider.id) + "/policy", {unknown_quota: policy});
+      consoleNotify("quota.saved", {}, "success");
+      await refresh();
+      onClose?.();
+    } catch (err) {
+      setError(err?.data?.error || err?.response?.data?.error || err?.message || consoleText("quota.saveFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return create("form", {className: "console-editor-form", onSubmit: save, "data-ark-policy-editor": provider.id},
+    create("p", {className: "console-help"},
+      noKeys
+        ? arkText("No Volcengine IAM AK/SK is saved on this connection, so requests run under local monthly allocations only.",
+            "当前连接未配置火山引擎 IAM AK/SK，请求仅按本地月度分配限额执行。")
+        : arkText("Volcengine IAM AK/SK is configured. Upstream daily and monthly AFP windows are monitored automatically.",
+            "当前连接已配置火山引擎 IAM AK/SK，系统会自动监测上游日/月 AFP 准入窗口。")),
+    create("label", {className: "console-field"},
+      arkText("When an upstream admission window is unknown or expired", "上游准入窗口未知或过期时的处理策略"),
+      create("select", {className: "input", value: policy, disabled: busy, onChange: event => setPolicy(event.target.value)},
+        create("option", {value: "deny"}, arkText("Block calls (Recommended with IAM AK/SK)", "阻止调用（已配置 AK/SK 时推荐）")),
+        create("option", {value: "allow"}, arkText("Allow under local monthly allocations and other valid windows", "仍按本地分配和其他有效窗口限额放行")))),
+    create("p", {className: "console-help"},
+      arkText("To edit API keys, models, or IAM AK/SK credentials, open ", "如需修改 API Key、模型清单或 IAM AK/SK 凭证，请前往 "),
+      create(Yi, {to: "/ai-providers"}, arkText("API Upstreams → Volcengine Ark → Connections", "API 上游配置 → 火山方舟 Ark → 连接配置")),
+      "."),
+    error && create(PanelNote, {error: true}, error),
+    create("div", {className: "console-editor-actions"},
+      create("button", {type: "button", className: "console-button", disabled: busy, onClick: onClose}, arkText("Cancel", "取消")),
+      create("button", {type: "submit", className: "console-primary", disabled: busy}, busy ? consoleText("quota.saving") : arkText("Save policy", "保存策略"))));
+}
+
+function ArkOfficialRatesCard({rate, snapshot, payg, syncing, rateResult, disabled, onSync}) {
+  const create = y.createElement;
+  const rateText = payg ? arkEmbeddingRateText(rate) : arkRateText(rate);
+  return create(PanelSection, {title: consoleText("rates.title"),
+    action: create("button", {type: "button", className: "console-button", disabled: syncing || disabled, onClick: onSync},
+      consoleText(syncing ? "rates.syncing" : "rates.sync"))},
+    create("p", {className: "console-help"}, rateText),
+    snapshot && create("div", {className: "console-toolbar"},
+      snapshot.source && create("a", {href: snapshot.source, target: "_blank", rel: "noopener noreferrer"}, consoleText("rates.source")),
+      snapshot.version && create("span", {style: {overflowWrap: "anywhere"}}, snapshot.version),
+      snapshot.updated_at && create("span", null, consoleText("rates.publishedAt"), " ", quotaCardStamp(snapshot.updated_at)),
+      create(RateCheckStatus, {snapshot})),
+    rateResult && create(PanelNote, {error: rateResult.key === "rates.syncFailed"},
+      consoleText(rateResult.key) + (rateResult.detail ? " · " + rateResult.detail : "")),
+    !rateResult && snapshot?.last_error && create(PanelNote, {error: true},
+      consoleText("rates.syncFailed") + " " + snapshot.last_error));
+}
+
+function ArkAllocationEditor({provider, client, current, usage, refresh, onClose, inSheet = false}) {
   const create = y.createElement;
   const [value, setValue] = y.useState(current ?? "");
   const [error, setError] = y.useState("");
@@ -802,29 +875,38 @@ function ArkAllocationEditor({provider, client, current, refresh, onClose}) {
     try {
       await op.patch("/ark-upstreams/" + encodeURIComponent(provider.id) + "/allocations/" + encodeURIComponent(client.id),
         {expected_allocation: current ?? null, allocation: input ? quotaDecimal(amount) : null});
+      consoleNotify("quota.saved", {}, "success");
       await refresh();
       onClose();
     } catch (error) {
-      setError(error.message || consoleText("quota.saveFailed"));
+      setError(error?.data?.error || error?.response?.data?.error || error.message || consoleText("quota.saveFailed"));
       await refresh();
     } finally {
       setBusy(false);
     }
   }
-  return create("form", {className: "console-form", onSubmit: save, "data-ark-allocation-editor": client.id},
-    create("label", {className: "console-field"}, (client.display_name || client.id) + " · " +
-      (unit === "CNY" ? arkText("Monthly CNY allocation", "月度 CNY 分配") : arkText("Monthly AFP allocation", "月度 AFP 分配")),
+  const pendingNano = usage?.pending != null ? (quotaNano(usage.pending) ?? 0n) : 0n;
+  return create("form", {className: inSheet ? "console-editor-form" : "console-form", onSubmit: save, "data-ark-allocation-editor": client.id},
+    inSheet && create("div", {className: "console-quota-sheet-meta"},
+      create("span", {className: "console-help"}, [client.id, client.tenant_name || client.tenant_id].filter(Boolean).join(" · ")),
+      create("span", {className: "console-chip"}, consoleText("quota.monthlyUsed") + " · " + arkAFP(usage?.used ?? "0", unit)),
+      pendingNano > 0n && create("span", {className: "console-chip"}, consoleText("quota.pendingShort") + " · " + arkAFP(usage.pending, unit))),
+    create("label", {className: "console-field"},
+      unit === "CNY" ? arkText("Monthly CNY allocation", "月度 CNY 分配") : arkText("Monthly AFP allocation", "月度 AFP 分配"),
       create("input", {className: "input", inputMode: "decimal", value: value === "" || orphan ? "" : value,
         autoFocus: true, disabled: busy || orphan, onChange: event => setValue(event.target.value)})),
     create("p", {className: "console-help"}, arkText("Leave empty to unset. A saved zero blocks paid requests.",
       "留空表示未分配。保存 0 将阻止有费用的请求。")),
-    create("div", {className: "console-toolbar"},
-      create("button", {type: "submit", className: "console-button", disabled: busy}, arkText("Save allocation", "保存分配")),
-      create("button", {type: "button", className: "console-button", disabled: busy, onClick: onClose}, arkText("Cancel", "取消"))),
-    error && create(PanelNote, {error: true}, error));
+    error && create(PanelNote, {error: true}, error),
+    create("div", {className: inSheet ? "console-editor-actions" : "console-toolbar"},
+      create("button", {type: "button", className: "console-button", disabled: busy, onClick: onClose}, arkText("Cancel", "取消")),
+      create("button", {type: "submit", className: "console-primary", disabled: busy}, busy ? consoleText("quota.saving") : arkText("Save allocation", "保存分配"))),
+    inSheet && !orphan && create("div", {className: "console-quota-navigation"},
+      create(Yi, {to: "/usage-history?provider=" + encodeURIComponent(provider.id) + "&client=" + encodeURIComponent(client.id)},
+        consoleText("quota.view_this_user_s_request_history"))));
 }
 
-function ArkQuotaPage({provider, connected, selection, select}) {
+function ArkQuotaPage({provider, connected, selection, select, carriedClients}) {
   const create = y.createElement;
   const path = "/ark-upstreams/" + encodeURIComponent(provider.id);
   const state = usePanelRead(path, connected, 10000);
@@ -832,34 +914,67 @@ function ArkQuotaPage({provider, connected, selection, select}) {
   const [search, setSearch] = y.useState("");
   const [page, setPage] = y.useState(0);
   const [editing, setEditing] = y.useState(null);
+  const [policySheetOpen, setPolicySheetOpen] = y.useState(false);
+  const [checked, setChecked] = y.useState(() => new Set());
+  const [includeDisabled, setIncludeDisabled] = y.useState(false);
+  const [showBulk, setShowBulk] = y.useState(false);
   const [checking, setChecking] = y.useState(false);
   const [refreshResult, setRefreshResult] = y.useState(null);
   const [syncingRate, setSyncingRate] = y.useState(false);
   const [rateResult, setRateResult] = y.useState(null);
+  const sheetOpener = y.useRef(null);
+  const view = selection?.view || "overall";
+  function clearSelection() {setChecked(new Set()); setShowBulk(false);}
+  y.useEffect(() => {
+    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false);
+    if (view === "users" && Array.isArray(carriedClients) && carriedClients.length) {
+      setChecked(new Set(carriedClients)); setShowBulk(true);
+    } else clearSelection();
+  }, [provider.id, selection?.tenant, view === "overall", carriedClients]);
   const data = state.data;
   const payg = provider.kind === arkPAYG;
   // Without management credentials the connection runs on local allocations only, so there is no upstream quota to refresh.
   const noManagementKeys = !payg && !!data && !data.management_credentials_configured;
   const unit = provider.billingUnit || (payg ? "CNY" : "AFP");
   const allocations = data?.allocations || {};
+  const monthlyUsage = data?.monthly_usage;
+  const monthlyClients = monthlyUsage?.clients || {};
+  const allocatedTotal = arkAllocatedTotal(allocations);
   const clients = directory.data?.clients || [];
   const clientIDs = new Set(clients.map(client => client.id));
   const former = arkText("Removed users", "已移除用户");
-  const rows = directory.data ? clients.concat(Object.keys(allocations).filter(id => !clientIDs.has(id))
+  const fieldLabel = payg ? arkText("Monthly CNY allocation", "月度 CNY 分配") : arkText("Monthly AFP allocation", "月度 AFP 分配");
+  const normalizedProvider = {...provider, unit, billingUnit: unit, fields: [["monthly", "monthly", fieldLabel]]};
+  const rawRows = directory.data ? clients.concat(Object.keys(allocations).filter(id => !clientIDs.has(id))
     .map(id => ({id, missing: true, tenant_id: "__removed__", tenant_name: former}))) : [];
+  const rows = rawRows.map(client => ({
+    ...client,
+    policy: Object.hasOwn(allocations, client.id) ? {monthly: allocations[client.id]} : {},
+    usage: {monthly: {used: monthlyClients[client.id]?.used ?? "0", pending: monthlyClients[client.id]?.pending ?? "0"}}
+  }));
   const tenants = new Map(rows.map(client => [client.tenant_id, client.tenant_name || client.tenant_id]));
   const term = search.trim().toLowerCase();
-  const filtered = rows.filter(client => (!selection.tenant || client.tenant_id === selection.tenant) &&
+  const filtered = rows.filter(client => (!selection?.tenant || client.tenant_id === selection.tenant) &&
     [client.id, client.display_name].join(" ").toLowerCase().includes(term));
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 20) - 1));
-  const columns = [consoleText("quota.user"), consoleText("quota.tenant"),
-    arkText("Monthly allocation", "月度分配"), consoleText("quota.actions")];
-  const activeClient = rows.find(client => client.id === selection.client);
-  const edit = client => {
+  const pageRows = filtered.slice(currentPage * 20, currentPage * 20 + 20);
+  const canSelect = client => !client.missing && (includeDisabled || !client.disabled) &&
+    (!client.allowed_providers?.length || client.allowed_providers.includes(provider.id));
+  const eligible = list => list.filter(canSelect);
+  const selected = new Set(eligible(filtered).filter(client => checked.has(client.id)).map(client => client.id));
+  const chooseRows = list => setChecked(previous => new Set([...previous, ...eligible(list).map(client => client.id)]));
+  function toggleUser(id, on) {
+    const next = new Set(selected);
+    if (on) next.add(id); else next.delete(id);
+    setChecked(next);
+  }
+  const activeClient = rows.find(client => client.id === (editing?.id || selection?.client));
+  const edit = (client, opener) => {
+    if (opener) sheetOpener.current = opener;
     setEditing({id: client.id, expected: Object.hasOwn(allocations, client.id) ? allocations[client.id] : null});
-    select({client: client.id});
+    select({view: "detail", client: client.id});
   };
-  const close = () => {setEditing(null); select({client: ""});};
+  const close = () => {setEditing(null); select({view: "users", client: ""});};
   async function refreshQuota() {
     setChecking(true);
     setRefreshResult(null);
@@ -887,16 +1002,26 @@ function ArkQuotaPage({provider, connected, selection, select}) {
       setSyncingRate(false);
     }
   }
-  return create(y.Fragment, null,
-    create(PanelSection, {title: provider.name + " · " + (payg ? arkText("PAYG / CNY", "按量 / CNY") : arkText("Upstream AFP quota", "上游 AFP 额度")),
-      action: create("div", {className: "console-toolbar"},
-        !payg && create("button", {type: "button", className: "console-button",
-          disabled: checking || !connected || !data || data.disabled || noManagementKeys,
-          title: noManagementKeys ? arkText("Add read-only IAM AK/SK to the connection to refresh upstream quota.", "请在连接上填写只读 IAM AK/SK 后刷新上游额度。") : undefined,
-          onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")),
-        create("button", {type: "button", className: "console-button", disabled: syncingRate || !connected || !data || data.disabled,
-          onClick: syncRate}, consoleText(syncingRate ? "rates.syncing" : "rates.sync")))},
-      noManagementKeys && create(PanelNote, null,
+  const tabButton = (label, active, onClick) => create("button", {type: "button", className: "console-button", onClick, "aria-pressed": active}, label);
+  const latest = data?.latest_refresh;
+  const statusInfo = (() => {
+    if (!data) return {label: consoleText("quota.card.pending"), tone: "warning"};
+    if (data.disabled) return {label: consoleText("quota.disabled"), tone: "error"};
+    if (payg || noManagementKeys) return {label: consoleText("quota.localOnlyMode"), tone: "success"};
+    if (data.state === "fresh") return {label: consoleText("quota.card.active"), tone: "success"};
+    if (data.state === "inactive") return {label: arkText("Plan unavailable", "套餐不可用"), tone: "error"};
+    if (data.state === "stale") return {label: arkText("Expired", "已过期"), tone: "warning"};
+    return {label: consoleText("quota.card.pending"), tone: "warning"};
+  })();
+  const policyBrief = !payg && data ? [
+    data.observation?.tier && (arkText("Personal ", "个人版 ") + data.observation.tier),
+    data.unknown_quota === "allow"
+      ? arkText("Unknown window: local allocations", "未知窗口：按本地分配放行")
+      : arkText("Unknown window: block calls", "未知窗口：阻止调用")
+  ].filter(Boolean).join(" · ") : "";
+  const summaryAlert = (() => {
+    if (noManagementKeys) {
+      return create(PanelNote, null,
         arkText(
           "This connection has no Volcengine AK/SK, so live upstream quota cannot be monitored (the Ark inference API key alone cannot query subscription usage). Calls work normally under the local monthly AFP allocations. To monitor upstream AFP quota, create a read-only AK/SK at ",
           "此连接未配置火山引擎 AK/SK，暂无法监测上游 AFP 额度（火山方舟推理 API Key 无法查询套餐余额）。模型调用不受影响，本地月度 AFP 分配限额仍然生效。如需监测上游 AFP 额度，请前往 "),
@@ -904,48 +1029,148 @@ function ArkQuotaPage({provider, connected, selection, select}) {
           arkText("Volcengine Console · API Access Keys", "火山引擎控制台 · API 访问密钥")),
         arkText(
           " (account avatar menu → API Access Keys, not Ark's sidebar \"API Key 管理\") and enter it under API Upstreams → Volcengine Ark → Connections → Edit connection.",
-          "（不在火山方舟左侧「API Key 管理」中，也可点击右上角账号头像 →「API 访问密钥」）创建只读 AK/SK，再填入「API 上游配置 → 火山方舟 Ark → 连接配置 → 编辑连接」。")),
-      checking && create(PanelNote, null, arkText("Refreshing Ark quota…", "正在刷新 Ark 额度…")),
-      rateResult && create(PanelNote, {error: rateResult.key === "rates.syncFailed"},
-        consoleText(rateResult.key) + (rateResult.detail ? " · " + rateResult.detail : "")),
-      refreshResult && create(PanelNote, {error: refreshResult.state === "failed"},
+          "（不在火山方舟左侧「API Key 管理」中，也可点击右上角账号头像 →「API 访问密钥」）创建只读 AK/SK，再填入「API 上游配置 → 火山方舟 Ark → 连接配置 → 编辑连接」。"));
+    }
+    if (checking) return create(PanelNote, null, arkText("Refreshing Ark quota…", "正在刷新 Ark 额度…"));
+    if (refreshResult) {
+      return create(PanelNote, {error: refreshResult.state === "failed"},
         refreshResult.state === "succeeded" ? arkText("This refresh succeeded", "本次刷新成功") :
-          arkText("This refresh failed", "本次刷新失败") + " · " + refreshResult.error),
-      state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
-      !data && state.pending && create(PanelNote, null, consoleText("quota.loading_quota_status")),
-      data && (payg ? create(PanelNote, null, arkEmbeddingRateText(data.rate)) :
-        noManagementKeys ? create("p", {className: "console-help"}, arkRateText(data.rate)) :
-          create(ArkQuotaWindows, {data}))),
-    create(PanelSection, {title: payg ? arkText("Monthly CNY allocations", "月度 CNY 分配") : arkText("Monthly AFP allocations", "月度 AFP 分配"),
+          arkText("This refresh failed", "本次刷新失败") + " · " + refreshResult.error);
+    }
+    if (!payg && latest?.state === "failed") {
+      return create(PanelNote, {error: true},
+        arkText("Latest refresh failed", "最近刷新失败") + " · " + arkStamp(latest.checked_at) + " · " + latest.error);
+    }
+    return null;
+  })();
+  const bulkState = {
+    allocations,
+    policy: {},
+    assessment: {dimensions: [{dimension: "monthly", upstream_capacity: data?.observation?.monthly?.Quota ?? null}]}
+  };
+  return create(y.Fragment, null,
+    create("nav", {className: "console-tabs", "aria-label": consoleText("quota.viewLabel", {provider: provider.name})},
+      tabButton(consoleText("quota.plan_limits"), view === "overall", () => {setEditing(null); select({view: "overall", client: ""});}),
+      tabButton(consoleText("quota.user_allocation"), view !== "overall", () => select({view: "users", client: ""}))),
+    state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
+    !data && state.pending && create(PanelNote, null, consoleText("quota.loading_quota_status")),
+    data && view === "overall" && create(y.Fragment, null,
+      create(QuotaSummaryBar, {
+        statusLabel: statusInfo.label,
+        statusTone: statusInfo.tone,
+        modeLabel: payg ? arkText("Pay as you go (CNY)", "按量（CNY）") : arkText("Plan (AFP)", "套餐（AFP）"),
+        connectionLabel: data.provider_name || provider.name,
+        connectionTo: "/ai-providers",
+        policySummary: policyBrief,
+        actions: create(y.Fragment, null,
+          !payg && create("button", {type: "button", className: "console-button",
+            disabled: checking || !connected || !data || data.disabled || noManagementKeys,
+            title: noManagementKeys ? arkText("Add read-only IAM AK/SK to the connection to refresh upstream quota.", "请在连接上填写只读 IAM AK/SK 后刷新上游额度。") : undefined,
+            onClick: refreshQuota}, arkText("Refresh quota", "刷新额度")),
+          !payg && create("button", {type: "button", className: "console-primary", disabled: !connected || !data || data.disabled,
+            onClick: event => {sheetOpener.current = event.currentTarget; setPolicySheetOpen(true);}},
+            consoleText("quota.editPlanLimits"))),
+        alert: summaryAlert
+      }),
+      !payg && !noManagementKeys
+        ? create(PanelSection, {title: consoleText("quota.quotaWindows"),
+            action: create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id) + "&view=users"}, consoleText("quota.allocate_to_users"))},
+            create(ArkQuotaWindows, {data, unit}))
+        : create(PanelSection, {title: consoleText("quota.localMonthlyQuota"),
+            action: create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id) + "&view=users"}, consoleText("quota.allocate_to_users"))},
+            create("div", {className: "console-metrics"},
+              create("div", {className: "console-metric"},
+                create("span", {className: "console-help"}, consoleText("quota.totalAllocated")),
+                create("strong", null, arkAFP(allocatedTotal, unit))),
+              create("div", {className: "console-metric"},
+                create("span", {className: "console-help"}, consoleText("quota.monthlyUsed")),
+                create("strong", null, arkAFP(monthlyUsage?.total?.used ?? "0", unit))),
+              create("div", {className: "console-metric"},
+                create("span", {className: "console-help"}, consoleText("quota.monthlyPending")),
+                create("strong", null, arkAFP(monthlyUsage?.total?.pending ?? "0", unit))),
+              create("div", {className: "console-metric"},
+                create("span", {className: "console-help"}, consoleText("quota.monthlyReset")),
+                create("time", {dateTime: monthlyUsage?.month_reset || undefined}, monthlyUsage?.month_reset ? arkStamp(monthlyUsage.month_reset) : arkText("1st of each month 00:00", "每月 1 日 00:00"))))),
+      create(ArkOfficialRatesCard, {rate: data.rate, snapshot: data.latest_rate_check, payg, syncing: syncingRate, rateResult, disabled: !connected || !data || data.disabled, onSync: syncRate}),
+      create("details", {className: "console-diagnostics"},
+        create("summary", null, consoleText("quota.diagnostics")),
+        !payg && !noManagementKeys && create("p", null, latest?.state === "succeeded"
+          ? arkText("Latest refresh succeeded", "最近刷新成功") + " · " + arkStamp(latest.checked_at)
+          : latest?.state === "failed"
+            ? arkText("Latest refresh failed", "最近刷新失败") + " · " + arkStamp(latest.checked_at) + " · " + latest.error
+            : arkText("Quota has not been refreshed yet", "尚未刷新额度")),
+        !payg && create("p", null, data.unknown_quota === "allow"
+          ? arkText("If an admission window is unknown or expired, local allocations and other valid windows still apply.", "准入窗口未知或过期时，仍按本地分配和其他有效准入窗口限额。")
+          : arkText("Calls are blocked if either admission window is unknown or expired.", "任一准入窗口未知或过期时，当前策略阻止调用。")),
+        data.base_url && create("p", null, "Base URL: " + data.base_url)),
+      !payg && create(QuotaEditorSheet, {
+        open: policySheetOpen,
+        onClose: () => setPolicySheetOpen(false),
+        fallbackFocus: sheetOpener,
+        title: consoleText("quota.editPlanLimits") + " · " + provider.name
+      }, policySheetOpen && create(ArkPolicyEditor, {provider, data, refresh: state.refresh, onClose: () => setPolicySheetOpen(false)}))),
+    data && view !== "overall" && create(PanelSection, {title: consoleText("quota.user_allocation"),
       action: create(Yi, {to: "/clients"}, consoleText("quota.manage_tenants_and_users"))},
-      create("p", {className: "console-help"}, arkText("Local user allocations reset on the first day of each calendar month (Beijing time).",
-        "本地用户额度按北京时间自然月计算，每月 1 日重置。")),
       directory.error && create(PanelNote, {error: true}, consoleText("users.providerReadFailed")),
-      directory.data && data && create(y.Fragment, null,
+      directory.data && create(y.Fragment, null,
         create("div", {className: "console-toolbar"},
           create("label", {className: "console-field"}, consoleText("quota.tenant"),
-            create("select", {className: "input", value: selection.tenant, onChange: event => {
-              setPage(0); setEditing(null); select({tenant: event.target.value, client: ""});
+            create("select", {className: "input", value: selection?.tenant || "", onChange: event => {
+              setPage(0); setEditing(null); clearSelection(); select({view: "users", tenant: event.target.value, client: ""});
             }}, create("option", {value: ""}, consoleText("quota.all_tenants")),
             [...tenants].map(([id, name]) => create("option", {key: id, value: id}, name)))),
           create("label", {className: "console-field"}, consoleText("quota.search_users"),
-            create("input", {className: "input", value: search, onChange: event => {setSearch(event.target.value); setPage(0);},
-              placeholder: consoleText("quota.name_or_client_id")}))),
-        activeClient && editing?.id === activeClient.id && create(ArkAllocationEditor, {key: activeClient.id,
-          provider, client: activeClient, current: editing.expected, refresh: state.refresh, onClose: close}),
-        !filtered.length ? create(PanelNote, null, consoleText("quota.no_users_match_change_the_tenant_or_search_criteria")) :
-          create("div", {className: "console-table-wrap"}, create("table", {className: "console-table",
-            "aria-label": consoleText("quota.providerLabel", {provider: provider.name})},
-            create("thead", null, create("tr", null, columns.map(label => create("th", {key: label, scope: "col"}, label)))),
-            create("tbody", null, filtered.slice(currentPage * 20, currentPage * 20 + 20).map(client => create("tr", {key: client.id, "data-client": client.id},
-              create("td", {"data-label": columns[0]}, create("strong", null, client.display_name || client.id),
-                client.display_name && client.display_name !== client.id && create("small", null, client.id),
-                client.disabled && create("small", null, arkText("User disabled", "用户已停用")),
-                client.allowed_providers?.length > 0 && !client.allowed_providers.includes(provider.id) &&
-                  create("small", null, arkText("Provider access denied", "无此供应商调用权限"))),
-              create("td", {"data-label": columns[1]}, client.tenant_name || client.tenant_id),
-              create("td", {"data-label": columns[2]}, Object.hasOwn(allocations, client.id) ? arkAFP(allocations[client.id], unit) : arkText("Unallocated", "未分配")),
-              create("td", {"data-label": columns[3]}, create("button", {type: "button", className: "console-button", disabled: !connected || state.error,
-                onClick: () => edit(client)}, arkText("Edit allocation", "编辑分配")))))))),
-        create(ConsolePagination, {page: currentPage, total: filtered.length, onChange: setPage}))));
+            create("input", {className: "input", value: search, onChange: event => {setSearch(event.target.value); setPage(0); clearSelection();},
+              placeholder: consoleText("quota.name_or_client_id")})),
+          create("span", {className: "console-help"}, consoleText("quota.userCount", {count: consoleNumber(filtered.length)}))),
+        filtered.length > 0 && create("div", {className: "console-toolbar console-bulk-toolbar"},
+          tabButton(consoleText("quota.selectPage"), false, () => chooseRows(pageRows)),
+          tabButton(consoleText("quota.selectMatching", {count: eligible(filtered).length}), false, () => chooseRows(filtered)),
+          selected.size > 0 && tabButton(consoleText("quota.clearSelection"), false, clearSelection),
+          tabButton(consoleText(showBulk ? "quota.bulkClose" : "quota.bulkTitle"), showBulk, event => {
+            sheetOpener.current = event.currentTarget; setShowBulk(!showBulk);
+          }),
+          create("label", null, create("input", {type: "checkbox", checked: includeDisabled, onChange: event => {
+            setIncludeDisabled(event.target.checked);
+            if (!event.target.checked) setChecked(new Set(rows.filter(client => !client.disabled && selected.has(client.id)).map(client => client.id)));
+          }}), consoleText("quota.includeDisabled")),
+          create("span", {className: "console-help", role: "status"}, consoleText("quota.selectionCount", {count: selected.size}))),
+        create("p", {className: "console-help"}, arkText("Local user allocations reset on the first day of each calendar month (Beijing time). Leave empty to unset; saving 0 blocks paid requests.",
+          "本地用户额度按北京时间自然月计算，每月 1 日重置。留空表示未分配，保存 0 将阻止有费用的请求。")),
+        showBulk && selected.size === 0 && create(PanelNote, null, consoleText("quota.bulkSelectFirst")),
+        !filtered.length ? create("div", {className: "console-empty"}, consoleText("quota.no_users_match_change_the_tenant_or_search_criteria")) :
+          create(ManagedClientTable, {provider: normalizedProvider, clients: pageRows, checked: selected, toggle: toggleUser, canSelect, onEdit: edit}),
+        create(ConsolePagination, {page: currentPage, total: filtered.length, onChange: setPage}),
+        create(QuotaEditorSheet, {
+          open: Boolean(activeClient && (editing?.id === activeClient.id || view === "detail")),
+          onClose: close,
+          fallbackFocus: sheetOpener,
+          title: activeClient ? consoleText("quota.edit") + (activeClient.display_name || activeClient.id) : arkText("Edit allocation", "编辑分配")
+        }, activeClient && create(ArkAllocationEditor, {
+          key: activeClient.id,
+          provider: normalizedProvider,
+          client: activeClient,
+          current: editing?.id === activeClient.id ? editing.expected : (Object.hasOwn(allocations, activeClient.id) ? allocations[activeClient.id] : null),
+          usage: monthlyClients[activeClient.id],
+          refresh: state.refresh,
+          onClose: close,
+          inSheet: true
+        })),
+        create(QuotaEditorSheet, {
+          open: showBulk && selected.size > 0,
+          onClose: () => setShowBulk(false),
+          fallbackFocus: sheetOpener,
+          title: consoleText("quota.bulkTitle") + " · " + provider.name
+        }, showBulk && selected.size > 0 && create(BulkQuotaEditor, {
+          key: provider.id + ":" + (selection?.tenant || "") + ":" + search,
+          provider: normalizedProvider,
+          clients: rows,
+          selected,
+          state: bulkState,
+          refresh: state.refresh,
+          clearSelection,
+          disabled: !connected || state.error,
+          inSheet: true,
+          onClose: () => setShowBulk(false)
+        })))));
 }

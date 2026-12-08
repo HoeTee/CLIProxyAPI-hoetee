@@ -500,7 +500,30 @@ details[open] > :not(summary) { animation: console-disclose 180ms cubic-bezier(.
 .console-quota-provider > header h3 { margin: 0; }
 .console-quota-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
 .console-quota-card { min-width: 0; padding: 18px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-subtle); }
-.console-quota-card h3 { margin: 0 0 16px; }
+.console-quota-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 16px; }
+.console-quota-card-head h3 { margin: 0; }
+.console-quota-role-tag { margin: 0; font-weight: 500; }
+.console-quota-role-tag[data-tone="accent"] { color: var(--console-accent); border-color: color-mix(in srgb, var(--console-accent) 30%, var(--console-border)); background: var(--console-accent-soft); }
+.console-quota-snapshot-meta { margin: 0 0 14px; font-size: .875rem; }
+.console-quota-summary-bar { padding: 18px 20px; }
+.console-quota-summary-row { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; }
+.console-quota-summary-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
+.console-quota-connection-pill { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.console-quota-policy-brief { font-size: .875rem; }
+.console-quota-summary-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.console-quota-summary-actions :is(.console-button, .console-primary) { min-height: 36px; padding: 6px 14px; font-size: .875rem; }
+.console-quota-summary-alert { margin-top: 12px; }
+.console-quota-summary-alert > .console-status:last-child { margin-bottom: 0; }
+.console-quota-badge-warning { color: var(--console-warning) !important; background: color-mix(in srgb, var(--console-warning) 10%, var(--console-surface)) !important; }
+.console-quota-badge-error { color: var(--console-danger) !important; background: color-mix(in srgb, var(--console-danger) 10%, var(--console-surface)) !important; }
+.console-quota-resource-table input[type="checkbox"] { width: 16px; height: 16px; min-width: 16px; min-height: 16px; cursor: pointer; }
+.console-quota-icon-link { display: inline-flex; align-items: center; justify-content: center; text-decoration: none !important; color: inherit; }
+.console-quota-sheet-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 12px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-subtle); }
+.console-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 640px) {
+  .console-quota-summary-row { align-items: stretch; flex-direction: column; }
+  .console-quota-summary-actions { width: 100%; }
+}
 .console-quota-card dl { display: grid; gap: 12px; margin: 0; }
 .console-quota-card dl > div { display: grid; grid-template-columns: minmax(100px, .85fr) minmax(0, 1.15fr); align-items: baseline; gap: 10px 14px; }
 .console-quota-card dt { color: var(--console-muted); font-size: .875rem; }

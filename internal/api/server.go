@@ -264,6 +264,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	s.mgmt = managementHandlers.NewHandler(cfg.CloneForRuntime(), configFilePath, authManager)
 	if s.usageHistory != nil {
 		s.mgmt.SetClientRemovalHistory(s.usageHistory)
+		s.mgmt.SetArkUsageReader(s.usageHistory)
 	}
 	s.mgmt.SetGLMRateStore(s.glmRateStore)
 	s.mgmt.SetOfficialRateStore(s.officialRateStore)

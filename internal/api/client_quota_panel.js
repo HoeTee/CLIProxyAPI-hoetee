@@ -95,7 +95,24 @@ consoleRegisterRows({
   "rates.setupFirst": ["Connect the package before changing model access.", "连接套餐后可在此管理模型启停。", "連接套餐後可在此管理模型啟停。", "Сначала подключите тарифный план."],
   "rates.manageModels": ["Manage models in AI Providers", "前往 AI 提供商管理模型", "前往 AI 提供商管理模型", "Настроить модели у провайдера ИИ"],
   "rates.source": ["Rate source", "费率来源", "費率來源", "Источник тарифов"],
-  "rates.bootstrap": ["Using the previously verified built-in rates", "使用此前核验的内置费率", "使用先前核驗的內建費率", "Используются ранее проверенные тарифы"]
+  "rates.bootstrap": ["Using the previously verified built-in rates", "使用此前核验的内置费率", "使用先前核驗的內建費率", "Используются ранее проверенные тарифы"],
+  "quota.editPlanLimits": ["Edit limits & policy", "编辑上限与策略", "編輯上限與策略", "Изменить лимиты и политику"],
+  "quota.planSummaryTitle": ["Plan & policy", "套餐与策略", "方案與策略", "Тариф и политика"],
+  "quota.allocationAndUsage": ["Allocation & usage", "额度与当期已用", "額度與當期已用", "Лимит и расход"],
+  "quota.allocated": ["Allocated", "已分配", "已分配", "Выделено"],
+  "quota.unallocated": ["Unallocated", "未分配", "未分配", "Не назначено"],
+  "quota.noAccess": ["No provider access", "无调用权限", "無呼叫權限", "Нет доступа"],
+  "quota.usedShort": ["Used", "已用", "已用", "Использовано"],
+  "quota.pendingShort": ["Pending", "待结算", "待結算", "В обработке"],
+  "quota.manageConnection": ["Manage connection", "管理连接", "管理連線", "Управление подключением"],
+  "quota.localOnlyMode": ["Local allocations only", "仅本地限额", "僅本機限額", "Только локальные лимиты"],
+  "quota.localCeilingShort": ["Local ceiling", "本地上限", "本機上限", "Локальный лимит"],
+  "quota.quotaWindows": ["Quota windows", "额度窗口", "額度視窗", "Окна квот"],
+  "quota.localMonthlyQuota": ["Local monthly quota", "本地月度额度", "本機月度額度", "Локальная месячная квота"],
+  "quota.totalAllocated": ["Total allocated", "用户已分配总量", "使用者已分配總量", "Всего выделено"],
+  "quota.monthlyUsed": ["Used this month", "当月本地已用", "當月本機已用", "Использовано за месяц"],
+  "quota.monthlyPending": ["Pending this month", "当月待结算", "當月待結算", "В обработке за месяц"],
+  "quota.monthlyReset": ["Next reset (Beijing time)", "下次重置（北京时间）", "下次重置（北京時間）", "Следующий сброс (Пекин)"]
 });
 const panelGLMRatePath = "/provider-quota-policies/glm-coding-plan/rates";
 async function panelGLMModelSuggestions() {
@@ -400,21 +417,162 @@ function ConsolePagination({page, total, size = 20, onChange}) {
     create("button", {className: "console-button", type: "button", disabled: page >= pages - 1, onClick: () => onChange(page + 1)}, consoleText("quota.next_page")));
 }
 
+function quotaResourcePrimitives() {
+  const create = y.createElement;
+  const hasNative = typeof cw !== "undefined" && typeof lw !== "undefined" && typeof uw !== "undefined" &&
+    typeof dw !== "undefined" && typeof fw !== "undefined" && typeof pw !== "undefined" && typeof Sw !== "undefined";
+  if (hasNative) {
+    return {
+      native: true, Table: cw, Thead: lw, Tbody: uw, Row: dw, Th: fw, Td: pw, styles: Sw,
+      EditIcon: typeof As !== "undefined" ? As : null,
+      ActiveIcon: typeof Ms !== "undefined" ? Ms : null,
+      DisabledIcon: typeof js !== "undefined" ? js : null,
+      ViewIcon: typeof Vs !== "undefined" ? Vs : null
+    };
+  }
+  const FallbackTable = ({className, cols, children, ...rest}) => create("div", {className: "console-table-wrap"},
+    create("table", {className: ["console-table", className].filter(Boolean).join(" "), ...rest},
+      cols && create("colgroup", null, cols), children));
+  const FallbackRow = ({children, ...rest}) => create("tr", rest, children);
+  const FallbackTh = ({alignRight, className, children, ...rest}) => create("th", {scope: "col", className, ...rest}, children);
+  const FallbackTd = ({alignRight, className, children, ...rest}) => create("td", {className, ...rest}, children);
+  return {
+    native: false,
+    Table: FallbackTable,
+    Thead: ({children, ...rest}) => create("thead", rest, children),
+    Tbody: ({children, ...rest}) => create("tbody", rest, children),
+    Row: FallbackRow, Th: FallbackTh, Td: FallbackTd,
+    styles: {
+      primaryCell: "console-quota-primary-cell", primaryName: "console-quota-primary-name", primarySub: "console-quota-primary-sub",
+      metricsCell: "console-quota-metrics-cell", metric: "console-quota-metric-pill", metricLabel: "console-quota-metric-label",
+      metricValue: "console-quota-metric-value", chip: "console-chip", flagTag: "console-chip",
+      statusCell: "console-quota-status-cell", statusBadge: "console-chip", statusActive: "console-quota-status-active",
+      statusDisabled: "console-quota-status-disabled", actionsHead: "console-quota-actions-head",
+      actionsCell: "console-quota-actions-cell", actions: "console-quota-actions", iconBtn: "console-button"
+    },
+    EditIcon: null, ActiveIcon: null, DisabledIcon: null, ViewIcon: null
+  };
+}
+
+function QuotaEditorSheet({open, onClose, title, description, closeDisabled = false, fallbackFocus, footer, children}) {
+  if (!open) return null;
+  const create = y.createElement;
+  if (typeof yT !== "undefined") {
+    return create(yT, {open, onClose, closeDisabled, fallbackFocus, className: "console-editor-sheet", title, description, footer}, children);
+  }
+  return create("div", {role: "dialog", "aria-label": title, className: "console-editor-sheet console-section"},
+    create("div", {className: "console-section-head"},
+      create("h2", null, title),
+      create("button", {type: "button", className: "console-button", disabled: closeDisabled, onClick: onClose}, consoleText("providers.cancel"))),
+    description && create("p", {className: "console-help"}, description),
+    children,
+    footer && create("div", {className: "console-editor-actions"}, footer));
+}
+
+function QuotaSummaryBar({statusLabel, statusTone = "neutral", modeLabel, connectionLabel, connectionTo, connectionLinkLabel, policySummary, actions, alert}) {
+  const create = y.createElement;
+  const ui = quotaResourcePrimitives();
+  const s = ui.styles;
+  const badgeClass = s.statusBadge + " " + (statusTone === "success" ? s.statusActive : s.statusDisabled) +
+    (statusTone === "warning" ? " console-quota-badge-warning" : statusTone === "error" ? " console-quota-badge-error" : "");
+  const StatusIcon = statusTone === "success" ? ui.ActiveIcon : ui.DisabledIcon;
+  return create("section", {className: "console-section console-quota-summary-bar", "aria-label": consoleText("quota.planSummaryTitle")},
+    create("div", {className: "console-quota-summary-row"},
+      create("div", {className: "console-quota-summary-meta"},
+        create("span", {role: "status", className: badgeClass, "data-tone": statusTone},
+          StatusIcon && create(StatusIcon, {size: 14}), statusLabel),
+        modeLabel && create("span", {className: s.flagTag}, modeLabel),
+        connectionLabel && create("span", {className: "console-quota-connection-pill"},
+          create("span", {className: "console-help"}, connectionLabel),
+          connectionTo && create(Yi, {to: connectionTo, className: "ark-quota-link"}, connectionLinkLabel || consoleText("quota.manageConnection"))),
+        policySummary && create("span", {className: "console-help console-quota-policy-brief"}, policySummary)),
+      actions && create("div", {className: "console-quota-summary-actions"}, actions)),
+    alert && create("div", {className: "console-quota-summary-alert"}, alert));
+}
+
 function ManagedClientTable({provider, clients, onEdit, checked, toggle, canSelect = () => true}) {
   const create = y.createElement;
-  const cell = (label, value, key) => create("td", {key: key ?? label, "data-label": label}, value);
-  return create("div", {className: "console-table-wrap"}, create("table", {className: "console-table", "aria-label": consoleText("quota.providerLabel",{provider:provider.name})},
-    create("thead", null, create("tr", null, [consoleText("quota.selectUser"), consoleText("quota.user"), consoleText("quota.tenant"), ...provider.fields.map(row => row[2]), consoleText("quota.current_usage"), consoleText("quota.actions")].map(label => create("th", {key: label, scope: "col"}, label)))),
-    create("tbody", null, clients.map(client => create("tr", {key: client.id},
-      cell(consoleText("quota.selectUser"), create("input", {type:"checkbox", checked:checked.has(client.id),
-        disabled: !canSelect(client), "aria-label":consoleText("quota.selectNamed", {name:client.display_name || client.id}),
-        onChange:event => toggle(client.id,event.target.checked)})),
-      cell(consoleText("quota.user"), create(y.Fragment, null, create("strong", null, client.display_name || client.id),
-        create("span", {className: "console-help"}, client.id), client.disabled && create("span", {className: "console-chip"}, consoleText("quota.disabled")))),
-      cell(consoleText("quota.tenant"), client.tenant_name || client.tenant_id || consoleText("quota.default_tenant")),
-      provider.fields.map(([field, , label]) => cell(label, quotaPretty(client.policy?.[field] ?? "0") + " " + provider.unit, field)),
-      cell(consoleText("quota.current_usage"), provider.fields.map(([field, , label]) => create("div", {key: field}, label + ": " + (client.usage?.[field]?.used ?? consoleText("quota.pending_confirmation"))))),
-      cell(consoleText("quota.actions"), create("button", {className: "console-button", type: "button", "aria-label": consoleText("quota.allocate_quota_to") + (client.display_name || client.id), onClick: () => onEdit(client)}, consoleText("quota.edit_quota"))))))));
+  const ui = quotaResourcePrimitives();
+  const s = ui.styles;
+  const isArk = isArkProtocol(provider?.kind);
+  const unit = provider.billingUnit || provider.unit || "";
+  const historyKey = isArk ? provider.id : quotaPolicyKey(provider);
+  const cols = ["44px", "24%", "38%", "14%", "128px"].map((width, index) => create("col", {key: index, style: {width}}));
+  const fieldShortLabel = (field, label) => {
+    if (isArk) return provider.fields.length === 1 ? (unit === "CNY" ? consoleText("quota.allocated") : consoleText("quota.allocated")) : label;
+    if (field === "five-hour-points") return consoleText("quota.card.rolling5h");
+    if (field === "weekly-credits" || field === "weekly-points") return consoleText("quota.card.weekly");
+    if (field === "limit-cny") return consoleText("quota.lifetime_usage");
+    return label;
+  };
+  return create("div", {"data-quota-user-resources": provider.id},
+    create(ui.Table, {className: "ark-resource-table console-quota-resource-table", cols,
+      "aria-label": consoleText("quota.providerLabel", {provider: provider.name})},
+      create(ui.Thead, null, create(ui.Row, null,
+        create(ui.Th, null, create("span", {className: "console-sr-only"}, consoleText("quota.selectUser"))),
+        create(ui.Th, null, consoleText("quota.user")),
+        create(ui.Th, null, consoleText("quota.allocationAndUsage")),
+        create(ui.Th, null, consoleText("quota.card.status")),
+        create(ui.Th, {alignRight: true, className: s.actionsHead}, consoleText("quota.actions")))),
+      create(ui.Tbody, null, clients.map(client => {
+        const tenantName = client.tenant_name || client.tenant_id || consoleText("quota.default_tenant");
+        const noAccess = client.allowed_providers?.length > 0 && !client.allowed_providers.includes(provider.id);
+        const hasAllocation = provider.fields.some(([field]) => {
+          const val = client.policy?.[field];
+          if (isArk) return val != null && val !== "";
+          const nano = val == null ? 0n : (quotaNano(val) ?? 0n);
+          return nano > 0n;
+        });
+        const statusTone = client.disabled || noAccess ? "disabled" : hasAllocation ? "active" : "unallocated";
+        const statusText = client.disabled ? consoleText("quota.disabled") :
+          noAccess ? consoleText("quota.noAccess") :
+          hasAllocation ? consoleText("quota.allocated") : consoleText("quota.unallocated");
+        const StatusIcon = statusTone === "active" ? ui.ActiveIcon : ui.DisabledIcon;
+        const editLabel = consoleText("quota.allocate_quota_to") + (client.display_name || client.id);
+        const historyLabel = consoleText("quota.view_this_user_s_request_history");
+        return create(ui.Row, {key: client.id, "data-client": client.id},
+          create(ui.Td, {"data-label": consoleText("quota.selectUser")},
+            create("input", {type: "checkbox", checked: checked.has(client.id),
+              disabled: !canSelect(client),
+              "aria-label": consoleText("quota.selectNamed", {name: client.display_name || client.id}),
+              onChange: event => toggle(client.id, event.target.checked)})),
+          create(ui.Td, {"data-label": consoleText("quota.user")},
+            create("div", {className: s.primaryCell},
+              create("span", {className: s.primaryName}, client.display_name || client.id),
+              create("span", {className: s.primarySub},
+                [client.display_name && client.display_name !== client.id ? client.id : (!client.display_name ? "" : ""), tenantName].filter(Boolean).join(" · ") || tenantName))),
+          create(ui.Td, {"data-label": consoleText("quota.allocationAndUsage")},
+            create("div", {className: s.metricsCell},
+              provider.fields.map(([field, , label]) => {
+                const rawVal = client.policy?.[field];
+                const allocText = isArk && rawVal == null ? consoleText("quota.unallocated") :
+                  quotaPretty(rawVal ?? "0") + (unit ? " " + unit : "");
+                const usedVal = client.usage?.[field]?.used;
+                const pendingVal = client.usage?.[field]?.pending;
+                const pendingNano = pendingVal != null ? (quotaNano(pendingVal) ?? 0n) : 0n;
+                return create(y.Fragment, {key: field},
+                  create("span", {className: s.metric},
+                    create("span", {className: s.metricLabel}, fieldShortLabel(field, label)),
+                    create("span", {className: s.metricValue}, allocText)),
+                  create("span", {className: s.chip},
+                    consoleText("quota.usedShort") + " " + (usedVal != null ? quotaPretty(usedVal) + (unit ? " " + unit : "") : consoleText("quota.pending_confirmation"))),
+                  pendingNano > 0n && create("span", {className: s.chip},
+                    consoleText("quota.pendingShort") + " " + quotaPretty(pendingVal) + (unit ? " " + unit : "")));
+              }))),
+          create(ui.Td, {"data-label": consoleText("quota.card.status")},
+            create("div", {className: s.statusCell},
+              create("span", {role: "status", className: s.statusBadge + " " + (statusTone === "active" ? s.statusActive : s.statusDisabled)},
+                StatusIcon && create(StatusIcon, {size: 14}), statusText))),
+          create(ui.Td, {alignRight: true, className: s.actionsCell, "data-label": consoleText("quota.actions")},
+            create("div", {className: s.actions},
+              create("button", {type: "button", className: s.iconBtn, "aria-label": editLabel, title: editLabel,
+                onClick: event => onEdit(client, event.currentTarget)},
+                ui.EditIcon ? create(ui.EditIcon, {size: 16}) : consoleText("quota.edit_quota")),
+              !client.missing && create(Yi, {className: s.iconBtn + " console-quota-icon-link",
+                to: "/usage-history?provider=" + encodeURIComponent(historyKey) + "&client=" + encodeURIComponent(client.id),
+                "aria-label": historyLabel, title: historyLabel},
+                ui.ViewIcon ? create(ui.ViewIcon, {size: 16}) : historyLabel))));
+      }))));
 }
 
 function PanelManagedQuotaPage() {
@@ -432,13 +590,15 @@ function PanelManagedQuotaPage() {
   const [checked, setChecked] = y.useState(() => new Set());
   const [includeDisabled, setIncludeDisabled] = y.useState(false);
   const [showBulk, setShowBulk] = y.useState(false);
+  const [policySheetOpen, setPolicySheetOpen] = y.useState(false);
+  const sheetOpener = y.useRef(null);
   function clearSelection() {setChecked(new Set()); setShowBulk(false);}
   const providers = catalog.providers;
   const item = selection.provider ? providers.find(provider => provider.id === selection.provider) : providers[0];
   const providerID = item?.id || "";
   const carriedClients = location.state?.quotaClients;
   y.useEffect(() => {
-    setPage(0); setIncludeDisabled(false);
+    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false);
     if (providerID && providerID === selection.provider && selection.view === "users" && Array.isArray(carriedClients)) {
       setChecked(new Set(carriedClients)); setShowBulk(true);
     } else clearSelection();
@@ -482,6 +642,28 @@ function PanelManagedQuotaPage() {
       create("option", {value: ""}, consoleText("quota.all_tenants")), tenantOptions.map(([id,name]) => create("option", {key:id,value:id}, name)))),
     create("label", {className: "console-field"}, consoleText("quota.search_users"), create("input", {className: "input", value: search, onChange: event => {setSearch(event.target.value); setPage(0); clearSelection();}, placeholder: consoleText("quota.name_or_client_id")})),
     create("span", {className: "console-help"}, consoleText("quota.userCount",{count:consoleNumber(filtered.length)})));
+  const kind = provider ? quotaProviderKind(provider) : "";
+  const modeLabel = kind === "codex" ? consoleText("quota.local_allocation") :
+    kind === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan");
+  const boundConnection = provider?.connectionId || state.data?.policy?.["account-id"] || state.data?.upstream?.account_id || "";
+  const policyBrief = state.data && provider?.fields?.length ?
+    provider.fields.map(([field, , label]) => state.data.policy?.[field] != null ? label + ": " + quotaPretty(state.data.policy[field]) + " " + provider.unit : null).filter(Boolean).join(" · ") : "";
+  const summaryAlerts = [];
+  if (state.data && !state.data.active) {
+    summaryAlerts.push(create("div", {key: "inactive", className: "console-status", "data-tone": "warning", role: "status"},
+      quotaMessage(Object.keys(state.data.policy || {}).length ? state.data.reason : "quota policy is not configured", state.data.reason_code)));
+  }
+  if (state.data?.assessment?.warnings?.length) {
+    summaryAlerts.push(create(ProviderQuotaWarnings, {key: "warnings", provider, warnings: state.data.assessment.warnings}));
+  }
+  if (state.data?.policy?.["local-weekly-window"]) {
+    summaryAlerts.push(create(PanelNote, {key: "local-window"}, consoleText("quota.codexLocalWindow")));
+  }
+  const openEditUser = (client, opener) => {
+    if (opener) sheetOpener.current = opener;
+    select({view: "detail", client: client.id});
+  };
+  const closeEditUser = () => select({view: "users", client: ""});
   return create("div", {className: E9.page + " console-page", "data-managed-quota": providerID},
     create(ConsolePageHeader, {title: consoleText("quota.quota_allocation"),
       action: !ark && create(PanelRefresh, {onClick: refresh, disabled: state.pending || catalog.pending || !connected})}),
@@ -490,8 +672,8 @@ function PanelManagedQuotaPage() {
     overview.error && create(PanelNote, {error: true}, consoleText("quota.could_not_refresh_the_provider_overview")),
     providers.length > 0 && create("nav", {className: "console-tabs", "aria-label": consoleText("quota.model_services")},
       providers.map(item => create(y.Fragment, {key: item.id}, button(item.name, providerID === item.id, () => select({provider: item.id, view: "overall", client: "", tenant: ""}))))),
-    provider?.id === "codex" && provider.planConnections?.length > 0 && create(CodexPlanQuotaStatus, {connections: provider.planConnections}),
-    selection.provider === "other" ? create(Dee, {}) : ark ? create(ArkQuotaPage, {key: provider.id, provider, connected, selection, select}) : !managed ?
+    provider?.id === "codex" && provider.planConnections?.some(conn => conn.state !== "ready") && create(CodexPlanQuotaStatus, {connections: provider.planConnections}),
+    selection.provider === "other" ? create(Dee, {}) : ark ? create(ArkQuotaPage, {key: provider.id, provider, connected, selection, select, carriedClients}) : !managed ?
       ((catalog.pending || overview.pending) && !item ? create(PanelNote, null, consoleText("quota.loading_quota_status")) :
         !provider ? create(PanelNote, null, consoleText(selection.provider ? "quota.providerUnavailable" : "quota.noConfiguredProviders")) :
         create(PanelSection, {title: provider.name},
@@ -504,21 +686,40 @@ function PanelManagedQuotaPage() {
       state.pending && !state.data && create(PanelNote, null, consoleText("quota.loading_quota_status")),
       state.error && create(PanelNote, {error: true}, consoleText("quota.could_not_read_quota_status_refresh_and_retry")),
       state.data && create(y.Fragment, null,
-        create("div", {className: "console-status", "data-tone": state.data.active ? "success" : "warning", role: "status"},
-          state.data.active ? consoleText("quota.quota_enforcement_is_active") : quotaMessage(Object.keys(state.data.policy || {}).length ? state.data.reason : "quota policy is not configured", state.data.reason_code)),
-        state.data.policy?.["local-weekly-window"] && create(PanelNote, null, consoleText("quota.codexLocalWindow")),
-        create(ProviderQuotaWarnings, {provider,warnings:state.data.assessment?.warnings}),
         selection.view === "overall" && create(y.Fragment, null,
-          create(ManagedPolicyEditor, {key: provider.id, provider, state: state.data, refresh: state.refresh, disabled: !connected}),
-           state.data.official_rates && create(OfficialProviderRatesCard, {key: "rates-" + provider.id, provider, rates: state.data.official_rates, refresh: state.refresh, disabled: !connected}),
-          create(ManagedQuotaSummary, {provider, state: state.data})),
+          create(QuotaSummaryBar, {
+            statusLabel: state.data.active ? consoleText("quota.card.active") : consoleText("quota.card.pending"),
+            statusTone: state.data.active ? "success" : "warning",
+            modeLabel,
+            connectionLabel: boundConnection || consoleText("quota.not_provided"),
+            connectionTo: kind === "codex" ? "/auth-files?setup=codex" : "/ai-providers",
+            policySummary: policyBrief,
+            actions: create(y.Fragment, null,
+              create("button", {type: "button", className: "console-primary", disabled: !connected,
+                onClick: event => {sheetOpener.current = event.currentTarget; setPolicySheetOpen(true);}},
+                consoleText("quota.editPlanLimits"))),
+            alert: summaryAlerts.length ? summaryAlerts : null
+          }),
+          create(ManagedQuotaSummary, {provider, state: state.data}),
+          state.data.official_rates && create(OfficialProviderRatesCard, {key: "rates-" + provider.id, provider, rates: state.data.official_rates,
+            calendarValidUntil: kind === "deepseek" ? state.data.policy?.["calendar-valid-until"] : null,
+            refresh: state.refresh, disabled: !connected}),
+          create(QuotaEditorSheet, {
+            open: policySheetOpen,
+            onClose: () => setPolicySheetOpen(false),
+            fallbackFocus: sheetOpener,
+            title: (kind === "codex" ? consoleText("quota.codex_local_weekly_budget") : consoleText("quota.connect_package")) + " · " + provider.name
+          }, policySheetOpen && create(ManagedPolicyEditor, {key: provider.id + ":sheet", provider, state: state.data, refresh: state.refresh, disabled: !connected,
+            inSheet: true, onClose: () => setPolicySheetOpen(false)}))),
         selection.view !== "overall" && create(PanelSection, {title: consoleText("quota.user_allocation"), action: create(Yi, {to: "/clients"}, consoleText("quota.manage_tenants_and_users"))},
           memberFilters,
           filtered.length > 0 && create("div", {className:"console-toolbar console-bulk-toolbar"},
             button(consoleText("quota.selectPage"), false, () => chooseRows(pageRows)),
             button(consoleText("quota.selectMatching", {count:eligible(filtered).length}), false, () => chooseRows(filtered)),
             selected.size > 0 && button(consoleText("quota.clearSelection"), false, clearSelection),
-            button(consoleText(showBulk ? "quota.bulkClose" : "quota.bulkTitle"), showBulk, () => setShowBulk(!showBulk)),
+            button(consoleText(showBulk ? "quota.bulkClose" : "quota.bulkTitle"), showBulk, event => {
+              sheetOpener.current = event.currentTarget; setShowBulk(!showBulk);
+            }),
             create("label", null, create("input", {type:"checkbox", checked:includeDisabled, onChange:event => {
               setIncludeDisabled(event.target.checked);
               if (!event.target.checked) setChecked(new Set(clients.filter(client => !client.disabled && selected.has(client.id)).map(client => client.id)));
@@ -526,16 +727,30 @@ function PanelManagedQuotaPage() {
             create("span", {className:"console-help", role:"status"}, consoleText("quota.selectionCount",{count:selected.size}))),
           create("p", {className: "console-help"}, consoleText("quota.zero_or_missing_quota_prevents_requests_disabled_users_retain_their_allocation_until_it_is_lowered")),
           showBulk && selected.size === 0 && create(PanelNote, null, consoleText("quota.bulkSelectFirst")),
-          showBulk && selected.size > 0 && create(BulkQuotaEditor, {key:provider.id+":"+selection.tenant+":"+search, provider, clients,
-            selected, state:state.data, refresh:state.refresh, clearSelection, disabled:!connected || state.error}),
           selection.view === "detail" && !selectedClient && create(PanelNote, {error: true}, consoleText("quota.clientNotFound")),
-          selection.view === "detail" && selectedClient && create("div", {ref: editor, tabIndex: -1, className: "console-quota-editor"}, create(PanelSection, {title: consoleText("quota.edit") + (selectedClient.display_name || selectedClient.id),
-            action: button(consoleText("quota.back_to_list"), false, () => select({view: "users", client: ""}))},
-            create(ManagedClientPolicyEditor, {key: provider.id + ":" + selectedClient.id + ":" + state.data.revision, provider, client: selectedClient, state: state.data, refresh: state.refresh, disabled: !connected || state.error}),
-            create(Yi, {to: "/usage-history?provider=" + quotaPolicyKey(provider) + "&client=" + encodeURIComponent(selectedClient.id)}, consoleText("quota.view_this_user_s_request_history")))),
           !filtered.length ? create("div", {className: "console-empty"}, consoleText("quota.no_users_match_change_the_tenant_or_search_criteria")) :
-            create(ManagedClientTable, {provider, clients: pageRows, checked:selected, toggle:toggleUser, canSelect, onEdit: client => select({view: "detail", client: client.id})}),
-          create(ConsolePagination, {page: currentPage, total: filtered.length, onChange: setPage})),
+            create(ManagedClientTable, {provider, clients: pageRows, checked:selected, toggle:toggleUser, canSelect, onEdit: openEditUser}),
+          create(ConsolePagination, {page: currentPage, total: filtered.length, onChange: setPage}),
+          create(QuotaEditorSheet, {
+            open: selection.view === "detail" && Boolean(selectedClient),
+            onClose: closeEditUser,
+            fallbackFocus: sheetOpener,
+            title: selectedClient ? consoleText("quota.edit") + (selectedClient.display_name || selectedClient.id) : consoleText("quota.edit_user_allocation")
+          }, selectedClient && create(ManagedClientPolicyEditor, {
+            key: provider.id + ":" + selectedClient.id + ":" + state.data.revision,
+            provider, client: selectedClient, state: state.data, refresh: state.refresh, disabled: !connected || state.error,
+            inSheet: true, onClose: closeEditUser
+          })),
+          create(QuotaEditorSheet, {
+            open: showBulk && selected.size > 0,
+            onClose: () => setShowBulk(false),
+            fallbackFocus: sheetOpener,
+            title: consoleText("quota.bulkTitle") + " · " + provider.name
+          }, showBulk && selected.size > 0 && create(BulkQuotaEditor, {
+            key: provider.id + ":" + selection.tenant + ":" + search, provider, clients,
+            selected, state: state.data, refresh: state.refresh, clearSelection, disabled: !connected || state.error,
+            inSheet: true, onClose: () => setShowBulk(false)
+          }))),
         create("details", {className: "console-diagnostics"}, create("summary", null, consoleText("quota.diagnostics")),
           create("p", null, consoleText("quota.saved_revision") + (state.data.saved_revision || state.data.revision || consoleText("quota.not_saved"))),
           create("p", null, consoleText("quota.applied_revision") + (state.data.applied_revision || consoleText("quota.unconfirmed"))), state.data.reason && create("p", null, state.data.reason)))));
@@ -594,10 +809,12 @@ function quotaCardUpstream(provider, field, upstream, assessment) {
   return capacity == null ? consoleText("quota.not_provided") : consoleText("quota.card.total", {amount: quotaCardAmount(capacity, provider.unit)});
 }
 
-function QuotaDetailCard({title, rows, reason}) {
+function QuotaDetailCard({title, badge, badgeTone, rows, reason}) {
   const create = y.createElement;
   return create("article", {className: "console-quota-card"},
-    create("h3", null, title),
+    create("header", {className: "console-quota-card-head"},
+      create("h3", null, title),
+      badge && create("span", {className: "console-chip console-quota-role-tag", "data-tone": badgeTone || "neutral"}, badge)),
     create("dl", null, rows.map(row => create("div", {key: row.id, "data-quota-row": row.id},
       create("dt", null, consoleText(row.label)), create("dd", {"data-tone": row.tone}, ["upstream", "limit"].includes(row.id) ? create("strong", null, row.value) : row.value)))),
     reason && create("p", {className: "console-help"}, reason));
@@ -670,9 +887,21 @@ function ProviderQuotaOverview({catalog}) {
 
 function ManagedQuotaSummary({provider, state}) {
   const create = y.createElement;
+  const kind = quotaProviderKind(provider);
+  const upstream = state?.upstream;
+  const weeklyPercent = kind === "codex" && upstream?.weekly_used_percent != null && upstream.weekly_used_percent !== ""
+    ? Number(upstream.weekly_used_percent) : NaN;
+  const otherUsedPercent = kind === "codex" && upstream?.used_percent != null && upstream.used_percent !== ""
+    ? Number(upstream.used_percent) : NaN;
+  const otherWindowPercent = Number.isFinite(otherUsedPercent) && Number.isFinite(weeklyPercent) &&
+    otherUsedPercent > weeklyPercent && otherUsedPercent <= 100 ? otherUsedPercent : null;
   return create(PanelSection, {title: consoleText("quota.current_local_quotas"), action: create(Yi, {to: "/quota?provider=" + provider.id + "&view=users"}, consoleText("quota.allocate_to_users"))},
-    quotaProviderKind(provider) === "deepseek" && create("p", {className: "console-help"}, consoleText("rates.holidayCalendarUntil"), " ", quotaCardStamp(state.policy?.["calendar-valid-until"])),
-    create(QuotaCards, {cards: quotaLocalCards(provider, state)}));
+    create(QuotaCards, {cards: quotaLocalCards(provider, state)}),
+    upstream?.codex_no_weekly_window && create(PanelNote, null, consoleText("quota.codexLocalWeek")),
+    otherWindowPercent !== null && create("p", {className: "console-help"}, consoleText("quota.codexOtherWindow") + ": " + consoleText("quota.codexUsedPct", {percent: quotaAmount.format(otherWindowPercent)})),
+    upstream?.allowed === false && otherWindowPercent === null && create(PanelNote, {error: true}, consoleText("quota.upstream_is_unavailable_or_exhausted_local_changes_cannot_restore_upstream_capacity")),
+    upstream?.allowed === false && otherWindowPercent !== null && create(PanelNote, {error: true},
+      consoleText("quota.codexOtherWindowBlocked", {percent: quotaAmount.format(otherWindowPercent)})));
 }
 
 function RateCheckStatus({snapshot}) {
@@ -682,7 +911,7 @@ function RateCheckStatus({snapshot}) {
     snapshot?.last_success_at && create("span", {className: "console-help"}, consoleText("rates.lastSuccessAt"), " ", quotaCardStamp(snapshot.last_success_at)));
 }
 
-function OfficialProviderRatesCard({provider, rates, refresh, disabled}) {
+function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh, disabled}) {
   const create = y.createElement;
   const [busy, setBusy] = y.useState(false);
   const [notice, setNotice] = y.useState("");
@@ -705,10 +934,11 @@ function OfficialProviderRatesCard({provider, rates, refresh, disabled}) {
     create("button", {type: "button", className: "console-button", onClick: sync, disabled: disabled || busy || !rates.can_sync}, consoleText(busy ? "rates.syncing" : "rates.sync"))},
     !rates.profile && create(PanelNote, null, consoleText("rates.syncConnection")),
     rates.profile && (rates.bootstrap || !snapshot?.version) && create(PanelNote, null, consoleText("rates.bootstrap")),
-    (snapshot?.source || snapshot?.version) && create("div", {className: "console-toolbar"},
-      snapshot.source && create("a", {href: snapshot.source, target: "_blank", rel: "noopener noreferrer"}, consoleText("rates.source")),
-      snapshot.version && create("span", {style: {overflowWrap: "anywhere"}}, snapshot.version),
-      snapshot.updated_at && create("span", null, consoleText("rates.publishedAt"), " ", quotaCardStamp(snapshot.updated_at)),
+    (snapshot?.source || snapshot?.version || calendarValidUntil) && create("div", {className: "console-toolbar"},
+      snapshot?.source && create("a", {href: snapshot.source, target: "_blank", rel: "noopener noreferrer"}, consoleText("rates.source")),
+      snapshot?.version && create("span", {style: {overflowWrap: "anywhere"}}, snapshot.version),
+      snapshot?.updated_at && create("span", null, consoleText("rates.publishedAt"), " ", quotaCardStamp(snapshot.updated_at)),
+      calendarValidUntil && create("span", null, consoleText("rates.holidayCalendarUntil"), " ", quotaCardStamp(calendarValidUntil)),
       create(RateCheckStatus, {snapshot})),
     note && create(PanelNote, {error: note === "rates.syncFailed"}, consoleText(note), note === "rates.syncFailed" && snapshot?.last_error ? " " + snapshot.last_error : ""),
     rates.missing_rates?.length > 0 && create("details", {className: "console-diagnostics"},
@@ -717,7 +947,7 @@ function OfficialProviderRatesCard({provider, rates, refresh, disabled}) {
     rates.models?.length > 0 && create(GLMProviderModelReadiness, {models: rates.models}));
 }
 
-function ManagedPolicyEditor({provider, state, refresh, disabled}) {
+function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = false, onClose}) {
   const create = y.createElement;
   const manualBudget = quotaProviderKind(provider) === "codex";
   const sources = usePanelRead("/provider-quota-policies/" + provider.id + "/connections", !disabled);
@@ -820,6 +1050,7 @@ function ManagedPolicyEditor({provider, state, refresh, disabled}) {
       quotaSaveFeedback(result);
       setNotice({key: manualBudget ? result.active ? "quota.weekly_budget_saved_and_quota_enforcement_is_active" : "quota.weekly_budget_saved_requests_remain_paused_while_upstream_status_is_unavailable" : result.active ? "quota.package_settings_saved_and_quota_enforcement_is_active" : "quota.package_settings_saved_requests_still_depend_on_upstream_status_and_user_allocation"});
       await refresh();
+      if (inSheet && onClose) onClose();
     } catch (error) {
       if (!current()) return;
       const detail = error?.data?.error || error?.response?.data?.error || error?.message;
@@ -829,54 +1060,57 @@ function ManagedPolicyEditor({provider, state, refresh, disabled}) {
       await refresh();
     } finally {if (current()) setSaving(false);}
   }
-  return create(PanelSection, {title: manualBudget ? consoleText("quota.codex_local_weekly_budget") : consoleText("quota.connect_package"), action: create("span", {className: "console-chip"}, manualBudget ? consoleText("quota.local_allocation") : quotaProviderKind(provider) === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan"))},
-    create("form", {onSubmit: submit},
-      create("div", {className: "console-toolbar"},
-        create("label", {className: "console-field"}, consoleText("quota.upstream_connection"), create("select", {className: "input", value: connectionID, disabled: Boolean(boundConnectionID) || disabled || saving || sources.pending && !sources.data,
-          onChange: event => {if (!boundConnectionID || event.target.value === boundConnectionID) choose(event.target.value);}}, create("option", {value: ""}, selectable.length ? consoleText("quota.select_a_configured_connection") : consoleText("quota.no_connections_available")),
-          connections.map(item => create("option", {key: item.id, value: item.id, disabled: item.disabled}, item.label + (item.disabled ? consoleText("quota.copy_16") : ""))))),
-        create("button", {type: "button", className: "console-button", disabled: !connection || connection.disabled || disabled || saving || preview.status === "loading", onClick: readPackage}, preview.status === "loading" ? consoleText("quota.reading") : manualBudget ? consoleText("quota.refresh_upstream_status") : consoleText("quota.read_package"))),
-      boundConnectionID && create("p", {className: "console-help"}, consoleText("providers.boundConnection"), " ", connection?.label || boundConnectionID, " · ", create(Yi, {to: "/ai-providers"}, consoleText("providers.manage"))),
-      sources.pending && !sources.data && create(PanelNote, null, consoleText("quota.loading_configured_upstream_connections")),
-      sources.error && create(PanelNote, {error: true}, consoleText("quota.could_not_load_connections_refresh_and_retry")),
-      sources.data && !selectable.length && create("div", {className: "console-empty"}, consoleText("quota.no_enabled_upstream_connections"), create(Yi, {to: "/ai-providers"}, consoleText("quota.configure_a_provider"))),
-      manualBudget && create(y.Fragment, null,
-        create("div", {className: "console-form-grid"}, create("label", {className: "console-field"}, consoleText("quota.local_weekly_budget_credits"),
-          create("input", {className: "input", name: "weekly-credits", required: true, value: limits["weekly-credits"] || "", inputMode: "decimal", disabled: saving || disabled, "aria-invalid": Boolean(errors["weekly-credits"]),
-            "aria-describedby": errors["weekly-credits"] ? "quota-error-weekly-credits" : "codex-weekly-budget-help", onChange: event => setLimits({"weekly-credits": event.target.value})}),
-          errors["weekly-credits"] && create("span", {id: "quota-error-weekly-credits", className: "console-inline-error"}, consoleText(errors["weekly-credits"])))),
-        create("p", {id: "codex-weekly-budget-help", className: "console-help"}, consoleText("quota.set_your_own_weekly_budget_in_credits_the_subscription_price_and_usage_percentage_do_not_determine_this_amount")),
-        create("p", {className: "console-help"}, consoleText("quota.codexStarterCredits")),
-        create("a", {href: "https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits", target: "_blank", rel: "noopener noreferrer", className: "console-help"}, consoleText("quota.codexOfficialLimitsSource"))),
-      preview.status === "idle" && connection && create("p", {className: "console-help"}, manualBudget ? consoleText("quota.you_can_save_the_budget_before_refreshing_account_status_and_weekly_reset_time") : consoleText("quota.read_the_package_to_see_its_actual_capacity_and_reset_time")),
-      preview.status === "unavailable" && create("div", {className: "console-status", "data-tone": "warning", role: "status"},
-        manualBudget ? consoleText("quota.weekly_budget_can_be_saved_requests_remain_paused_until_upstream_status_is_verified") : consoleText("quota.quota_enforcement_requires_a_verified_package_for_this_connection"), preview.data?.reason && create("p", null, quotaMessage(preview.data.reason))),
-      manualBudget && !quotaData && create(PanelNote, {error: preview.status === "error"}, consoleText(preview.status === "error" ? "quota.codexQuotaUnavailable" : "quota.codexQuotaLoading")),
-       (quotaData?.verified || hasWeeklyPercent) && create(y.Fragment, null,
-        create("div", {"aria-label": consoleText("quota.upstream_package_details")}, create(QuotaCards, {cards: quotaUpstreamCards(provider, quotaData)})),
-        quotaData.codex_no_weekly_window && create(PanelNote, null, consoleText("quota.codexLocalWeek")),
-        otherWindowPercent !== null && create("p", {className: "console-help"}, consoleText("quota.codexOtherWindow") + ": " + consoleText("quota.codexUsedPct", {percent: quotaAmount.format(otherWindowPercent)})),
-        quotaData.allowed === false && otherWindowPercent === null && create(PanelNote, {error: true}, consoleText("quota.upstream_is_unavailable_or_exhausted_local_changes_cannot_restore_upstream_capacity")),
-        quotaData.allowed === false && otherWindowPercent !== null && create(PanelNote, {error: true},
-          consoleText("quota.codexOtherWindowBlocked", {percent: quotaAmount.format(otherWindowPercent)})),
-        quotaProviderKind(provider) === "glm-coding-plan" && create("label", {className: "console-toolbar"}, create("input", {type: "checkbox", checked: customLimit, disabled: saving,
-          onChange: event => {setCustomLimit(event.target.checked); setErrors({});}}), consoleText("quota.set_a_custom_local_ceiling")),
-        customLimit && create("div", {className: "console-form-grid"}, provider.fields.map(([field, , label]) => create("label", {key: field, className: "console-field"}, consoleText("quota.local") + label,
-          create("input", {className: "input", value: limits[field] || "", inputMode: "decimal", disabled: saving, "aria-invalid": Boolean(errors[field]), "aria-describedby": errors[field] ? "quota-error-" + field : undefined,
-            onChange: event => setLimits({...limits, [field]: event.target.value})}), errors[field] && create("span", {id: "quota-error-" + field, className: "console-inline-error"}, consoleText(errors[field]))))),
-        quotaProviderKind(provider) === "glm-coding-plan" && create("div", {className: "console-models", "data-inherited-models": true},
-          create("p", {className: "console-help"}, consoleText("rates.inherited")),
-          create(Yi, {to: "/ai-providers"}, consoleText("rates.manageModels")),
-          create("p", null, (connection?.models || []).join(" · "))),
-        !manualBudget && matches && (!fresh || changed) && create(PanelNote, {error: true}, changed ? consoleText("quota.configuration_changed_read_the_package_again_before_confirming") : consoleText("quota.package_information_expired_read_it_again_before_saving"))),
-      manualBudget && changed && create(PanelNote, {error: true}, consoleText("quota.configuration_changed_refresh_upstream_status_before_confirming_the_budget")),
-      create("div", {className: "console-toolbar"}, create("button", {type: "submit", className: "console-primary", disabled: !ready || disabled || saving}, saving ? consoleText("quota.saving") : manualBudget ? consoleText("quota.save_weekly_budget") : consoleText("quota.save_package_settings")),
-        create("span", {className: "console-help"}, consoleText("quota.after_saving_set_individual_limits_in_user_allocation"))),
-      notice && create(PanelNote, {error: notice.error}, notice.key ? consoleText(notice.key) : notice.text),
-      (notice?.detail || preview.data?.reason) && create("details", {className: "console-diagnostics"}, create("summary", null, consoleText("quota.view_read_details")), create("p", null, notice?.detail || preview.data.reason))));
+  const formBody = create("form", {onSubmit: submit, className: inSheet ? "console-editor-form" : undefined},
+    create("div", {className: "console-toolbar"},
+      create("label", {className: "console-field"}, consoleText("quota.upstream_connection"), create("select", {className: "input", value: connectionID, disabled: Boolean(boundConnectionID) || disabled || saving || sources.pending && !sources.data,
+        onChange: event => {if (!boundConnectionID || event.target.value === boundConnectionID) choose(event.target.value);}}, create("option", {value: ""}, selectable.length ? consoleText("quota.select_a_configured_connection") : consoleText("quota.no_connections_available")),
+        connections.map(item => create("option", {key: item.id, value: item.id, disabled: item.disabled}, item.label + (item.disabled ? consoleText("quota.copy_16") : ""))))),
+      create("button", {type: "button", className: "console-button", disabled: !connection || connection.disabled || disabled || saving || preview.status === "loading", onClick: readPackage}, preview.status === "loading" ? consoleText("quota.reading") : manualBudget ? consoleText("quota.refresh_upstream_status") : consoleText("quota.read_package"))),
+    boundConnectionID && create("p", {className: "console-help"}, consoleText("providers.boundConnection"), " ", connection?.label || boundConnectionID, " · ", create(Yi, {to: "/ai-providers"}, consoleText("providers.manage"))),
+    sources.pending && !sources.data && create(PanelNote, null, consoleText("quota.loading_configured_upstream_connections")),
+    sources.error && create(PanelNote, {error: true}, consoleText("quota.could_not_load_connections_refresh_and_retry")),
+    sources.data && !selectable.length && create("div", {className: "console-empty"}, consoleText("quota.no_enabled_upstream_connections"), create(Yi, {to: "/ai-providers"}, consoleText("quota.configure_a_provider"))),
+    manualBudget && create(y.Fragment, null,
+      create("div", {className: "console-form-grid"}, create("label", {className: "console-field"}, consoleText("quota.local_weekly_budget_credits"),
+        create("input", {className: "input", name: "weekly-credits", required: true, value: limits["weekly-credits"] || "", inputMode: "decimal", disabled: saving || disabled, "aria-invalid": Boolean(errors["weekly-credits"]),
+          "aria-describedby": errors["weekly-credits"] ? "quota-error-weekly-credits" : "codex-weekly-budget-help", onChange: event => setLimits({"weekly-credits": event.target.value})}),
+        errors["weekly-credits"] && create("span", {id: "quota-error-weekly-credits", className: "console-inline-error"}, consoleText(errors["weekly-credits"])))),
+      create("p", {id: "codex-weekly-budget-help", className: "console-help"}, consoleText("quota.set_your_own_weekly_budget_in_credits_the_subscription_price_and_usage_percentage_do_not_determine_this_amount")),
+      create("p", {className: "console-help"}, consoleText("quota.codexStarterCredits")),
+      create("a", {href: "https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits", target: "_blank", rel: "noopener noreferrer", className: "console-help"}, consoleText("quota.codexOfficialLimitsSource"))),
+    preview.status === "idle" && connection && create("p", {className: "console-help"}, manualBudget ? consoleText("quota.you_can_save_the_budget_before_refreshing_account_status_and_weekly_reset_time") : consoleText("quota.read_the_package_to_see_its_actual_capacity_and_reset_time")),
+    preview.status === "unavailable" && create("div", {className: "console-status", "data-tone": "warning", role: "status"},
+      manualBudget ? consoleText("quota.weekly_budget_can_be_saved_requests_remain_paused_until_upstream_status_is_verified") : consoleText("quota.quota_enforcement_requires_a_verified_package_for_this_connection"), preview.data?.reason && create("p", null, quotaMessage(preview.data.reason))),
+    manualBudget && !quotaData && create(PanelNote, {error: preview.status === "error"}, consoleText(preview.status === "error" ? "quota.codexQuotaUnavailable" : "quota.codexQuotaLoading")),
+    (quotaData?.verified || hasWeeklyPercent) && create(y.Fragment, null,
+      create("div", {"aria-label": consoleText("quota.upstream_package_details")}, create(QuotaCards, {cards: quotaUpstreamCards(provider, quotaData)})),
+      quotaData.codex_no_weekly_window && create(PanelNote, null, consoleText("quota.codexLocalWeek")),
+      otherWindowPercent !== null && create("p", {className: "console-help"}, consoleText("quota.codexOtherWindow") + ": " + consoleText("quota.codexUsedPct", {percent: quotaAmount.format(otherWindowPercent)})),
+      quotaData.allowed === false && otherWindowPercent === null && create(PanelNote, {error: true}, consoleText("quota.upstream_is_unavailable_or_exhausted_local_changes_cannot_restore_upstream_capacity")),
+      quotaData.allowed === false && otherWindowPercent !== null && create(PanelNote, {error: true},
+        consoleText("quota.codexOtherWindowBlocked", {percent: quotaAmount.format(otherWindowPercent)})),
+      quotaProviderKind(provider) === "glm-coding-plan" && create("label", {className: "console-toolbar"}, create("input", {type: "checkbox", checked: customLimit, disabled: saving,
+        onChange: event => {setCustomLimit(event.target.checked); setErrors({});}}), consoleText("quota.set_a_custom_local_ceiling")),
+      customLimit && create("div", {className: "console-form-grid"}, provider.fields.map(([field, , label]) => create("label", {key: field, className: "console-field"}, consoleText("quota.local") + label,
+        create("input", {className: "input", value: limits[field] || "", inputMode: "decimal", disabled: saving, "aria-invalid": Boolean(errors[field]), "aria-describedby": errors[field] ? "quota-error-" + field : undefined,
+          onChange: event => setLimits({...limits, [field]: event.target.value})}), errors[field] && create("span", {id: "quota-error-" + field, className: "console-inline-error"}, consoleText(errors[field]))))),
+      quotaProviderKind(provider) === "glm-coding-plan" && !inSheet && create("div", {className: "console-models", "data-inherited-models": true},
+        create("p", {className: "console-help"}, consoleText("rates.inherited")),
+        create(Yi, {to: "/ai-providers"}, consoleText("rates.manageModels")),
+        create("p", null, (connection?.models || []).join(" · "))),
+      !manualBudget && matches && (!fresh || changed) && create(PanelNote, {error: true}, changed ? consoleText("quota.configuration_changed_read_the_package_again_before_confirming") : consoleText("quota.package_information_expired_read_it_again_before_saving"))),
+    manualBudget && changed && create(PanelNote, {error: true}, consoleText("quota.configuration_changed_refresh_upstream_status_before_confirming_the_budget")),
+    create("div", {className: inSheet ? "console-editor-actions" : "console-toolbar"},
+      inSheet && onClose && create("button", {type: "button", className: "console-button", disabled: saving, onClick: onClose}, consoleText("providers.cancel")),
+      create("button", {type: "submit", className: "console-primary", disabled: !ready || disabled || saving}, saving ? consoleText("quota.saving") : manualBudget ? consoleText("quota.save_weekly_budget") : consoleText("quota.save_package_settings")),
+      !inSheet && create("span", {className: "console-help"}, consoleText("quota.after_saving_set_individual_limits_in_user_allocation"))),
+    notice && create(PanelNote, {error: notice.error}, notice.key ? consoleText(notice.key) : notice.text),
+    (notice?.detail || preview.data?.reason) && create("details", {className: "console-diagnostics"}, create("summary", null, consoleText("quota.view_read_details")), create("p", null, notice?.detail || preview.data.reason)));
+  return inSheet ? formBody : create(PanelSection, {title: manualBudget ? consoleText("quota.codex_local_weekly_budget") : consoleText("quota.connect_package"),
+    action: create("span", {className: "console-chip"}, manualBudget ? consoleText("quota.local_allocation") : quotaProviderKind(provider) === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan"))}, formBody);
 }
 
-function ManagedClientPolicyEditor({provider, client, state, refresh, disabled}) {
+function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, inSheet = false, onClose}) {
   const create = y.createElement;
   const [notice, setNotice] = y.useState("");
   const [busy, setBusy] = y.useState(false);
@@ -901,6 +1135,7 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled})
       quotaSaveFeedback(result);
       setNotice("");
       await refresh();
+      if (inSheet && onClose) onClose();
     } catch (error) {
       const [key] = quotaSaveError(error);
       setNotice(error?.data?.error || error?.response?.data?.error || consoleText(key));
@@ -908,10 +1143,26 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled})
     }
     finally {setBusy(false);}
   }
-  return create(PanelSection, {title: consoleText("quota.edit_user_allocation")}, create("form", {onSubmit: submit, style: {...quotaControls, alignItems: "end"}},
-    provider.fields.map(([field, , label]) => create("label", {key: field}, label,
-      create("input", {className: "input", name: field, defaultValue: client.policy?.[field] ?? "0", inputMode: "decimal", disabled: disabled || busy, style: {display: "block", width: "11em"}}),
+  const usageSummary = create("div", {className: "console-quota-sheet-meta"},
+    create("span", {className: "console-help"}, [client.id, client.tenant_name || client.tenant_id || consoleText("quota.default_tenant")].filter(Boolean).join(" · ")),
+    provider.fields.map(([field, , label]) => {
+      const usedVal = client.usage?.[field]?.used;
+      const pendingVal = client.usage?.[field]?.pending;
+      return create("span", {key: field, className: "console-chip"},
+        label + " · " + consoleText("quota.usedShort") + " " + (usedVal != null ? quotaPretty(usedVal) + " " + provider.unit : consoleText("quota.pending_confirmation")) +
+        (pendingVal != null && (quotaNano(pendingVal) ?? 0n) > 0n ? " · " + consoleText("quota.pendingShort") + " " + quotaPretty(pendingVal) + " " + provider.unit : ""));
+    }));
+  const form = create("form", {onSubmit: submit, className: inSheet ? "console-editor-form" : undefined, style: inSheet ? undefined : {...quotaControls, alignItems: "end"}},
+    inSheet && usageSummary,
+    provider.fields.map(([field, , label]) => create("label", {key: field, className: "console-field"}, label,
+      create("input", {className: "input", name: field, defaultValue: client.policy?.[field] ?? "0", inputMode: "decimal", disabled: disabled || busy,
+        style: inSheet ? undefined : {display: "block", width: "11em"}}),
       limits[field] !== null && create("small", {className: "console-help"}, consoleText("quota.maxForUser", {amount: quotaPretty(quotaDecimal(limits[field])), unit: provider.unit})))),
-    create("button", {className: "console-primary", type: "submit", disabled: disabled || busy}, busy ? consoleText("quota.copy_137") : consoleText("quota.save_user_quota")),
-    notice && create(PanelNote, {error:true}, notice)));
+    notice && create(PanelNote, {error:true}, notice),
+    create("div", {className: inSheet ? "console-editor-actions" : undefined},
+      inSheet && onClose && create("button", {className: "console-button", type: "button", disabled: busy, onClick: onClose}, consoleText("providers.cancel")),
+      create("button", {className: "console-primary", type: "submit", disabled: disabled || busy}, busy ? consoleText("quota.copy_137") : consoleText("quota.save_user_quota"))),
+    inSheet && create("div", {className: "console-quota-navigation"},
+      create(Yi, {to: "/usage-history?provider=" + quotaPolicyKey(provider) + "&client=" + encodeURIComponent(client.id)}, consoleText("quota.view_this_user_s_request_history"))));
+  return inSheet ? form : create(PanelSection, {title: consoleText("quota.edit_user_allocation")}, form);
 }

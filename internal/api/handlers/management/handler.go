@@ -59,6 +59,7 @@ type Handler struct {
 	mu                      sync.Mutex
 	clientChangeMu          sync.Mutex
 	clientRemovalHistory    clientRemovalHistory
+	arkUsageReader          arkUsageReader
 	authStatusMu            sync.Mutex
 	reloadMu                sync.Mutex
 	reloadGeneration        uint64

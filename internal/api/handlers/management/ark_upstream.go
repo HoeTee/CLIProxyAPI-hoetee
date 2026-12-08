@@ -18,10 +18,39 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/usagehistory"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 	"github.com/tidwall/gjson"
 )
+
+type arkUsageReader interface {
+	ArkMonthlyUsage(context.Context, string, time.Time) (usagehistory.ArkAccountMonthlyUsage, error)
+}
+
+// SetArkUsageReader attaches the SQLite ledger used to report per-user monthly local usage for Ark providers.
+func (h *Handler) SetArkUsageReader(reader arkUsageReader) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.arkUsageReader = reader
+	h.mu.Unlock()
+}
+
+func (h *Handler) readArkMonthlyUsage(ctx context.Context, accountID string, now time.Time) *usagehistory.ArkAccountMonthlyUsage {
+	h.mu.Lock()
+	reader := h.arkUsageReader
+	h.mu.Unlock()
+	if reader == nil || accountID == "" {
+		return nil
+	}
+	summary, err := reader.ArkMonthlyUsage(ctx, accountID, now)
+	if err != nil {
+		return nil
+	}
+	return &summary
+}
 
 func isArkProtocol(protocol string) bool {
 	return protocol == arkplan.Protocol || protocol == arkplan.EmbeddingProtocol
@@ -129,10 +158,14 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 	runtime := cfg.ArkRuntime()
 	now := time.Now()
 	observation, state, latest := runtime.QuotaStatus(*entry.ArkPlan, now)
-	status := gin.H{"provider": entry.ProviderKey(), "unit": arkplan.Unit, "state": state, "observation": observation,
+	status := gin.H{"provider": entry.ProviderKey(), "provider_name": entry.Name, "base_url": entry.BaseURL,
+		"unit": arkplan.Unit, "state": state, "observation": observation,
 		"allocations": entry.ArkPlan.Allocations, "latest_refresh": latest, "disabled": entry.Disabled,
 		"unknown_quota":                     entry.ArkPlan.EffectiveUnknownQuota(),
 		"management_credentials_configured": entry.ArkPlan.HasManagementCredentials()}
+	if monthly := h.readArkMonthlyUsage(c.Request.Context(), entry.ArkPlan.AccountID, now); monthly != nil {
+		status["monthly_usage"] = monthly
+	}
 	if refresh != nil {
 		status["refresh"] = refresh
 	}
@@ -367,6 +400,172 @@ func (h *Handler) PatchArkAllocation(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"provider": providerID, "client": clientID, "allocation": amount})
+}
+
+type arkBulkAllocationChange struct {
+	Client   string          `json:"client"`
+	Expected json.RawMessage `json:"expected_allocation"`
+	Amount   json.RawMessage `json:"allocation"`
+}
+
+// PatchArkAllocationsBulk atomically updates multiple client allocations for an Ark upstream.
+func (h *Handler) PatchArkAllocationsBulk(c *gin.Context) {
+	var payload struct {
+		Changes []arkBulkAllocationChange `json:"changes"`
+	}
+	if c.ShouldBindJSON(&payload) != nil || len(payload.Changes) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide a non-empty changes list"})
+		return
+	}
+	type parsedChange struct {
+		client   string
+		expected *quotameter.Amount
+		amount   *quotameter.Amount
+	}
+	changes := make([]parsedChange, 0, len(payload.Changes))
+	seen := make(map[string]struct{}, len(payload.Changes))
+	for _, item := range payload.Changes {
+		clientID := strings.TrimSpace(item.Client)
+		if clientID == "" || len(item.Expected) == 0 || len(item.Amount) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "each change must include client, expected_allocation, and allocation"})
+			return
+		}
+		if _, dup := seen[clientID]; dup {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("duplicate client %q in bulk allocation changes", clientID)})
+			return
+		}
+		seen[clientID] = struct{}{}
+		var expected, amount *quotameter.Amount
+		if json.Unmarshal(item.Expected, &expected) != nil || json.Unmarshal(item.Amount, &amount) != nil ||
+			(expected != nil && *expected < 0) || (amount != nil && *amount < 0) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "allocation must be null or a non-negative decimal with up to nine fractional digits"})
+			return
+		}
+		changes = append(changes, parsedChange{client: clientID, expected: expected, amount: amount})
+	}
+	c.Header("Cache-Control", "no-store")
+	providerID := c.Param("provider")
+	h.mu.Lock()
+	previous := h.cfg
+	next := previous.CloneForRuntime()
+	entry := arkProvider(next, providerID)
+	if entry == nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "Ark upstream not found"})
+		return
+	}
+	if h.configReloadHook == nil || (h.configReloadReady != nil && !h.configReloadReady()) {
+		h.mu.Unlock()
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration reload is not ready; retry shortly"})
+		return
+	}
+	allocations := arkAllocations(entry)
+	for _, change := range changes {
+		_, allocated := (*allocations)[change.client]
+		clientExists := slices.ContainsFunc(next.Clients, func(client config.ClientConfig) bool { return client.ID == change.client })
+		if !clientExists && (change.amount != nil || !allocated) {
+			h.mu.Unlock()
+			c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("Ark allocation client %q not found", change.client)})
+			return
+		}
+		if !arkAllocationMatches(*allocations, change.client, change.expected) {
+			h.mu.Unlock()
+			c.JSON(http.StatusConflict, gin.H{"code": "quota.revision_conflict", "error": "allocation changed, reload the current values before editing"})
+			return
+		}
+	}
+	for _, change := range changes {
+		if change.amount == nil {
+			delete(*allocations, change.client)
+		} else {
+			if *allocations == nil {
+				*allocations = make(map[string]quotameter.Amount)
+			}
+			(*allocations)[change.client] = *change.amount
+		}
+	}
+	h.cfg = next
+	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
+	if !saved {
+		h.cfg = previous
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
+	h.mu.Lock()
+	live := arkProvider(h.runtimeConfig, providerID)
+	applied := live != nil
+	if applied {
+		liveAllocations := *arkAllocations(live)
+		for _, change := range changes {
+			if !arkAllocationMatches(liveAllocations, change.client, change.amount) {
+				applied = false
+				break
+			}
+		}
+	}
+	var currentAllocations map[string]quotameter.Amount
+	if live != nil {
+		currentAllocations = maps.Clone(*arkAllocations(live))
+	}
+	h.mu.Unlock()
+	if !applied {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "saved to config.yaml but allocations are not active in the running service"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"provider": providerID, "allocations": currentAllocations})
+}
+
+// PatchArkPolicy updates quota admission policy settings (such as unknown-quota) on an Ark Agent Plan connection.
+func (h *Handler) PatchArkPolicy(c *gin.Context) {
+	var body struct {
+		UnknownQuota *string `json:"unknown_quota"`
+	}
+	if c.ShouldBindJSON(&body) != nil || body.UnknownQuota == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide unknown_quota ('allow' or 'deny')"})
+		return
+	}
+	policy := strings.ToLower(strings.TrimSpace(*body.UnknownQuota))
+	if policy != "allow" && policy != "deny" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown_quota must be 'allow' or 'deny'"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	providerID := c.Param("provider")
+	h.mu.Lock()
+	previous := h.cfg
+	next := previous.CloneForRuntime()
+	entry := arkProvider(next, providerID)
+	if entry == nil || entry.ArkPlan == nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "Ark Agent Plan upstream not found"})
+		return
+	}
+	if h.configReloadHook == nil || (h.configReloadReady != nil && !h.configReloadReady()) {
+		h.mu.Unlock()
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration reload is not ready; retry shortly"})
+		return
+	}
+	entry.ArkPlan.UnknownQuota = policy
+	h.cfg = next
+	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
+	if !saved {
+		h.cfg = previous
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+	h.reloadConfigAfterManagementSave(context.WithoutCancel(c.Request.Context()), snapshot)
+	h.mu.Lock()
+	live := arkProvider(h.runtimeConfig, providerID)
+	applied := live != nil && live.ArkPlan != nil && live.ArkPlan.EffectiveUnknownQuota() == policy
+	h.mu.Unlock()
+	if !applied {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "saved to config.yaml but the policy is not active in the running service"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"provider": providerID, "unknown_quota": policy})
 }
 
 func arkAllocationMatches(allocations map[string]quotameter.Amount, id string, expected *quotameter.Amount) bool {

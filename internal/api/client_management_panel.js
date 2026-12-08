@@ -73,7 +73,7 @@ function PanelClientsPage() {
   const selectedRows = visibleClients.filter(client => checked.has(client.id));
   const assignableProviders = catalog.providers.filter(provider => provider.canAssign !== false);
   const providerLabels = new Map(catalog.providers.map(provider => [provider.id, provider.name]));
-  const managedProviders = catalog.providers.filter(provider => provider.fields?.length);
+  const managedProviders = catalog.providers.filter(provider => provider.fields?.length || isArkProtocol(provider.kind));
   function resetBulk() {setChecked(new Set()); setShowBulk(false); setQuotaOpen(false);}
   y.useEffect(() => {
     if (tenant && tenants.data && !tenants.data.tenants.some(row => row.id === tenant)) {

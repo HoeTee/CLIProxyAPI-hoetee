@@ -53,11 +53,12 @@ function ProviderQuotaWarnings({provider, warnings}) {
       create("ul", null, warnings.map(item => create("li", {key:item.code + ":" + item.dimension}, quotaWarningText(item, provider))))));
 }
 
-function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSelection, disabled}) {
+function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSelection, disabled, onClose, inSheet = false}) {
   const create = y.createElement;
   const t = consoleText;
+  const isArk = isArkProtocol(provider?.kind);
   const [mode, setMode] = y.useState("same");
-  const [draft, setDraft] = y.useState({});
+  const [draft, setDraft] = y.useState(() => isArk && provider?.fields?.length === 1 ? {[provider.fields[0][0]]: ""} : {});
   const [preview, setPreview] = y.useState(null);
   const [invalid, setInvalid] = y.useState([]);
   const [page, setPage] = y.useState(0);
@@ -66,7 +67,8 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
   const alive = y.useRef(true);
   y.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const selectedIDs = JSON.stringify([...selected].sort());
-  const current = preview?.revision === state.revision && preview?.selectedIDs === selectedIDs;
+  const stateToken = isArk ? JSON.stringify(state?.allocations || {}) : state?.revision;
+  const current = preview?.revision === stateToken && preview?.selectedIDs === selectedIDs;
   function update(next) {
     setDraft(next); setPreview(null); setInvalid([]);
   }
@@ -100,7 +102,7 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
       return;
     }
     setPage(0);
-    setPreview({revision:state.revision,selectedIDs,rows,totals});
+    setPreview({revision:stateToken,selectedIDs,rows,totals});
   }
   async function save() {
     if (locked.current || !current || disabled || !preview.rows.some(row => row.changed)) return;
@@ -108,26 +110,47 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
     setBusy(true);
     const changes = preview.rows.filter(row => row.changed).map(({id,policy}) => ({id,policy}));
     try {
-      const result = await op.patch("/provider-quota-policies/" + provider.id, {
-        expected_revision:preview.revision,
-        clients:changes
-      });
-      if (alive.current) {
-        quotaSaveFeedback(result);
-        clearSelection();
+      if (isArk) {
+        const field = provider.fields[0][0];
+        const arkChanges = changes.map(({id, policy}) => {
+          const hasExisting = Object.hasOwn(state?.allocations || {}, id);
+          return {
+            client: id,
+            expected_allocation: hasExisting ? state.allocations[id] : null,
+            allocation: policy[field] ?? null
+          };
+        });
+        await op.patch("/ark-upstreams/" + encodeURIComponent(provider.id) + "/allocations", {changes: arkChanges});
+        if (alive.current) {
+          consoleNotify("quota.saved", {}, "success");
+          clearSelection();
+          onClose?.();
+        }
+        await refresh();
+      } else {
+        const result = await op.patch("/provider-quota-policies/" + provider.id, {
+          expected_revision:preview.revision,
+          clients:changes
+        });
+        if (alive.current) {
+          quotaSaveFeedback(result);
+          clearSelection();
+          onClose?.();
+        }
+        await refresh();
       }
-      await refresh();
     } catch (error) {
       const observed = await refresh();
       if (alive.current) {
         const [key,tone] = quotaSaveError(error);
-        const persisted = key === "quota.unknownSave" && observed?.revision !== preview.revision && changes.every(change => {
+        const persisted = !isArk && key === "quota.unknownSave" && observed?.revision !== preview.revision && changes.every(change => {
           const actual = observed?.clients?.find(client => client.id === change.id)?.policy;
           return actual && Object.keys(change.policy).every(field => String(change.policy[field]) === String(actual[field]));
         });
         if (persisted) {
           quotaSaveFeedback(observed);
           clearSelection();
+          onClose?.();
         } else {
           consoleNotify(key,{},tone);
         }
@@ -143,9 +166,9 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
       create("thead", null, create("tr", null, headings.map((text,index) => create("th", {key:index, scope:"col"}, text)))),
       create("tbody", null, rows.map(row => create("tr", {key:row.id}, row.cells.map((value,index) =>
         create("td", {key:index, "data-label":headings[index]}, value)))))));
-  return create(PanelSection, {title:t("quota.bulkTitle")},
+  const content = create(y.Fragment, null,
     create("p", {className:"console-help"}, t("quota.bulkHelp")),
-    create("form", {onSubmit:inspect},
+    create("form", {onSubmit:inspect, className: inSheet ? "console-editor-form" : undefined},
       create("fieldset", {disabled:busy || disabled},
         create("label", {className:"console-field"}, t("quota.bulkMode"),
           create("select", {className:"input", value:mode, onChange:event => {setMode(event.target.value); setPreview(null);}},
@@ -176,9 +199,12 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
           id,cells:[create(y.Fragment,null,client.display_name || id,
             client.disabled && create("small",null,t("quota.bulkDisabled")),
             client.allowed_providers?.length > 0 && !client.allowed_providers.includes(provider.id) && create("small",null,t("quota.bulkNoPermission"))),
-          ...provider.fields.map(([key]) => quotaPretty(client.policy?.[key] ?? "0") + " → " + quotaPretty(policy[key] ?? "0"))]
+          ...provider.fields.map(([key]) => (client.policy?.[key] == null ? t("quota.unallocated") : quotaPretty(client.policy[key])) + " → " + quotaPretty(policy[key] ?? "0"))]
         }))),
       create(ConsolePagination, {page,total:preview.rows.length,onChange:setPage}),
-      create("button", {type:"button",className:"console-primary",onClick:save,
-        disabled:!current || busy || disabled || !preview.rows.some(row => row.changed)}, busy ? t("quota.saving") : t("quota.bulkSave"))));
+      create("div", {className: "console-editor-actions"},
+        onClose && create("button", {type:"button", className:"console-button", onClick:onClose, disabled:busy}, t("providers.cancel")),
+        create("button", {type:"button",className:"console-primary",onClick:save,
+          disabled:!current || busy || disabled || !preview.rows.some(row => row.changed)}, busy ? t("quota.saving") : t("quota.bulkSave")))));
+  return inSheet ? content : create(PanelSection, {title:t("quota.bulkTitle")}, content);
 }

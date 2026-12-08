@@ -27,7 +27,9 @@ func TestArkWorkbenchPreservesConnectionSettings(t *testing.T) {
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte(`
 remote-management: {secret-key: workbench-admin}
-clients: [{id: studio, api-key: workbench-studio}]
+clients:
+  - {id: studio, api-key: workbench-studio}
+  - {id: designer, api-key: workbench-designer}
 usage-board:
   providers: {openai-compatible-existing: true}
 openai-compatibility:
@@ -245,6 +247,27 @@ openai-compatibility:
 	if strings.Contains(read("/openai-compatibility"), "workbench-chat-secret") {
 		t.Fatal("a management GET disclosed the created IAM secret")
 	}
+	// Policy endpoint updates unknown-quota cleanly without disturbing credentials, models, or allocations.
+	write(http.MethodPatch, "/ark-upstreams/"+created.ProviderKey()+"/policy", http.StatusBadRequest, map[string]any{"unknown_quota": "invalid"})
+	write(http.MethodPatch, "/ark-upstreams/"+created.ProviderKey()+"/policy", http.StatusOK, map[string]any{"unknown_quota": "deny"})
+	if updated := load().OpenAICompatibility[2]; updated.ArkPlan.UnknownQuota != "deny" || updated.ArkPlan.AccessKey != "AKIA0000000000005678" || len(updated.Models) != 1 {
+		t.Fatalf("policy patch altered unrelated Ark fields: %+v", updated.ArkPlan)
+	}
+	// Bulk allocation endpoint atomically updates multiple clients and rejects stale expected values.
+	write(http.MethodPatch, "/ark-upstreams/"+created.ProviderKey()+"/allocations", http.StatusOK, map[string]any{
+		"changes": []map[string]any{
+			{"client": "designer", "expected_allocation": nil, "allocation": "120"},
+			{"client": "studio", "expected_allocation": nil, "allocation": "80.5"},
+		},
+	})
+	if updated := load().OpenAICompatibility[2].ArkPlan.Allocations; updated["designer"].String() != "120" || updated["studio"].String() != "80.5" {
+		t.Fatalf("bulk Ark allocations were not saved: %+v", updated)
+	}
+	write(http.MethodPatch, "/ark-upstreams/"+created.ProviderKey()+"/allocations", http.StatusConflict, map[string]any{
+		"changes": []map[string]any{
+			{"client": "designer", "expected_allocation": "999", "allocation": "50"},
+		},
+	})
 }
 
 // TestArkWorkbenchPanelScripts drives the embedded workbench scripts against the record shape
@@ -331,7 +354,8 @@ context.resources = [plan, payg];
 context.provider = {id: plan.id, name: 'plan', kind: 'ark-agent-plan', billingUnit: 'AFP'};
 
 function walk(node) { if (!node || typeof node !== 'object') return []; return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)]; }
-const pure = new Set(['PanelSection', 'PanelNote', 'ArkQuotaWindows', 'QuotaCards', 'QuotaDetailCard', 'ArkCategoryPicker']);
+const pure = new Set(['PanelSection', 'PanelNote', 'ArkQuotaWindows', 'QuotaCards', 'QuotaDetailCard', 'ArkCategoryPicker',
+  'QuotaSummaryBar', 'ArkOfficialRatesCard', 'RateCheckStatus', 'QuotaEditorSheet', 'ManagedClientTable']);
 function expand(node) {
   if (!node || typeof node !== 'object') return [];
   if (typeof node.type === 'function' && pure.has(node.type.name)) return expand(node.type(node.props));
@@ -589,11 +613,19 @@ await button(tree, '清除 IAM 密钥').props.onClick(); tree = clearEnv();
 await submit(tree);
 assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'clear-management-keys': true, 'access-key-env': '', 'secret-key-env': ''}});
 
-// Quotas and Allocations matches other providers (no Usage History toolbar link) and omits upstream quota cards/errors without IAM keys.
-statusData['/ark-upstreams/' + plan.id] = {state: 'unknown', observation: {}, allocations: {}, unknown_quota: 'allow',
-  management_credentials_configured: false,
+// Quotas and Allocations matches other providers (two sub-tabs, unified summary bar, OpenAI-style user rows, bulk & Sheet editors)
+// and omits upstream quota cards/errors without IAM keys.
+statusData['/clients'] = {clients: [
+  {id: 'alice', display_name: 'Alice', tenant_id: 'default', tenant_name: '默认租户'},
+  {id: 'bob', display_name: 'Bob', tenant_id: 'default', tenant_name: '默认租户'},
+]};
+statusData['/ark-upstreams/' + plan.id] = {state: 'unknown', observation: {}, allocations: {alice: '200'}, unknown_quota: 'allow',
+  provider_name: 'plan', management_credentials_configured: false,
+  monthly_usage: {month_start: '2026-12-01T00:00:00+08:00', month_reset: '2027-01-01T00:00:00+08:00',
+    total: {used: '12.5', pending: '2'}, clients: {alice: {used: '12.5', pending: '2'}}},
   latest_refresh: {state: 'failed', checked_at: '2026-12-07T10:08:05Z', error: 'Ark management AK/SK are unavailable'}};
-const quotaPage = mount(() => vm.runInContext('ArkQuotaPage({provider, connected: true, selection: {tenant: "", client: ""}, select(){}})', context));
+let arkSelection = {view: 'overall', tenant: '', client: ''};
+const quotaPage = mount(() => vm.runInContext('ArkQuotaPage({provider, connected: true, selection: arkSelection, select: next => Object.assign(arkSelection, next)})', Object.assign(context, {arkSelection})));
 const refreshQuota = nodes => nodes.find(n => n.type === 'button' && n.props.children[0] === '刷新额度');
 const explains = nodes => nodes.some(n => n.type === 'p' && JSON.stringify(n.props?.children ?? []).includes('此连接未配置火山引擎 AK/SK'));
 let page = expand(quotaPage());
@@ -607,12 +639,29 @@ assert.ok(!page.some(n => JSON.stringify(n.props?.children ?? []).includes('Ark 
   'without IAM keys the quota page must not show a failed refresh banner');
 assert.ok(!page.some(n => n.props?.className === 'console-quota-cards'),
   'without IAM keys the quota page must not show empty upstream quota cards');
+assert.ok(JSON.stringify(page).includes('12.5 AFP'), 'local monthly usage total must appear in local-only mode');
+// Opening the Plan & Policy Sheet lets the operator save unknown_quota via PATCH /policy.
+const editPolicyBtn = page.find(n => n.type === 'button' && n.props.children[0] === '编辑上限与策略');
+assert.ok(editPolicyBtn, 'Ark Plan & Limits summary bar must expose the policy Sheet trigger');
+editPolicyBtn.props.onClick({currentTarget: {}});
+page = expand(quotaPage());
+const policyFormNode = page.find(n => n.type?.name === 'ArkPolicyEditor');
+assert.ok(policyFormNode, 'policy Sheet must mount ArkPolicyEditor');
+// With IAM keys, upstream quota cards render cleanly.
 statusData['/ark-upstreams/' + plan.id].management_credentials_configured = true;
 page = expand(quotaPage());
 assert.equal(refreshQuota(page).props.disabled, false);
 assert.ok(!explains(page));
 assert.ok(page.some(n => n.props?.className === 'console-quota-cards'),
   'with IAM keys the quota page must render the upstream quota cards');
+// Switching to the User Allocations sub-tab renders OpenAI-style resource rows with monthly local usage and bulk controls.
+arkSelection.view = 'users';
+page = expand(quotaPage());
+assert.ok(page.some(n => n.props?.['data-quota-user-resources'] === plan.id),
+  'Ark User Allocations must use the unified OpenAI-style resource table');
+assert.ok(JSON.stringify(page).includes('12.5 AFP'), 'Ark User Allocations must show each user monthly local usage');
+assert.ok(page.some(n => n.type === 'button' && n.props.children[0] === '批量额度分配'),
+  'Ark User Allocations must support bulk editing');
 assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', context)), ['chat', 'image', 'embedding', 'video', 'audio']);
 })().catch(error => {console.error(error); process.exitCode = 1;});
 `

@@ -5,10 +5,83 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/arkplan"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
+
+// ArkUsageSummary reports settled and pending local usage in an Ark billing unit.
+type ArkUsageSummary struct {
+	Used    quotameter.Amount `json:"used"`
+	Pending quotameter.Amount `json:"pending"`
+}
+
+// ArkAccountMonthlyUsage summarizes local Beijing-month usage for one Ark account.
+type ArkAccountMonthlyUsage struct {
+	MonthStart time.Time                  `json:"month_start"`
+	MonthReset time.Time                  `json:"month_reset"`
+	Total      ArkUsageSummary            `json:"total"`
+	Clients    map[string]ArkUsageSummary `json:"clients"`
+}
+
+func arkBeijingLocation() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	return time.FixedZone("CST", 8*3600)
+}
+
+// ArkMonthlyUsage returns the current Beijing-month settled and pending usage for an Ark account.
+func (s *Store) ArkMonthlyUsage(ctx context.Context, accountID string, now time.Time) (ArkAccountMonthlyUsage, error) {
+	loc := arkBeijingLocation()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	local := now.In(loc)
+	monthStart := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc)
+	monthReset := monthStart.AddDate(0, 1, 0)
+	summary := ArkAccountMonthlyUsage{
+		MonthStart: monthStart,
+		MonthReset: monthReset,
+		Clients:    make(map[string]ArkUsageSummary),
+	}
+	if s == nil || s.db == nil || accountID == "" {
+		return summary, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT client_id, state, COALESCE(SUM(held), 0)
+		FROM history_ark
+		WHERE account_id=? AND dispatched_at>=?
+		GROUP BY client_id, state`, accountID, monthStart.UnixMilli())
+	if err != nil {
+		return summary, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var clientID, state string
+		var held int64
+		if err := rows.Scan(&clientID, &state, &held); err != nil {
+			return summary, err
+		}
+		if held <= 0 {
+			continue
+		}
+		amount := quotameter.Amount(held)
+		entry := summary.Clients[clientID]
+		switch state {
+		case "settled":
+			entry.Used += amount
+			summary.Total.Used += amount
+		case "in_flight", "pending":
+			entry.Pending += amount
+			summary.Total.Pending += amount
+		default:
+			continue
+		}
+		summary.Clients[clientID] = entry
+	}
+	return summary, rows.Err()
+}
 
 const arkSchema = `
 CREATE TABLE IF NOT EXISTS history_ark (
