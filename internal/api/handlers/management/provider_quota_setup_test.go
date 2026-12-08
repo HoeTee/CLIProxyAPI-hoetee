@@ -700,3 +700,164 @@ func TestNamedCompatibilityQuotaSetupAndAllocationRemainInSelectedProvider(t *te
 		t.Fatal("independent API provider accounting identity was merged")
 	}
 }
+
+func TestProviderQuotaPolicyIncludesConfiguredConnectionsWhenUnbound(t *testing.T) {
+	h, router, _, _ := quotaSetupFixture(t)
+	if _, err := h.authManager.Register(context.Background(), &coreauth.Auth{
+		ID:         "setup-deepseek",
+		Provider:   "deepseek",
+		Label:      "deepseek",
+		Status:     coreauth.StatusActive,
+		Attributes: map[string]string{"api_key": "local-deepseek-secret", "base_url": "https://api.deepseek.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	registry.GetGlobalRegistry().RegisterClient("setup-deepseek", "deepseek", []*registry.ModelInfo{{ID: "deepseek-chat"}})
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient("setup-deepseek") })
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/policies/deepseek", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /policies/deepseek: %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, forbidden := range []string{"local-deepseek-secret", "local-client-test-secret", "api_key", "base_url"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Fatalf("policy response leaked %s", forbidden)
+		}
+	}
+	var payload struct {
+		ConfiguredConnections []quotaSetupConnection `json:"configured_connections"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.ConfiguredConnections) != 1 {
+		t.Fatalf("expected 1 configured connection, got %+v", payload.ConfiguredConnections)
+	}
+	conn := payload.ConfiguredConnections[0]
+	if conn.ID != "setup-deepseek" || conn.Label != "deepseek" || conn.Disabled || conn.Selected {
+		t.Fatalf("unexpected configured connection: %+v", conn)
+	}
+	if len(conn.Models) != 1 || conn.Models[0] != "deepseek-chat" {
+		t.Fatalf("unexpected configured connection models: %+v", conn.Models)
+	}
+}
+
+func TestQuotaSetupRefreshUpstreamOperation(t *testing.T) {
+	h, router, _, reset := quotaSetupFixture(t)
+
+	// Unbound provider returns 409 quota.not_ready.
+	unbound := setupRequest(t, router, "setup", map[string]any{"operation": refreshUpstreamQuotaOperation}, http.StatusConflict)
+	if string(unbound["code"]) != `"quota.not_ready"` {
+		t.Fatalf("unexpected unbound code: %s", unbound["code"])
+	}
+
+	// Extra fields with operation are rejected with 400.
+	setupRequest(t, router, "setup", map[string]any{"operation": refreshUpstreamQuotaOperation, "connection_id": "setup-glm"}, http.StatusBadRequest)
+
+	// Bind the connection first.
+	setupRequest(t, router, "setup", setupBody(t, router), http.StatusOK)
+
+	// Successful manual upstream refresh returns 200 with refreshed=true.
+	refreshCalls := 0
+	helps.RegisterManagedUpstreamRefresher("glm-coding-plan", func(_ context.Context, _ *config.Config, _ *coreauth.Auth, p config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		refreshCalls++
+		five, weekly := quotameter.Amount(28000*quotameter.Scale), quotameter.Amount(90000*quotameter.Scale)
+		return helps.ManagedUpstreamState{
+			Provider: "glm-coding-plan", AccountID: p.AccountID, PoolID: p.PoolID,
+			Source: "isolated-test-adapter", ObservedAt: time.Now().UTC(), WeeklyReset: reset, Allowed: true,
+			FiveHourCapacity: &five, WeeklyCapacity: &weekly,
+		}, nil
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/policies/glm-coding-plan/setup", strings.NewReader(`{"operation":"refresh-upstream"}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh-upstream status %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected Cache-Control no-store, got %q", rec.Header().Get("Cache-Control"))
+	}
+	var okResp map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &okResp); err != nil {
+		t.Fatal(err)
+	}
+	if string(okResp["refreshed"]) != "true" || refreshCalls != 1 {
+		t.Fatalf("expected refreshed=true and 1 call, got refreshed=%s calls=%d", okResp["refreshed"], refreshCalls)
+	}
+	if _, hasErr := okResp["refresh_error"]; hasErr {
+		t.Fatalf("unexpected refresh_error on success: %s", okResp["refresh_error"])
+	}
+
+	// Failing manual upstream refresh returns 200 with refreshed=false and refresh_error.
+	helps.RegisterManagedUpstreamRefresher("glm-coding-plan", func(context.Context, *config.Config, *coreauth.Auth, config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		return helps.ManagedUpstreamState{}, errors.New("upstream quota endpoint unavailable")
+	})
+	failResp := setupRequest(t, router, "setup", map[string]any{"operation": refreshUpstreamQuotaOperation}, http.StatusOK)
+	if string(failResp["refreshed"]) != "false" {
+		t.Fatalf("expected refreshed=false, got %s", failResp["refreshed"])
+	}
+	if !strings.Contains(string(failResp["refresh_error"]), "upstream quota endpoint unavailable") {
+		t.Fatalf("missing refresh_error: %s", failResp["refresh_error"])
+	}
+	_ = h
+}
+
+func TestProviderQuotaPolicyAutoRefreshesStaleUpstreamWithCooldown(t *testing.T) {
+	h, router, _, reset := quotaSetupFixture(t)
+	setupRequest(t, router, "setup", setupBody(t, router), http.StatusOK)
+
+	p, err := h.cfg.QuotaPolicy("glm-coding-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "glm-coding-plan:" + p.AccountID + ":" + p.PoolID
+
+	refreshed := false
+	refreshCalls := 0
+	failUpstream := true
+	helps.RegisterManagedUpstreamRefresher("glm-coding-plan", func(_ context.Context, _ *config.Config, _ *coreauth.Auth, policy config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		refreshCalls++
+		if failUpstream {
+			return helps.ManagedUpstreamState{}, errors.New("temporary upstream failure")
+		}
+		refreshed = true
+		five, weekly := quotameter.Amount(28000*quotameter.Scale), quotameter.Amount(90000*quotameter.Scale)
+		return helps.ManagedUpstreamState{
+			Provider: "glm-coding-plan", AccountID: policy.AccountID, PoolID: policy.PoolID,
+			Source: "isolated-test-adapter", ObservedAt: time.Now().UTC(), WeeklyReset: reset, Allowed: true,
+			FiveHourCapacity: &five, WeeklyCapacity: &weekly,
+		}, nil
+	})
+	h.SetQuotaPolicyState(func(context.Context, string, *config.Config) (QuotaRuntimeState, error) {
+		if refreshed {
+			return QuotaRuntimeState{Applied: true, Active: true}, nil
+		}
+		return QuotaRuntimeState{Applied: true, Active: false, Reason: quotaUpstreamUnverifiedReason}, nil
+	})
+
+	// First GET attempts refresh, fails, and records cooldown.
+	first := policyCall(t, router, http.MethodGet, "/policies/glm-coding-plan", "", http.StatusOK)
+	if string(first["active"]) != "false" || refreshCalls != 1 {
+		t.Fatalf("expected active=false and 1 refresh attempt, got active=%s calls=%d", first["active"], refreshCalls)
+	}
+
+	// Second GET within 30s cooldown skips upstream refresh.
+	second := policyCall(t, router, http.MethodGet, "/policies/glm-coding-plan", "", http.StatusOK)
+	if string(second["active"]) != "false" || refreshCalls != 1 {
+		t.Fatalf("expected cooldown to skip second refresh, got active=%s calls=%d", second["active"], refreshCalls)
+	}
+
+	// Expire cooldown deterministically and allow upstream to succeed.
+	h.setQuotaRefreshCooldown(key, time.Now().Add(-quotaAutoRefreshCooldown-time.Second))
+	failUpstream = false
+
+	third := policyCall(t, router, http.MethodGet, "/policies/glm-coding-plan", "", http.StatusOK)
+	if string(third["active"]) != "true" || refreshCalls != 2 {
+		t.Fatalf("expected auto-refresh to activate policy, got active=%s calls=%d", third["active"], refreshCalls)
+	}
+	if h.inQuotaRefreshCooldown(key, time.Now()) {
+		t.Fatal("expected successful auto-refresh to clear cooldown")
+	}
+}

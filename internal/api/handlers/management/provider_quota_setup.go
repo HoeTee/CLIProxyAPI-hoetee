@@ -24,6 +24,8 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+const refreshUpstreamQuotaOperation = "refresh-upstream"
+
 type quotaSetupConnection struct {
 	ID       string   `json:"id"`
 	Label    string   `json:"label"`
@@ -144,6 +146,46 @@ func quotaSetupModels(manager *coreauth.Manager, auth *coreauth.Auth) []string {
 	return models
 }
 
+func filteredQuotaSetupConnections(cfg *config.Config, manager *coreauth.Manager, scope, protocol string) []quotaSetupConnection {
+	rows := quotaSetupConnections(cfg, manager, protocol)
+	if namedCodexProvider(scope) || cfg.IsCompatibilityPool(scope) {
+		filtered := rows[:0]
+		for _, row := range rows {
+			if row.Selected {
+				filtered = append(filtered, row)
+			}
+		}
+		rows = filtered
+	}
+	return rows
+}
+
+func findBoundEnabledQuotaConnection(cfg *config.Config, manager *coreauth.Manager, protocol, accountID string) *coreauth.Auth {
+	if cfg == nil || manager == nil || accountID == "" {
+		return nil
+	}
+	for _, auth := range manager.List() {
+		if auth == nil || authBackingFileMissing(auth) {
+			continue
+		}
+		if auth.Disabled || auth.Status == coreauth.StatusDisabled {
+			continue
+		}
+		if quotaSetupAccount(auth) != accountID {
+			continue
+		}
+		key := authProviderKey(auth)
+		if cfg.ProtocolProvider(key) != protocol {
+			continue
+		}
+		if cfg.CompatibilityPoolProjectionID != "" && key != cfg.CompatibilityPoolProjectionID {
+			continue
+		}
+		return auth
+	}
+	return nil
+}
+
 // GetProviderQuotaConnections exposes registered connection choices, never credentials.
 func (h *Handler) GetProviderQuotaConnections(c *gin.Context) {
 	provider, _, ok := h.quotaSetupProvider(c)
@@ -154,16 +196,7 @@ func (h *Handler) GetProviderQuotaConnections(c *gin.Context) {
 	if !ok {
 		return
 	}
-	rows := quotaSetupConnections(cfg, manager, provider)
-	if namedCodexProvider(c.Param("provider")) || cfg.IsCompatibilityPool(c.Param("provider")) {
-		filtered := rows[:0]
-		for _, row := range rows {
-			if row.Selected {
-				filtered = append(filtered, row)
-			}
-		}
-		rows = filtered
-	}
+	rows := filteredQuotaSetupConnections(cfg, manager, c.Param("provider"), provider)
 	selected := ""
 	for _, row := range rows {
 		if row.Selected && !row.Disabled {
@@ -188,7 +221,8 @@ func decodeQuotaSetup(c *gin.Context, allowOperation bool) (quotaSetupOperationR
 		return body, false
 	}
 	if body.Operation != "" {
-		if body.Operation != syncOfficialRatesOperation || body.ConnectionID != "" || body.ExpectedRevision != "" || body.Limits != nil || body.AllowedModels != nil {
+		if (body.Operation != syncOfficialRatesOperation && body.Operation != refreshUpstreamQuotaOperation) ||
+			body.ConnectionID != "" || body.ExpectedRevision != "" || body.Limits != nil || body.AllowedModels != nil {
 			quotaFailure(c, http.StatusBadRequest, "quota.invalid_request", "provide one supported quota operation")
 			return body, false
 		}
@@ -458,6 +492,10 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 		h.syncOfficialProviderRates(c, cfg, manager, provider)
 		return
 	}
+	if body.Operation == refreshUpstreamQuotaOperation {
+		h.refreshProviderQuotaUpstream(c, cfg, manager, provider)
+		return
+	}
 	if body.ExpectedRevision == "" || c.GetString("quota.original_revision") != body.ExpectedRevision {
 		quotaFailure(c, http.StatusConflict, "quota.revision_conflict", "configuration revision changed; refresh before saving")
 		return
@@ -594,6 +632,34 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 			response["reason_code"] = "quota.upstream_unverified"
 			response["reason"] = "本地周预算已保存；上游状态尚未核验，调用保持暂停。"
 		}
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, response)
+}
+
+func (h *Handler) refreshProviderQuotaUpstream(c *gin.Context, cfg *config.Config, manager *coreauth.Manager, provider string) {
+	policy, errPolicy := cfg.QuotaPolicy(provider)
+	if errPolicy != nil || policy.AccountID == "" {
+		quotaFailure(c, http.StatusConflict, "quota.not_ready", "select and save an upstream connection first")
+		return
+	}
+	auth := findBoundEnabledQuotaConnection(cfg, manager, provider, policy.AccountID)
+	if auth == nil {
+		quotaFailure(c, http.StatusConflict, "quota.connection_unavailable", "the bound upstream connection is unavailable or disabled")
+		return
+	}
+	errRefresh := helps.RefreshManagedUpstreamState(c.Request.Context(), cfg, provider, auth)
+	if errRefresh == nil && policy.PoolID != "" {
+		h.clearQuotaRefreshCooldown(provider + ":" + policy.AccountID + ":" + policy.PoolID)
+	}
+	response, errResp := h.quotaPolicyResponseForSnapshot(c.Request.Context(), c.Param("provider"), nil, nil, true)
+	if errResp != nil {
+		quotaFailure(c, http.StatusServiceUnavailable, "quota.runtime_unavailable", errResp.Error())
+		return
+	}
+	response["refreshed"] = errRefresh == nil
+	if errRefresh != nil {
+		response["refresh_error"] = errRefresh.Error()
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, response)

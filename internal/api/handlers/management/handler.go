@@ -26,6 +26,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/sync/singleflight"
 )
 
 type attemptInfo struct {
@@ -48,6 +49,9 @@ type Handler struct {
 	runtimeClients          []config.ClientConfig
 	runtimeConfig           *config.Config
 	quotaPolicyState        func(context.Context, string, *config.Config) (QuotaRuntimeState, error)
+	quotaRefreshGroup       singleflight.Group
+	quotaRefreshCooldownMu  sync.Mutex
+	quotaRefreshCooldown    map[string]time.Time
 	glmRateStore            *glmrates.Store
 	glmRateHTTPClient       glmrates.HTTPDoer
 	officialRateStore       *providerrates.Store
@@ -94,13 +98,14 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	envSecret = strings.TrimSpace(envSecret)
 
 	h := &Handler{
-		cfg:                 cfg,
-		configFilePath:      configFilePath,
-		failedAttempts:      make(map[string]*attemptInfo),
-		authManager:         manager,
-		tokenStore:          sdkAuth.GetTokenStore(),
-		allowRemoteOverride: envSecret != "",
-		envSecret:           envSecret,
+		cfg:                  cfg,
+		configFilePath:       configFilePath,
+		failedAttempts:       make(map[string]*attemptInfo),
+		quotaRefreshCooldown: make(map[string]time.Time),
+		authManager:          manager,
+		tokenStore:           sdkAuth.GetTokenStore(),
+		allowRemoteOverride:  envSecret != "",
+		envSecret:            envSecret,
 	}
 	if cfg != nil {
 		h.runtimeClients = cfg.Clients

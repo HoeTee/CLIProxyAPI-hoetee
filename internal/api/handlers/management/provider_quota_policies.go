@@ -20,6 +20,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const (
+	quotaAutoRefreshCooldown      = 30 * time.Second
+	quotaUpstreamUnverifiedReason = "upstream status is unverified, expired or restricted"
+)
+
 // QuotaRuntimeState is supplied by the enforcing meter, never inferred from a save.
 type QuotaRuntimeState struct {
 	Applied  bool           `json:"-"`
@@ -212,6 +217,9 @@ func (h *Handler) quotaPolicyResponseForSnapshot(ctx context.Context, provider s
 	response := gin.H{"provider": provider, "revision": revision, "saved_revision": revision, "applied_revision": applied, "saved": saved != nil,
 		"policy": visibleQuotaPolicy(cfg, plugin), "clients": rows, "active": state.Active && applied != "",
 		"reason": state.Reason, "reason_code": reasonCode, "summary": state.Summary, "upstream": state.Upstream, "assessment": assessment}
+	if manager != nil {
+		response["configured_connections"] = filteredQuotaSetupConnections(cfg, manager, provider, protocol)
+	}
 	if includeRates {
 		if protocol == "glm-coding-plan" {
 			response["official_rates"] = glmOfficialRateStatus(glmStore, cfg)
@@ -237,6 +245,83 @@ func (h *Handler) savedQuotaPolicyResponse(ctx context.Context, provider string,
 		"active": false, "reason_code": "quota.runtime_unavailable", "reason": "saved but runtime state unavailable"}
 }
 
+func (h *Handler) inQuotaRefreshCooldown(key string, now time.Time) bool {
+	h.quotaRefreshCooldownMu.Lock()
+	defer h.quotaRefreshCooldownMu.Unlock()
+	if h.quotaRefreshCooldown == nil {
+		return false
+	}
+	failedAt, ok := h.quotaRefreshCooldown[key]
+	if !ok {
+		return false
+	}
+	return now.Sub(failedAt) < quotaAutoRefreshCooldown
+}
+
+func (h *Handler) setQuotaRefreshCooldown(key string, failedAt time.Time) {
+	h.quotaRefreshCooldownMu.Lock()
+	defer h.quotaRefreshCooldownMu.Unlock()
+	if h.quotaRefreshCooldown == nil {
+		h.quotaRefreshCooldown = make(map[string]time.Time)
+	}
+	h.quotaRefreshCooldown[key] = failedAt
+}
+
+func (h *Handler) clearQuotaRefreshCooldown(key string) {
+	h.quotaRefreshCooldownMu.Lock()
+	defer h.quotaRefreshCooldownMu.Unlock()
+	delete(h.quotaRefreshCooldown, key)
+}
+
+func (h *Handler) ensureFreshManagedUpstream(ctx context.Context, provider string) {
+	h.mu.Lock()
+	if h.cfg == nil || h.quotaPolicyState == nil || h.authManager == nil {
+		h.mu.Unlock()
+		return
+	}
+	cfg := h.cfg.CloneForRuntime()
+	readState := h.quotaPolicyState
+	manager := h.authManager
+	h.mu.Unlock()
+
+	if cfg.Home.Enabled {
+		return
+	}
+	scopedCfg, errScope := quotaScopedConfig(cfg, provider)
+	if errScope != nil {
+		return
+	}
+	protocol := scopedCfg.ProtocolProvider(quotaProtocolProvider(provider))
+	p, errPolicy := scopedCfg.QuotaPolicy(protocol)
+	if errPolicy != nil || !p.Enabled || p.AccountID == "" || p.PoolID == "" || p.LedgerPath == "" {
+		return
+	}
+	state, errState := readState(ctx, protocol, scopedCfg)
+	if errState != nil || state.Active || state.Reason != quotaUpstreamUnverifiedReason {
+		return
+	}
+	auth := findBoundEnabledQuotaConnection(scopedCfg, manager, protocol, p.AccountID)
+	if auth == nil {
+		return
+	}
+	key := protocol + ":" + p.AccountID + ":" + p.PoolID
+	if h.inQuotaRefreshCooldown(key, time.Now()) {
+		return
+	}
+	_, _, _ = h.quotaRefreshGroup.Do(key, func() (any, error) {
+		if h.inQuotaRefreshCooldown(key, time.Now()) {
+			return nil, nil
+		}
+		errRefresh := helps.RefreshManagedUpstreamState(ctx, scopedCfg, protocol, auth)
+		if errRefresh != nil {
+			h.setQuotaRefreshCooldown(key, time.Now())
+			return nil, errRefresh
+		}
+		h.clearQuotaRefreshCooldown(key)
+		return nil, nil
+	})
+}
+
 // GetProviderQuotaPolicy reports desired configuration and independently verified runtime state.
 func (h *Handler) GetProviderQuotaPolicy(c *gin.Context) {
 	if namedCodexProvider(c.Param("provider")) {
@@ -253,6 +338,7 @@ func (h *Handler) GetProviderQuotaPolicy(c *gin.Context) {
 		quotaFailure(c, http.StatusNotFound, "quota.unsupported_provider", "unsupported provider")
 		return
 	}
+	h.ensureFreshManagedUpstream(c.Request.Context(), c.Param("provider"))
 	body, err := h.quotaPolicyResponseForSnapshot(c.Request.Context(), c.Param("provider"), nil, nil, true)
 	if err != nil {
 		quotaFailure(c, http.StatusServiceUnavailable, "quota.runtime_unavailable", err.Error())
