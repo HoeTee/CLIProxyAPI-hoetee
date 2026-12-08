@@ -305,6 +305,9 @@ table=walk(tree).find(n=>typeof n.type==='function'&&n.type.name==='ManagedClien
 assert.equal(table.props.clients.length,1);assert.equal(table.props.clients[0].id,'user-44','search failed to reset pagination');
 assert.equal(table.props.checked.size,0,'search retained hidden checked users');
 assert.equal(vm.runInContext('quotaSaveError({status:409,apiCode:"quota.revision_conflict"})[0]',context),'quota.conflict');
+assert.equal(vm.runInContext('quotaSaveError({status:409,data:{code:"quota.binding_conflict",error:"deepseek ... previous ledger is nonempty"}})[0]',context),'quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests');
+assert.equal(vm.runInContext('quotaSaveError({status:409,data:{error:"previous ledger is nonempty; verified migration is required"}})[0]',context),'quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests');
+assert.equal(vm.runInContext('quotaSaveError({status:409,data:{error:"configuration revision changed"}})[0]',context),'quota.conflict');
 assert.equal(vm.runInContext('quotaSaveError({status:400,data:{code:"quota.invalid_allocation"}})[0]',context),'quota.saveFailed');
 assert.equal(vm.runInContext('quotaSaveError({status:503})[0]',context),'quota.unknownSave');
 assert.equal(vm.runInContext("JSON.stringify(quotaSelectedRows([{id:'b',policy:{weekly:'2'}},{id:'a',policy:{weekly:'3'}},{id:'c',policy:{}}], new Set(['a','b','c']), {five:5n}, true, [['five'],['weekly']]).map(({id,policy})=>[id,policy]))",context),
@@ -802,6 +805,18 @@ function renderPage() {
   assert.equal(previewCalls[0].body.connection_id, 'ds-conn-1');
   const saveButton = walk(editorTree).find(n => n.type === 'button' && n.props.type === 'submit');
   assert.equal(saveButton.props.disabled, false, 'auto-preview must make Save immediately clickable in one click');
+
+  // 4. ManagedPolicyEditor renders notice.detail inline alongside translated error text when setup fails with HTTP 409.
+  const bindingDetail = 'deepseek quota account, pool and journal binding cannot change while the previous ledger is nonempty; verified migration is required';
+  postImpl = async () => { throw {status: 409, data: {code: 'quota.binding_conflict', error: bindingDetail}}; };
+  const editorForm = walk(editorTree).find(n => n.type === 'form');
+  await editorForm.props.onSubmit({preventDefault(){}});
+  const failedTree = renderEditor();
+  const errorNote = walk(failedTree).find(n => n.type?.name === 'PanelNote' && n.props.error);
+  assert.ok(errorNote, 'error PanelNote must render when setup save fails');
+  const noteText = text(errorNote);
+  assert.ok(noteText.includes(context.consoleText('quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests')), 'missing binding conflict message in PanelNote: ' + noteText);
+  assert.ok(noteText.includes(bindingDetail), 'PanelNote must surface exact rejection detail inline: ' + noteText);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	dir := t.TempDir()

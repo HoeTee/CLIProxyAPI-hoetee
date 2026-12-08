@@ -41,6 +41,9 @@ function quotaSaveError(error) {
   if (code === "quota.upstream_unverified") return ["quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection", "warning"];
   if (code === "quota.binding_conflict") return ["quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests", "error"];
   if (code === "quota.invalid_models") return ["quota.the_selected_models_do_not_match_this_connection_reload_the_package_and_select_models_again", "error"];
+  const detail = String(error?.data?.error || error?.response?.data?.error || error?.message || "").toLowerCase();
+  if (status === 409 && /ledger|migration|binding/.test(detail)) return ["quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests", "error"];
+  if (status === 409 && /revision/.test(detail)) return ["quota.conflict", "warning"];
   if (!status || status >= 500) return ["quota.unknownSave", "warning"];
   return ["quota.saveFailed", "error"];
 }

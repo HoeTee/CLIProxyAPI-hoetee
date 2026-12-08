@@ -248,7 +248,7 @@ func (h *Handler) saveConfigAndSnapshotLocked(c *gin.Context) (snapshot configRe
 		return configReloadSnapshot{}, false
 	}
 	if errTransition := config.ValidateQuotaPolicyTransition(h.runtimeConfig, h.cfg); errTransition != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": errTransition.Error()})
+		c.JSON(http.StatusConflict, gin.H{"code": "quota.binding_conflict", "error": errTransition.Error()})
 		return configReloadSnapshot{}, false
 	}
 	if errSave := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); errSave != nil {

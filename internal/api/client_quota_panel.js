@@ -1329,7 +1329,7 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
       inSheet && onClose && create("button", {type: "button", className: "console-button", disabled: saving, onClick: onClose}, consoleText("providers.cancel")),
       create("button", {type: "submit", className: "console-primary", disabled: !ready || disabled || saving}, saving ? consoleText("quota.saving") : manualBudget ? consoleText("quota.save_weekly_budget") : consoleText("quota.save_package_settings")),
       !inSheet && create("span", {className: "console-help"}, consoleText("quota.after_saving_set_individual_limits_in_user_allocation"))),
-    notice && create(PanelNote, {error: notice.error}, notice.key ? consoleText(notice.key) : notice.text),
+    notice && create(PanelNote, {error: notice.error}, (notice.key ? consoleText(notice.key) : notice.text || "") + (notice.error && notice.detail ? " · " + notice.detail : "")),
     (notice?.detail || preview.data?.reason) && create("details", {className: "console-diagnostics"}, create("summary", null, consoleText("quota.view_read_details")), create("p", null, notice?.detail || preview.data.reason)));
   return inSheet ? formBody : create(PanelSection, {title: manualBudget ? consoleText("quota.codex_local_weekly_budget") : consoleText("quota.connect_package"),
     action: create("span", {className: "console-chip"}, manualBudget ? consoleText("quota.local_allocation") : quotaProviderKind(provider) === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan"))}, formBody);

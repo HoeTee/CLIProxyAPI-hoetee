@@ -416,7 +416,13 @@ func TestQuotaSetupRejectsExistingLegacyResponsibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setupRequest(t, router, "setup", setupBody(t, router), http.StatusConflict)
+	resp := setupRequest(t, router, "setup", setupBody(t, router), http.StatusConflict)
+	if string(resp["code"]) != `"quota.binding_conflict"` {
+		t.Fatalf("expected quota.binding_conflict code on legacy ledger conflict, got %s", resp["code"])
+	}
+	if !strings.Contains(string(resp["error"]), "previous ledger is nonempty") {
+		t.Fatalf("expected legacy ledger error detail, got %s", resp["error"])
+	}
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("legacy responsibility rejection changed saved configuration")
@@ -859,5 +865,64 @@ func TestProviderQuotaPolicyAutoRefreshesStaleUpstreamWithCooldown(t *testing.T)
 	}
 	if h.inQuotaRefreshCooldown(key, time.Now()) {
 		t.Fatal("expected successful auto-refresh to clear cooldown")
+	}
+}
+
+func TestSaveConfigAndSnapshotLockedTransitionReturnsBindingConflictCode(t *testing.T) {
+	h, _, _, _ := quotaSetupFixture(t)
+	legacyPath := filepath.Join(t.TempDir(), "deepseek-legacy.ndjson")
+	if err := os.WriteFile(legacyPath, []byte("legacy-deepseek-entry\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacySettings := map[string]any{
+		"enabled": false,
+		"storage": map[string]any{"path": legacyPath},
+	}
+	node, err := yamlNodeFromJSONObject(legacySettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := pluginInstanceConfigFromNode(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensurePluginConfigMap(h.cfg)
+	h.cfg.Plugins.Configs["deepseek-key-quota"] = entry
+	h.runtimeConfig = h.cfg.CloneForRuntime()
+
+	nextPolicy := config.ProviderQuotaPolicy{
+		Enabled:    true,
+		AccountID:  "deepseek-account",
+		PoolID:     "deepseek-pool",
+		LedgerPath: filepath.Join(t.TempDir(), "managed-deepseek.ndjson"),
+	}
+	if err := quotaSetupSetPolicy(h.cfg, "deepseek-key-quota", nextPolicy); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	h.mu.Lock()
+	_, saved := h.saveConfigAndSnapshotLocked(c)
+	h.mu.Unlock()
+
+	if saved {
+		t.Fatal("expected saveConfigAndSnapshotLocked to reject transition with nonempty legacy ledger")
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected HTTP 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.Code != "quota.binding_conflict" {
+		t.Fatalf("expected code quota.binding_conflict, got %q (body: %s)", payload.Code, rec.Body.String())
+	}
+	if !strings.Contains(payload.Error, "previous ledger is nonempty") {
+		t.Fatalf("expected ledger detail in error, got %q", payload.Error)
 	}
 }
