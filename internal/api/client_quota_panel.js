@@ -101,6 +101,7 @@ consoleRegisterRows({
   "quota.bindAndEnable": ["Bind & enable quota", "绑定并启用额度", "綁定並啟用額度", "Привязать и включить квоту"],
   "quota.readyToBindHelp": ["An upstream connection is already configured. Click \"Bind & enable quota\" to verify its package/balance and activate quota control.", "已检测到已配置的上游连接，点击「绑定并启用额度」读取套餐/余额并启用额度控制。", "已偵測到已設定的上游連線，點擊「綁定並啟用額度」讀取方案/餘額並啟用額度控制。", "Подключение уже настроено. Нажмите «Привязать и включить квоту» для проверки тарифа и включения квот."],
   "quota.codexBudgetRequired": ["OAuth connection is ready. Click \"Edit limits & policy\" to set a weekly Credits budget and enable quota control.", "OAuth 连接已就绪，请点击「编辑上限与策略」设置每周预算（Credits）以启用额度控制。", "OAuth 連線已就緒，請點擊「編輯上限與策略」設定每週預算（Credits）以啟用額度控制。", "Подключение OAuth готово. Нажмите «Изменить лимиты и политику», чтобы задать недельный бюджет Credits."],
+  "quota.deepseekCalendarMissing": ["DeepSeek peak/off-peak holiday calendar does not cover the current date. Open \"Edit limits & policy\" and save to apply the built-in 2026 holiday calendar.", "DeepSeek 峰谷节假日日历未覆盖当前时间，请点击「编辑上限与策略」重新保存以自动写入 2026 法定节假日日历。", "DeepSeek 尖離峰假日日曆未涵蓋目前時間，請點擊「編輯上限與策略」重新儲存以自動寫入 2026 法定假日日曆。", "Календарь праздников DeepSeek не покрывает текущую дату. Откройте «Изменить лимиты и политику» и сохраните, чтобы применить календарь 2026 года."],
   "quota.planSummaryTitle": ["Plan & policy", "套餐与策略", "方案與策略", "Тариф и политика"],
   "quota.allocationAndUsage": ["Allocation & usage", "额度与当期已用", "額度與當期已用", "Лимит и расход"],
   "quota.allocated": ["Allocated", "已分配", "已分配", "Выделено"],
@@ -422,6 +423,11 @@ function quotaSelection(search) {
 }
 
 function quotaMessage(reason, code) {
+  const text = String(reason || "").toLowerCase();
+  if (/holiday|calendar/.test(text)) return consoleText("quota.deepseekCalendarMissing");
+  if (code === "quota.not_ready" && /adapter|unverified|expired|status|boundary/.test(text)) {
+    return consoleText("quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection");
+  }
   const known = {
     "quota.runtime_unavailable": "quota.could_not_verify_service_status_see_diagnostics_for_details",
     "quota.upstream_unverified": "quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection",
@@ -430,7 +436,6 @@ function quotaMessage(reason, code) {
     "quota.revision_conflict": "quota.conflict"
   }[code];
   if (known) return consoleText(known);
-  const text = String(reason || "").toLowerCase();
   if (/not configured|policy is unavailable/.test(text)) return consoleText("quota.select_a_configured_connection_and_read_its_package_to_set_up_quotas");
   if (/legacy|migration|liability|binding|journal/.test(text)) return consoleText("quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests");
   if (/adapter|unverified|expired|status|boundary/.test(text)) return consoleText("quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection");

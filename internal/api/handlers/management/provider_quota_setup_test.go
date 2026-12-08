@@ -926,3 +926,99 @@ func TestSaveConfigAndSnapshotLockedTransitionReturnsBindingConflictCode(t *test
 		t.Fatalf("expected ledger detail in error, got %q", payload.Error)
 	}
 }
+
+func TestApplyDefaultDeepSeekCalendarAndValidation(t *testing.T) {
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	in2026 := time.Date(2026, 6, 15, 12, 0, 0, 0, shanghai)
+
+	// Populates verified 2026 calendar when unset and now is within 2026 coverage.
+	var p config.ProviderQuotaPolicy
+	applyDefaultDeepSeekCalendar(&p, in2026)
+	if p.CalendarVersion != "cn-holidays-2026-guobanfa-2025-7" {
+		t.Fatalf("unexpected calendar version: %q", p.CalendarVersion)
+	}
+	if p.CalendarSource != "https://www.gov.cn (Guobanfa Mingdian [2025] No. 7)" {
+		t.Fatalf("unexpected calendar source: %q", p.CalendarSource)
+	}
+	if !p.CalendarCovers(time.Date(2026, 1, 1, 0, 0, 0, 0, shanghai)) || !p.CalendarCovers(time.Date(2026, 12, 31, 23, 59, 59, 0, shanghai)) {
+		t.Fatalf("default 2026 calendar did not cover full 2026 Beijing year: from=%v until=%v", p.CalendarValidFrom, p.CalendarValidUntil)
+	}
+	if p.CalendarCovers(time.Date(2025, 12, 31, 23, 59, 59, 0, shanghai)) || p.CalendarCovers(time.Date(2027, 1, 1, 0, 0, 0, 0, shanghai)) {
+		t.Fatalf("default 2026 calendar leaked outside 2026 Beijing year: from=%v until=%v", p.CalendarValidFrom, p.CalendarValidUntil)
+	}
+	if len(p.Holidays) != 33 {
+		t.Fatalf("expected 33 statutory holidays in 2026, got %d", len(p.Holidays))
+	}
+
+	// Persisted policy passes ValidateClients cleanly.
+	h, _, _, _ := quotaSetupFixture(t)
+	p.Enabled = true
+	p.AccountID = "deepseek-account"
+	p.PoolID = "deepseek-pool"
+	p.LedgerPath = filepath.Join(t.TempDir(), "deepseek.ndjson")
+	p.Reservation = quotameter.Amount(quotameter.Scale / 100)
+	p.AccountProtection.StateTTLSeconds = 60
+	if err := quotaSetupSetPolicy(h.cfg, deepSeekQuotaPluginID, p); err != nil {
+		t.Fatalf("quotaSetupSetPolicy failed: %v", err)
+	}
+	if err := h.cfg.ValidateClients(); err != nil {
+		t.Fatalf("ValidateClients rejected default 2026 DeepSeek calendar: %v", err)
+	}
+	reloaded, err := h.cfg.QuotaPolicy("deepseek")
+	if err != nil {
+		t.Fatalf("QuotaPolicy reload failed: %v", err)
+	}
+	if !reloaded.CalendarCovers(in2026) || len(reloaded.Holidays) != 33 {
+		t.Fatalf("reloaded DeepSeek calendar lost coverage or holidays: %+v", reloaded)
+	}
+
+	// Preserves any explicit custom user-configured calendar.
+	customFrom := time.Date(2025, 12, 31, 16, 0, 0, 0, time.UTC)
+	customUntil := time.Date(2026, 6, 30, 16, 0, 0, 0, time.UTC)
+	custom := config.ProviderQuotaPolicy{
+		CalendarVersion:    "custom-company-2026",
+		CalendarSource:     "https://internal.example/calendar",
+		CalendarValidFrom:  customFrom,
+		CalendarValidUntil: customUntil,
+		Holidays:           []string{"2026-01-01"},
+	}
+	applyDefaultDeepSeekCalendar(&custom, in2026)
+	if custom.CalendarVersion != "custom-company-2026" || custom.CalendarSource != "https://internal.example/calendar" ||
+		!custom.CalendarValidFrom.Equal(customFrom) || !custom.CalendarValidUntil.Equal(customUntil) || len(custom.Holidays) != 1 {
+		t.Fatalf("explicit custom calendar was overwritten: %+v", custom)
+	}
+
+	// Does not populate when now falls outside the 2026 coverage window.
+	for _, outside := range []time.Time{
+		time.Date(2025, 12, 31, 23, 59, 59, 0, shanghai),
+		time.Date(2027, 1, 1, 0, 0, 0, 0, shanghai),
+	} {
+		var outPolicy config.ProviderQuotaPolicy
+		applyDefaultDeepSeekCalendar(&outPolicy, outside)
+		if outPolicy.CalendarVersion != "" || len(outPolicy.Holidays) != 0 {
+			t.Fatalf("calendar populated for out-of-range time %v: %+v", outside, outPolicy)
+		}
+	}
+
+	// quotaSetupPolicy wires DeepSeek calendar defaults into setup policies.
+	auth := &coreauth.Auth{ID: "setup-deepseek", Provider: "deepseek", Status: coreauth.StatusActive}
+	freshCfg := h.cfg.CloneForRuntime()
+	delete(freshCfg.Plugins.Configs, deepSeekQuotaPluginID)
+	derived, err := quotaSetupPolicy(freshCfg, "deepseek", deepSeekQuotaPluginID, auth)
+	if err != nil {
+		t.Fatalf("quotaSetupPolicy(deepseek) failed: %v", err)
+	}
+	now := time.Now()
+	inDefault2026 := !now.Before(time.Date(2025, 12, 31, 16, 0, 0, 0, time.UTC)) && now.Before(time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC))
+	if inDefault2026 {
+		if !derived.CalendarCovers(now) || derived.CalendarVersion != "cn-holidays-2026-guobanfa-2025-7" {
+			t.Fatalf("quotaSetupPolicy did not populate 2026 DeepSeek calendar: %+v", derived)
+		}
+		if err := quotaSetupSetPolicy(freshCfg, deepSeekQuotaPluginID, derived); err != nil {
+			t.Fatalf("quotaSetupSetPolicy(derived) failed: %v", err)
+		}
+		if err := freshCfg.ValidateClients(); err != nil {
+			t.Fatalf("ValidateClients failed on quotaSetupPolicy output: %v", err)
+		}
+	}
+}

@@ -307,7 +307,45 @@ func quotaSetupPolicy(cfg *config.Config, provider, plugin string, auth *coreaut
 	if provider == "codex" && p.AccountProtection.StopUsedPercent <= 0 {
 		p.AccountProtection.StopUsedPercent = 90
 	}
+	if provider == "deepseek" {
+		applyDefaultDeepSeekCalendar(&p, time.Now())
+	}
 	return p, nil
+}
+
+// applyDefaultDeepSeekCalendar populates the verified 2026 China statutory holiday
+// schedule (Guobanfa Mingdian [2025] No. 7) when no calendar is configured and now
+// falls within its coverage window.
+func applyDefaultDeepSeekCalendar(p *config.ProviderQuotaPolicy, now time.Time) {
+	if p == nil || p.CalendarVersion != "" {
+		return
+	}
+	validFrom := time.Date(2025, 12, 31, 16, 0, 0, 0, time.UTC)  // 2026-01-01 00:00:00+08:00 (inclusive)
+	validUntil := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC) // 2027-01-01 00:00:00+08:00 (exclusive)
+	if now.Before(validFrom) || !now.Before(validUntil) {
+		return
+	}
+	p.CalendarVersion = "cn-holidays-2026-guobanfa-2025-7"
+	p.CalendarSource = "https://www.gov.cn (Guobanfa Mingdian [2025] No. 7)"
+	p.CalendarValidFrom = validFrom
+	p.CalendarValidUntil = validUntil
+	p.Holidays = []string{
+		// New Year
+		"2026-01-01", "2026-01-02", "2026-01-03",
+		// Spring Festival
+		"2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19",
+		"2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",
+		// Qingming Festival
+		"2026-04-04", "2026-04-05", "2026-04-06",
+		// Labor Day
+		"2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
+		// Dragon Boat Festival
+		"2026-06-19", "2026-06-20", "2026-06-21",
+		// Mid-Autumn Festival
+		"2026-09-25", "2026-09-26", "2026-09-27",
+		// National Day
+		"2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07",
+	}
 }
 
 func quotaSetupSetPolicy(cfg *config.Config, plugin string, p config.ProviderQuotaPolicy) error {

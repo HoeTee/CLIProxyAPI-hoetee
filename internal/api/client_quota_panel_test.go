@@ -817,6 +817,17 @@ function renderPage() {
   const noteText = text(errorNote);
   assert.ok(noteText.includes(context.consoleText('quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests')), 'missing binding conflict message in PanelNote: ' + noteText);
   assert.ok(noteText.includes(bindingDetail), 'PanelNote must surface exact rejection detail inline: ' + noteText);
+
+  // 5. quotaMessage surfaces DeepSeek holiday calendar and stale upstream reasons instead of masking them behind generic quota.not_ready.
+  const genericNotReady = context.consoleText('quota.finish_package_setup_to_enable_quota_enforcement');
+  const calendarMsg = vm.runInContext('quotaMessage("DeepSeek holiday calendar does not cover the current dispatch time", "quota.not_ready")', context);
+  assert.equal(calendarMsg, context.consoleText('quota.deepseekCalendarMissing'));
+  assert.notEqual(calendarMsg, genericNotReady);
+  const upstreamNotReadyMsg = vm.runInContext('quotaMessage("upstream status is unverified, expired or restricted", "quota.not_ready")', context);
+  assert.equal(upstreamNotReadyMsg, context.consoleText('quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection'));
+  assert.notEqual(upstreamNotReadyMsg, genericNotReady);
+  const disabledNotReadyMsg = vm.runInContext('quotaMessage("managed quota plugin is disabled", "quota.not_ready")', context);
+  assert.equal(disabledNotReadyMsg, genericNotReady);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	dir := t.TempDir()
