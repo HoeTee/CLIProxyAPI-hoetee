@@ -21,6 +21,26 @@ const quickStartStrings = [
   ["opTranscriptions", "Audio Transcriptions (ASR)", "语音转写 (ASR)", "語音轉寫 (ASR)", "Распознавание речи (ASR)"],
   ["opRealtime", "Realtime Audio (WebSocket)", "实时语音 (WebSocket)", "即時語音 (WebSocket)", "Аудио в реальном времени (WebSocket)"],
   ["modelPlaceholder", "Choose or enter a configured model", "选择或填写已配置的模型", "選擇或輸入已設定的模型", "Выберите или введите настроенную модель"],
+  ["customModelOption", "Enter custom model ID…", "手动输入模型 ID…", "手動輸入模型 ID…", "Ввести ID модели вручную…"],
+  ["customModelLabel", "Custom model ID", "自定义模型 ID", "自訂模型 ID", "Свой ID модели"],
+  ["customModelPlaceholder", "Enter a configured model ID", "填写已配置的模型 ID", "輸入已設定的模型 ID", "Введите ID настроенной модели"],
+  ["groupChat", "Chat", "对话", "對話", "Чат"],
+  ["groupImageGeneration", "Image Generation", "图片生成", "圖片生成", "Генерация изображений"],
+  ["groupVideoGeneration", "Video Generation", "视频生成", "影片生成", "Генерация видео"],
+  ["groupEmbeddings", "Embeddings", "向量", "向量", "Эмбеддинги"],
+  ["groupSpeech", "Speech (TTS)", "语音合成", "語音合成", "Синтез речи (TTS)"],
+  ["groupTranscriptions", "Transcriptions (ASR)", "语音转写", "語音轉寫", "Распознавание речи (ASR)"],
+  ["groupRealtime", "Realtime Audio", "实时语音", "即時語音", "Аудио в реальном времени"],
+  ["endpointNoteEmbeddings", "OpenAI-compatible SDKs use the same Base URL ({{baseURL}}) and call /embeddings for text vectors.", "OpenAI 兼容 SDK 复用同一个 Base URL（{{baseURL}}），调用 /embeddings 获取文本向量。", "OpenAI 相容 SDK 共用同一個 Base URL（{{baseURL}}），呼叫 /embeddings 取得文字向量。", "Совместимые с OpenAI SDK используют общий Base URL ({{baseURL}}) и вызывают /embeddings для текстовых векторов."],
+  ["endpointNoteEmbeddingsMultimodal", "OpenAI-compatible SDKs use the same Base URL ({{baseURL}}) and call /embeddings for text vectors. For joint text+image inputs, switch API capability above to /embeddings/multimodal.", "OpenAI 兼容 SDK 复用同一个 Base URL（{{baseURL}}）调用 /embeddings 获取文本向量；如需图文联合向量，请在上方“接口类型”切换至 /embeddings/multimodal。", "OpenAI 相容 SDK 共用同一個 Base URL（{{baseURL}}）呼叫 /embeddings 取得文字向量；如需圖文聯合向量，請在上方「介面類型」切換至 /embeddings/multimodal。", "Совместимые с OpenAI SDK используют общий Base URL ({{baseURL}}) и вызывают /embeddings для текста. Для текста и изображений переключите тип API выше на /embeddings/multimodal."],
+  ["endpointNoteMultimodalEmbeddings", "Joint text+image embeddings call POST {{baseURL}}/embeddings/multimodal using the same /v1 Base URL.", "图文联合向量共用同一个 /v1 Base URL，调用 POST {{baseURL}}/embeddings/multimodal。", "圖文聯合向量共用同一個 /v1 Base URL，呼叫 POST {{baseURL}}/embeddings/multimodal。", "Мультимодальные эмбеддинги (текст+изображение) вызывают POST {{baseURL}}/embeddings/multimodal по общему Base URL /v1."],
+  ["endpointNoteImage", "OpenAI-compatible image generation uses POST {{baseURL}}/images/generations.", "OpenAI 兼容图像生成接口，调用 POST {{baseURL}}/images/generations。", "OpenAI 相容圖像生成介面，呼叫 POST {{baseURL}}/images/generations。", "Совместимая с OpenAI генерация изображений использует POST {{baseURL}}/images/generations."],
+  ["endpointNoteVideo", "Include a unique Idempotency-Key header when creating a task, then follow up with the returned task id:", "创建任务时必须携带唯一的 Idempotency-Key 请求头，拿到返回的任务 id 后可使用以下端点：", "建立任務時必須攜帶唯一的 Idempotency-Key 請求標頭，取得回傳的任務 id 後可使用以下端點：", "Передайте уникальный заголовок Idempotency-Key при создании задачи, затем используйте полученный id:"],
+  ["videoPollHint", "Poll task status & video URL", "轮询任务状态与视频地址", "輪詢任務狀態與影片網址", "Проверить статус и URL видео"],
+  ["videoCancelHint", "Cancel or delete task", "取消或删除任务", "取消或刪除任務", "Отменить или удалить задачу"],
+  ["endpointNoteSpeech", "POST {{baseURL}}/audio/speech returns binary audio bytes (the example saves directly to speech.mp3).", "POST {{baseURL}}/audio/speech 返回二进制音频数据（示例会直接保存为 speech.mp3）。", "POST {{baseURL}}/audio/speech 回傳二進位音訊資料（範例會直接儲存為 speech.mp3）。", "POST {{baseURL}}/audio/speech возвращает бинарное аудио (пример сохраняет ответ в speech.mp3)."],
+  ["endpointNoteTranscriptions", "POST {{baseURL}}/audio/transcriptions accepts multipart/form-data with a 16 kHz mono WAV upload.", "POST {{baseURL}}/audio/transcriptions 接收 multipart/form-data 表单，上传 16 kHz 单声道 WAV 音频文件。", "POST {{baseURL}}/audio/transcriptions 接收 multipart/form-data 表單，上傳 16 kHz 單聲道 WAV 音訊檔案。", "POST {{baseURL}}/audio/transcriptions принимает multipart/form-data с WAV-файлом 16 кГц моно."],
+  ["endpointNoteRealtime", "WebSocket upgrade at GET ws(s)://.../v1/audio/realtime with an Authorization: Bearer header.", "通过 WebSocket 升级连接 GET ws(s)://.../v1/audio/realtime，并携带 Authorization: Bearer 请求头。", "透過 WebSocket 升級連線 GET ws(s)://.../v1/audio/realtime，並攜帶 Authorization: Bearer 請求標頭。", "Подключение WebSocket по GET ws(s)://.../v1/audio/realtime с заголовком Authorization: Bearer."],
   ["modelLoading", "Loading available models…", "正在读取可用模型…", "正在讀取可用模型…", "Загрузка доступных моделей…"],
   ["modelReadError", "Could not load model suggestions. You can enter a configured model ID.", "无法读取模型建议，可以手动填写已配置的模型 ID。", "無法讀取模型建議，可以手動輸入已設定的模型 ID。", "Не удалось загрузить список моделей. Введите ID настроенной модели."],
   ["requiredModel", "Choose or enter the model ID to generate an example.", "选择或填写模型 ID 后生成示例。", "選擇或輸入模型 ID 後產生範例。", "Укажите ID модели, чтобы получить пример."],
@@ -60,16 +80,56 @@ const quickStartLanguages = [
   {id: "go", label: "Go", filename: "request.go"},
 ];
 
+const quickStartCustomModelValue = "__custom__";
+
+const quickStartModalityOrder = [
+  "chat",
+  "image-generation",
+  "video-generation",
+  "embeddings",
+  "speech",
+  "transcriptions",
+  "realtime",
+];
+
 const quickStartOperationMeta = {
-  "chat": {path: "/chat/completions", labelKey: "opChat", detailKey: "chatDetail"},
-  "embeddings": {path: "/embeddings", labelKey: "opEmbeddings", detailKey: "embeddingsDetail"},
-  "multimodal-embeddings": {path: "/embeddings/multimodal", labelKey: "opMultimodalEmbeddings", detailKey: "multimodalEmbeddingsDetail"},
-  "image-generation": {path: "/images/generations", labelKey: "opImageGeneration", detailKey: "imageDetail"},
-  "video-generation": {path: "/video/tasks", labelKey: "opVideoGeneration", detailKey: "videoDetail"},
-  "speech": {path: "/audio/speech", labelKey: "opSpeech", detailKey: "speechDetail"},
-  "transcriptions": {path: "/audio/transcriptions", labelKey: "opTranscriptions", detailKey: "transcriptionsDetail"},
-  "realtime": {path: "/audio/realtime", labelKey: "opRealtime", detailKey: "realtimeDetail"},
+  "chat": {path: "/chat/completions", labelKey: "opChat", groupKey: "groupChat", detailKey: "chatDetail"},
+  "embeddings": {path: "/embeddings", labelKey: "opEmbeddings", groupKey: "groupEmbeddings", detailKey: "embeddingsDetail"},
+  "multimodal-embeddings": {path: "/embeddings/multimodal", labelKey: "opMultimodalEmbeddings", groupKey: "groupEmbeddings", detailKey: "multimodalEmbeddingsDetail"},
+  "image-generation": {path: "/images/generations", labelKey: "opImageGeneration", groupKey: "groupImageGeneration", detailKey: "imageDetail"},
+  "video-generation": {path: "/video/tasks", labelKey: "opVideoGeneration", groupKey: "groupVideoGeneration", detailKey: "videoDetail"},
+  "speech": {path: "/audio/speech", labelKey: "opSpeech", groupKey: "groupSpeech", detailKey: "speechDetail"},
+  "transcriptions": {path: "/audio/transcriptions", labelKey: "opTranscriptions", groupKey: "groupTranscriptions", detailKey: "transcriptionsDetail"},
+  "realtime": {path: "/audio/realtime", labelKey: "opRealtime", groupKey: "groupRealtime", detailKey: "realtimeDetail"},
 };
+
+function quickStartGroupModels(providerRow, models) {
+  const buckets = new Map();
+  for (const id of models) {
+    const ops = quickStartModelOperations(providerRow, id);
+    const primary = ops[0] === "multimodal-embeddings" ? "embeddings" : ops[0];
+    const bucket = buckets.get(primary);
+    if (bucket) {
+      bucket.push(id);
+    } else {
+      buckets.set(primary, [id]);
+    }
+  }
+  const ordered = [];
+  for (const op of quickStartModalityOrder) {
+    const items = buckets.get(op);
+    if (items && items.length) {
+      ordered.push({operation: op, groupKey: (quickStartOperationMeta[op] || quickStartOperationMeta.chat).groupKey, models: items});
+      buckets.delete(op);
+    }
+  }
+  for (const [op, items] of buckets.entries()) {
+    if (items.length) {
+      ordered.push({operation: op, groupKey: (quickStartOperationMeta[op] || quickStartOperationMeta.chat).groupKey, models: items});
+    }
+  }
+  return {grouped: ordered.length > 1, groups: ordered};
+}
 
 function quickStartNormalizeOperation(raw) {
   const value = String(raw || "").trim().toLowerCase();
@@ -461,10 +521,13 @@ function quickStartExample(language, spec) {
   const shellBody = body.replace(/[\u007f-\uffff]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
   const binaryFile = spec.binaryOutput || "";
   const binaryLiteral = JSON.stringify(binaryFile);
+  const videoComment = spec.operation === "video-generation"
+    ? "The response returns a task id; poll GET " + spec.baseURL + "/video/tasks/{id} for status and video URL (or DELETE to cancel)."
+    : "";
 
   const programs = {
     curl: () => [
-      '',
+      ...(videoComment ? ["# " + videoComment] : ['']),
       'curl -X POST --fail-with-body' + (spec.stream ? ' --no-buffer' : '') + ' \\',
       '  ' + quote(spec.endpoint) + ' \\',
       '  -H "Authorization: Bearer YOUR_API_KEY" \\',
@@ -474,6 +537,7 @@ function quickStartExample(language, spec) {
         : ['  -d ' + quote(shellBody)]),
     ],
     python: () => [
+      ...(videoComment ? ["# " + videoComment] : []),
       'import requests',
       '',
       'with requests.post(',
@@ -498,6 +562,7 @@ function quickStartExample(language, spec) {
       ] : ['    print(response.text)']),
     ],
     typescript: () => [
+      ...(videoComment ? ["// " + videoComment] : []),
       ...(binaryFile ? ['import { writeFile } from "node:fs/promises";'] : []),
       'import { stdout } from "node:process";',
       '',
@@ -528,6 +593,7 @@ function quickStartExample(language, spec) {
       ] : ['stdout.write(await response.text());']),
     ],
     go: () => [
+      ...(videoComment ? ["// " + videoComment] : []),
       'package main',
       '',
       'import (',
@@ -590,18 +656,27 @@ function quickStartClientConfig(spec, providerID, providerName = providerID) {
     url: spec.endpoint, apiKey: "YOUR_API_KEY", supportsToolCall: true}], availableModels: [spec.model]}, null, 2) + "\n";
 }
 
-function quickStartDefaultModel(providerID, models) {
-  const callable = models.filter(model => !/(?:^|[-/])auto-review(?:$|[-/])/.test(model));
-  const candidates = callable.length ? callable : models;
-  const codex = providerID === "codex" || providerID.startsWith("codex-pool-");
-  return (codex && (candidates.find(model => model === "gpt-6.2-sol" || model.endsWith("-gpt-6.2-sol")) ||
-    candidates.find(model => /(?:^|-)gpt-/.test(model)))) || candidates[0] || "";
+function quickStartDefaultModel(providerID, models, providerRow) {
+  const list = Array.isArray(models) ? models : [];
+  const callable = list.filter(model => !/(?:^|[-/])auto-review(?:$|[-/])/.test(model));
+  const candidates = callable.length ? callable : list;
+  const codex = providerID === "codex" || String(providerID || "").startsWith("codex-pool-");
+  if (codex) {
+    const preferred = candidates.find(model => model === "gpt-6.2-sol" || model.endsWith("-gpt-6.2-sol")) ||
+      candidates.find(model => /(?:^|-)gpt-/.test(model));
+    if (preferred) return preferred;
+  }
+  if (providerRow) {
+    const chatModel = candidates.find(model => quickStartModelOperations(providerRow, model).includes("chat"));
+    if (chatModel) return chatModel;
+  }
+  return candidates[0] || "";
 }
 
 function PanelQuickStart() {
   const h = y.createElement;
   useConsoleLocale();
-  const t = key => consoleText("quick." + key);
+  const t = (key, params) => consoleText("quick." + key, params);
   const connected = Om(state => state.connectionStatus) === "connected";
   const configuredBase = Om(state => state.apiBase);
   const inventory = usePanelRead(panelOverviewPath, connected);
@@ -609,6 +684,7 @@ function PanelQuickStart() {
   const [view, setView] = y.useState("api");
   const [languageID, setLanguageID] = y.useState("curl");
   const [modelInput, setModel] = y.useState(null);
+  const [customModelMode, setCustomModelMode] = y.useState(false);
   const [selectedOperation, setOperation] = y.useState("");
   const [stream, setStream] = y.useState(false);
   const [baseInput, setBaseInput] = y.useState(() => {
@@ -623,8 +699,14 @@ function PanelQuickStart() {
   const providerRow = inventory.data?.providers?.find(row => row.id === providerID);
   const models = [...new Set((providerRow?.credentials ?? [])
     .filter(row => !row.disabled).flatMap(row => row.models ?? []))].sort();
+  const hasModelChoices = models.length > 0;
+  const modelCatalog = quickStartGroupModels(providerRow, models);
+  const defaultModel = quickStartDefaultModel(providerID, models, providerRow);
   const isClient = view === "client";
-  const model = modelInput ?? quickStartDefaultModel(providerID, models);
+  const model = !hasModelChoices || customModelMode
+    ? (modelInput ?? "")
+    : (modelInput !== null && models.includes(modelInput) ? modelInput : defaultModel);
+  const modelSelectValue = customModelMode ? quickStartCustomModelValue : model;
   const operations = quickStartModelOperations(providerRow, model);
   const operation = operations.includes(selectedOperation) ? selectedOperation : operations[0];
   const spec = quickStartRequest(providerID, baseInput, model, !isClient && stream, operation);
@@ -637,6 +719,30 @@ function PanelQuickStart() {
     : spec.binaryOutput ? "MP3"
     : spec.multipart ? "multipart/form-data"
     : spec.stream ? "SSE" : "JSON";
+
+  const endpointNote = (() => {
+    if (!spec.baseURL || spec.operation === "chat") return "";
+    switch (spec.operation) {
+      case "embeddings":
+        return t(operations.includes("multimodal-embeddings")
+          ? "endpointNoteEmbeddingsMultimodal"
+          : "endpointNoteEmbeddings", {baseURL: spec.baseURL});
+      case "multimodal-embeddings":
+        return t("endpointNoteMultimodalEmbeddings", {baseURL: spec.baseURL});
+      case "image-generation":
+        return t("endpointNoteImage", {baseURL: spec.baseURL});
+      case "video-generation":
+        return t("endpointNoteVideo");
+      case "speech":
+        return t("endpointNoteSpeech", {baseURL: spec.baseURL});
+      case "transcriptions":
+        return t("endpointNoteTranscriptions", {baseURL: spec.baseURL});
+      case "realtime":
+        return t("endpointNoteRealtime");
+      default:
+        return "";
+    }
+  })();
 
   y.useEffect(() => {
     if (inventory.error) consoleNotify("quick.modelReadError", {}, "error");
@@ -675,13 +781,49 @@ function PanelQuickStart() {
       h("section", {className: "console-section quick-start-settings", "aria-label": t("settings")},
         h("h2", null, t("settings")),
         h("label", {className: "console-field"}, t("provider"),
-          h("select", {value: providerID, onChange: event => { setProviderID(event.target.value); setModel(null); setOperation(""); }},
+          h("select", {value: providerID, onChange: event => { setProviderID(event.target.value); setCustomModelMode(false); setModel(null); setOperation(""); }},
             Object.entries(providers).map(([id, label]) => h("option", {key: id, value: id}, label)))),
-        h("label", {className: "console-field"}, t("model"),
-          h("input", {value: model, list: "quick-start-models", placeholder: t("modelPlaceholder"), spellCheck: false,
-            "aria-invalid": spec.error === "invalidModel" || undefined,
-            onChange: event => { setModel(event.target.value); setOperation(""); }}),
-          h("datalist", {id: "quick-start-models"}, models.map(id => h("option", {key: id, value: id})))),
+        hasModelChoices
+          ? h("div", {className: "console-field quick-start-model-field"},
+            h("label", {htmlFor: "quick-start-model-select"}, t("model")),
+            h("select", {
+              id: "quick-start-model-select",
+              value: modelSelectValue,
+              onChange: event => {
+                const next = event.target.value;
+                if (next === quickStartCustomModelValue) {
+                  setCustomModelMode(true);
+                  setModel("");
+                } else {
+                  setCustomModelMode(false);
+                  setModel(next);
+                }
+                setOperation("");
+              },
+            },
+              modelCatalog.grouped
+                ? modelCatalog.groups.map(group => h("optgroup", {key: group.operation, label: t(group.groupKey)},
+                  group.models.map(id => h("option", {key: id, value: id}, id))))
+                : models.map(id => h("option", {key: id, value: id}, id)),
+              h("option", {key: quickStartCustomModelValue, value: quickStartCustomModelValue}, t("customModelOption"))),
+            customModelMode && h("input", {
+              id: "quick-start-custom-model",
+              className: "quick-start-custom-model",
+              value: model,
+              placeholder: t("customModelPlaceholder"),
+              "aria-label": t("customModelLabel"),
+              spellCheck: false,
+              "aria-invalid": spec.error === "invalidModel" || undefined,
+              onChange: event => { setModel(event.target.value); setOperation(""); },
+            }))
+          : h("label", {className: "console-field"}, t("model"),
+            h("input", {
+              value: model,
+              placeholder: t("customModelPlaceholder"),
+              spellCheck: false,
+              "aria-invalid": spec.error === "invalidModel" || undefined,
+              onChange: event => { setCustomModelMode(true); setModel(event.target.value); setOperation(""); },
+            })),
         operations.length > 1
           ? h("label", {className: "console-field"}, t("operation"),
             h("select", {value: operation, onChange: event => setOperation(event.target.value)},
@@ -702,7 +844,20 @@ function PanelQuickStart() {
         h("p", {id: "quick-base-hint", className: "console-help"}, t("baseHint")),
         invalidBase && h("p", {className: "console-inline-error", id: "quick-base-error"}, t("invalidBase")),
         spec.endpoint && h("div", {className: "quick-start-endpoint"},
-          h("span", {className: "console-help"}, t("endpoint")), h("code", null, (spec.method || "POST") + " " + spec.endpoint)),
+          h("span", {className: "quick-start-endpoint-label console-help"}, t("endpoint")),
+          h("div", {className: "quick-start-endpoint-row"},
+            h("span", {className: "quick-start-method", "data-method": spec.method || "POST"}, spec.method || "POST"),
+            h("code", {className: "quick-start-endpoint-url"}, spec.endpoint)),
+          endpointNote && h("p", {className: "quick-start-endpoint-note"}, endpointNote),
+          spec.operation === "video-generation" && spec.baseURL && h("ul", {className: "quick-start-followup-list"},
+            h("li", null,
+              h("span", {className: "quick-start-method", "data-method": "GET"}, "GET"),
+              h("code", null, spec.baseURL + "/video/tasks/{id}"),
+              h("span", {className: "quick-start-followup-hint"}, t("videoPollHint"))),
+            h("li", null,
+              h("span", {className: "quick-start-method", "data-method": "DELETE"}, "DELETE"),
+              h("code", null, spec.baseURL + "/video/tasks/{id}"),
+              h("span", {className: "quick-start-followup-hint"}, t("videoCancelHint"))))),
         !isClient && spec.supportsStream && h("label", {className: "quick-start-stream"},
           h("input", {type: "checkbox", checked: stream, onChange: event => setStream(event.target.checked)}), t("stream")),
         h("details", {className: "console-diagnostics quick-start-details"},

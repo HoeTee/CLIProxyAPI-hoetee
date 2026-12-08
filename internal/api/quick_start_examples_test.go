@@ -317,3 +317,182 @@ func quickStartTypeScriptRunner(node string) string {
 	}
 	return ""
 }
+
+func TestQuickStartModelSelectorAndEndpointGuidance(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required to test Quick Start UI")
+	}
+	const script = `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+let resources = {};
+let hooks = [];
+let hookIndex = 0;
+let inventoryState = {
+  pending: false,
+  error: false,
+  data: {
+    providers: [
+      {
+        id: "ark-agent-plan",
+        name: "Volcengine Ark",
+        credentials: [
+          {
+            disabled: false,
+            models: [
+              "ark-doubao-embedding-vision",
+              "ark-doubao-seed-2.1-pro",
+              "ark-doubao-seed-tts-2.0",
+              "ark-doubao-seedance-2.0",
+              "ark-doubao-seedream-5.0-flash",
+            ],
+            model_routes: [
+              {public: "ark-doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings"]},
+              {public: "ark-doubao-seed-2.1-pro", upstream: "doubao-seed-2.1-pro", operations: ["chat"]},
+              {public: "ark-doubao-seed-tts-2.0", upstream: "doubao-seed-tts-2.0", operations: ["speech"]},
+              {public: "ark-doubao-seedance-2.0", upstream: "doubao-seedance-2.0", operations: ["video-generation"]},
+              {public: "ark-doubao-seedream-5.0-flash", upstream: "doubao-seedream-5.0-flash", operations: ["image-generation"]},
+            ],
+          },
+        ],
+      },
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        credentials: [
+          {
+            disabled: false,
+            models: ["deepseek-chat", "deepseek-reasoner"],
+            model_routes: [
+              {public: "deepseek-chat", upstream: "deepseek-chat", operations: ["chat"]},
+              {public: "deepseek-reasoner", upstream: "deepseek-reasoner", operations: ["chat"]},
+            ],
+          },
+        ],
+      },
+    ],
+  },
+};
+
+const context = vm.createContext({
+  URL,
+  Set,
+  Map,
+  window: {location: {origin: "http://127.0.0.1:8317"}, setTimeout: () => {}},
+  E9: {page: "page"},
+  Yi: "link",
+  panelOverviewPath: "/provider-overview",
+  consoleRegister: value => { resources = value; },
+  consoleText: (key, params = {}) => (resources["zh-CN"]?.[key] ?? key).replace(/{{(\w+)}}/g, (_, name) => params[name] ?? ""),
+  consoleNotify: () => {},
+  useConsoleLocale: () => "zh-CN",
+  usePanelRead: () => inventoryState,
+  Om: selector => selector({connectionStatus: "connected", apiBase: "http://127.0.0.1:8317"}),
+  y: {
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) {
+      const idx = hookIndex++;
+      if (!(idx in hooks)) {
+        hooks[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      return [hooks[idx], next => { hooks[idx] = typeof next === "function" ? next(hooks[idx]) : next; }];
+    },
+    useEffect() {},
+  },
+});
+
+vm.runInContext(fs.readFileSync("quick_start_panel.js", "utf8"), context);
+
+function walk(node) {
+  if (!node || typeof node !== "object") return [];
+  return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)];
+}
+
+function render() {
+  hookIndex = 0;
+  return vm.runInContext("PanelQuickStart()", context);
+}
+
+// 1. Default Ark render uses <select> (never <datalist>), defaults to Chat model, and groups all 5 modalities.
+let tree = render();
+let nodes = walk(tree);
+assert.equal(nodes.filter(n => n.type === "datalist").length, 0, "PanelQuickStart must not render <datalist>");
+const modelSelect = nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select");
+assert.ok(modelSelect, "PanelQuickStart must render model <select>");
+assert.equal(modelSelect.props.value, "ark-doubao-seed-2.1-pro", "Ark should default to Chat model");
+
+const optgroups = walk(modelSelect).filter(n => n.type === "optgroup");
+assert.equal(optgroups.length, 5, "Ark should group models into 5 modality optgroups");
+const optionValues = walk(modelSelect).filter(n => n.type === "option").map(n => n.props.value);
+assert.deepEqual(optionValues, [
+  "ark-doubao-seed-2.1-pro",
+  "ark-doubao-seedream-5.0-flash",
+  "ark-doubao-seedance-2.0",
+  "ark-doubao-embedding-vision",
+  "ark-doubao-seed-tts-2.0",
+  "__custom__",
+]);
+assert.equal(nodes.find(n => n.type === "input" && n.props?.id === "quick-start-custom-model"), undefined, "Custom input should stay hidden until __custom__ is selected");
+
+// 2. Selecting __custom__ reveals custom text input; typing updates request; picking a listed model hides it.
+modelSelect.props.onChange({target: {value: "__custom__"}});
+tree = render();
+nodes = walk(tree);
+assert.equal(nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select").props.value, "__custom__");
+const customInput = nodes.find(n => n.type === "input" && n.props?.id === "quick-start-custom-model");
+assert.ok(customInput, "Custom text input must appear when __custom__ is selected");
+customInput.props.onChange({target: {value: "my-custom-ark-model"}});
+tree = render();
+nodes = walk(tree);
+assert.equal(nodes.find(n => n.type === "input" && n.props?.id === "quick-start-custom-model").props.value, "my-custom-ark-model");
+
+// 3. Selecting Ark Video model hides custom input and renders POST + GET + DELETE follow-up endpoints & Idempotency-Key note.
+nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select").props.onChange({target: {value: "ark-doubao-seedance-2.0"}});
+tree = render();
+nodes = walk(tree);
+assert.equal(nodes.find(n => n.type === "input" && n.props?.id === "quick-start-custom-model"), undefined);
+const videoEndpoint = nodes.find(n => n.props?.className === "quick-start-endpoint");
+const videoText = JSON.stringify(videoEndpoint);
+assert.ok(videoText.includes("http://127.0.0.1:8317/v1/video/tasks"), "video primary endpoint missing");
+assert.ok(videoText.includes("Idempotency-Key"), "video Idempotency-Key note missing");
+assert.ok(videoText.includes("http://127.0.0.1:8317/v1/video/tasks/{id}"), "video follow-up endpoint missing");
+const videoMethods = walk(videoEndpoint).filter(n => n.props?.className === "quick-start-method").map(n => n.props["data-method"]);
+assert.deepEqual(videoMethods, ["POST", "GET", "DELETE"]);
+
+// 4. Selecting Ark Embeddings model shows text embeddings endpoint + multimodal guidance note.
+nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select").props.onChange({target: {value: "ark-doubao-embedding-vision"}});
+tree = render();
+nodes = walk(tree);
+const embedEndpoint = nodes.find(n => n.props?.className === "quick-start-endpoint");
+const embedText = JSON.stringify(embedEndpoint);
+assert.ok(embedText.includes("http://127.0.0.1:8317/v1/embeddings"), "embeddings primary endpoint missing");
+assert.ok(embedText.includes("/embeddings/multimodal"), "embeddings multimodal switch hint missing");
+
+// 5. Switching to a single-modality provider (DeepSeek) renders flat options with no <optgroup>.
+const providerSelect = nodes.filter(n => n.type === "select")[0];
+providerSelect.props.onChange({target: {value: "deepseek"}});
+tree = render();
+nodes = walk(tree);
+const dsModelSelect = nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select");
+assert.equal(walk(dsModelSelect).filter(n => n.type === "optgroup").length, 0, "Single-modality provider should render flat options");
+assert.deepEqual(walk(dsModelSelect).filter(n => n.type === "option").map(n => n.props.value), [
+  "deepseek-chat",
+  "deepseek-reasoner",
+  "__custom__",
+]);
+
+// 6. When inventory fails or has no models, PanelQuickStart falls back to a direct text <input>.
+hooks = [];
+inventoryState = {pending: false, error: true, data: null};
+tree = render();
+nodes = walk(tree);
+assert.equal(nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select"), undefined);
+assert.ok(nodes.some(n => n.type === "input" && n.props?.type !== "url" && n.props?.type !== "checkbox"), "Fallback text input must appear when models list is empty");
+`
+	if output, errRun := exec.Command(node, "-e", script).CombinedOutput(); errRun != nil {
+		t.Fatalf("Quick Start selector & endpoint UI test failed: %v\n%s", errRun, output)
+	}
+}

@@ -17,6 +17,8 @@ const {
   quickStartExample: example,
   quickStartClientConfig: client,
   quickStartModelOperations: modelOperations,
+  quickStartDefaultModel: defaultModel,
+  quickStartGroupModels: groupModels,
 } = context;
 
 assert.equal(base("HTTPS://example.test/team/v1///"), "https://example.test/team/v1");
@@ -75,6 +77,52 @@ assert.deepEqual(ops(null, "doubao-seed-tts-2.0"), ["speech"]);
 assert.deepEqual(ops(null, "doubao-seed-asr-2.0"), ["transcriptions"]);
 assert.deepEqual(ops(null, "gpt-realtime"), ["realtime"]);
 assert.deepEqual(ops(null, "gpt-5.4"), ["chat"]);
+
+// Verify smart default model selection prefers Chat across mixed Ark modalities and keeps backward compatibility.
+const arkMixedProvider = {
+  id: "ark-agent-plan",
+  credentials: [
+    {
+      disabled: false,
+      models: [
+        "ark-doubao-embedding-vision",
+        "ark-doubao-seed-2.1-pro",
+        "ark-doubao-seed-tts-2.0",
+        "ark-doubao-seedance-2.0",
+        "ark-doubao-seedream-5.0-flash",
+      ],
+      model_routes: [
+        {public: "ark-doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings"]},
+        {public: "ark-doubao-seed-2.1-pro", upstream: "doubao-seed-2.1-pro", operations: ["chat"]},
+        {public: "ark-doubao-seed-tts-2.0", upstream: "doubao-seed-tts-2.0", operations: ["speech"]},
+        {public: "ark-doubao-seedance-2.0", upstream: "doubao-seedance-2.0", operations: ["video-generation"]},
+        {public: "ark-doubao-seedream-5.0-flash", upstream: "doubao-seedream-5.0-flash", operations: ["image-generation"]},
+      ],
+    },
+  ],
+};
+const sortedArkModels = [...arkMixedProvider.credentials[0].models].sort();
+assert.equal(defaultModel("ark-agent-plan", sortedArkModels, arkMixedProvider), "ark-doubao-seed-2.1-pro");
+assert.equal(defaultModel("ark-agent-plan", sortedArkModels), "ark-doubao-embedding-vision");
+assert.equal(defaultModel("ark-payg", ["ark-doubao-embedding-vision"], {
+  id: "ark-payg",
+  credentials: [{disabled: false, model_routes: [{public: "ark-doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings"]}]}],
+}), "ark-doubao-embedding-vision");
+assert.equal(defaultModel("codex-pool-business", ["business-auto-review", "business-gpt-6.2-sol"]), "business-gpt-6.2-sol");
+
+// Verify modality grouping orders mixed models sensibly and stays flat for single-modality providers.
+const arkCatalog = groupModels(arkMixedProvider, sortedArkModels);
+assert.equal(arkCatalog.grouped, true);
+assert.deepEqual(Array.from(arkCatalog.groups, group => group.operation), [
+  "chat",
+  "image-generation",
+  "video-generation",
+  "embeddings",
+  "speech",
+]);
+const flatCatalog = groupModels({id: "deepseek", credentials: [{disabled: false, model_routes: []}]}, ["deepseek-chat", "deepseek-reasoner"]);
+assert.equal(flatCatalog.grouped, false);
+assert.equal(flatCatalog.groups.length, 1);
 
 // Verify realtime WebSocket endpoint and examples without requiring a live WS runner.
 const realtimeSpec = request("ark", "https://example.test/team", "ark-asr", false, "realtime-audio");
@@ -138,6 +186,11 @@ const fixtures = fixtureDefinitions.map(([name, provider, prefix, stream, operat
     assert.equal(client(spec, provider), "", name + " should not generate client config");
   }
   const examples = Object.fromEntries(["curl", "python", "typescript", "go"].map(lang => [lang, example(lang, spec)]));
+  if (spec.operation === "video-generation") {
+    for (const lang of ["curl", "python", "typescript", "go"]) {
+      assert.ok(examples[lang].includes("GET " + spec.baseURL + "/video/tasks/{id}"), "video follow-up comment missing for " + lang);
+    }
+  }
   return {name, spec, examples};
 });
 process.stdout.write(JSON.stringify(fixtures));
