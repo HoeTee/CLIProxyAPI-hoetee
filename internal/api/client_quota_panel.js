@@ -101,6 +101,36 @@ consoleRegisterRows({
   "rates.setupFirst": ["Connect the package before changing model access.", "连接套餐后可在此管理模型启停。", "連接套餐後可在此管理模型啟停。", "Сначала подключите тарифный план."],
   "rates.manageModels": ["Manage models in AI Providers", "前往 AI 提供商管理模型", "前往 AI 提供商管理模型", "Настроить модели у провайдера ИИ"],
   "rates.source": ["Rate source", "费率来源", "費率來源", "Источник тарифов"],
+  "rates.editSource": ["Source URL", "配置源地址", "設定來源網址", "Настроить источник"],
+  "rates.sourceSheetTitle": ["Official rate source URLs", "配置官方费率源地址", "設定官方費率來源網址", "Источники официальных тарифов"],
+  "rates.sourceSheetDesc": [
+    "Override the official pricing page URL used for rate syncing. Leave empty to use the built-in default.",
+    "自定义费率同步时抓取的官方定价页面地址，留空即使用内置默认地址。",
+    "自訂費率同步時擷取的官方定價頁面網址，留空即使用內建預設網址。",
+    "Укажите адрес официальной страницы тарифов для синхронизации. Оставьте пустым для адреса по умолчанию."
+  ],
+  "rates.sourceSectionTitle": ["Provider rate sources", "官方费率源地址", "官方費率來源網址", "Адреса страниц тарифов"],
+  "rates.sourceCodexPersonal": ["Codex Personal pricing page URL", "Codex 个人版费率源地址", "Codex 個人版費率來源網址", "URL тарифов Codex (Личный)"],
+  "rates.sourceCodexBusiness": ["Codex Business / Enterprise pricing page URL", "Codex 商业版 / 企业版费率源地址", "Codex 商務版 / 企業版費率來源網址", "URL тарифов Codex (Бизнес / Корпоративный)"],
+  "rates.sourceGLM": ["GLM Coding Plan pricing page URL", "GLM Coding Plan 费率源地址", "GLM Coding Plan 費率來源網址", "URL тарифов GLM Coding Plan"],
+  "rates.sourceDeepSeek": ["DeepSeek pricing page URL", "DeepSeek 费率源地址", "DeepSeek 費率來源網址", "URL тарифов DeepSeek"],
+  "rates.sourceArkAgentPlan": ["Ark Agent Plan pricing page URL", "火山方舟 Ark 套餐（AFP）费率源地址", "火山方舟 Ark 方案（AFP）費率來源網址", "URL тарифов Ark Agent Plan (AFP)"],
+  "rates.sourceArkPAYG": ["Ark Pay-as-you-go pricing page URL", "火山方舟 Ark 按量（CNY）费率源地址", "火山方舟 Ark 按量（CNY）費率來源網址", "URL тарифов Ark PAYG (CNY)"],
+  "rates.extractorAdvanced": ["Advanced: AI rate-parser helper endpoint", "高级：AI 辅助解析器地址", "進階：AI 輔助解析器位址", "Дополнительно: адрес ИИ-парсера тарифов"],
+  "rates.extractorUrlLabel": ["AI rate-parser Chat Completions endpoint", "AI 辅助解析器接口地址（Chat Completions）", "AI 輔助解析器介面位址（Chat Completions）", "Конечная точка ИИ-парсера (Chat Completions)"],
+  "rates.sourceDefault": ["Default: {{url}}", "默认：{{url}}", "預設：{{url}}", "По умолчанию: {{url}}"],
+  "rates.sourceReset": ["Reset to default", "恢复默认", "還原預設", "Сбросить по умолчанию"],
+  "rates.sourceInvalidUrl": [
+    "Enter a valid URL starting with https:// or http://, or leave empty to use the default.",
+    "请输入以 https:// 或 http:// 开头的有效地址，或留空以使用默认地址。",
+    "請輸入以 https:// 或 http:// 開頭的有效網址，或留空以使用預設網址。",
+    "Введите корректный URL, начинающийся с https:// или http://, либо оставьте поле пустым."
+  ],
+  "rates.sourceLoading": ["Loading configured rate sources…", "正在读取当前费率源配置…", "正在讀取目前費率來源設定…", "Загрузка настроек источников тарифов…"],
+  "rates.sourceLoadFailed": ["Could not load rate source settings.", "无法读取费率源配置，请重试。", "無法讀取費率來源設定，請重試。", "Не удалось загрузить настройки источников тарифов."],
+  "rates.sourceSave": ["Save sources", "保存配置", "儲存設定", "Сохранить"],
+  "rates.sourceSaved": ["Official rate source URLs saved.", "官方费率源地址已保存。", "官方費率來源網址已儲存。", "Источники официальных тарифов сохранены."],
+  "rates.sourceSaveFailed": ["Could not save rate source settings.", "保存费率源配置失败。", "儲存費率來源設定失敗。", "Не удалось сохранить настройки источников тарифов."],
   "rates.bootstrap": ["Using the previously verified built-in rates", "使用此前核验的内置费率", "使用先前核驗的內建費率", "Используются ранее проверенные тарифы"],
   "quota.editPlanLimits": ["Edit limits & policy", "编辑上限与策略", "編輯上限與策略", "Изменить лимиты и политику"],
   "quota.connectionUnbound": ["Configured · pending quota binding", "已配置凭证 · 待绑定额度", "已設定憑證 · 待綁定額度", "Настроено · ожидает привязки квоты"],
@@ -919,7 +949,7 @@ function PanelManagedQuotaPage() {
           create(ManagedQuotaSummary, {provider, state: state.data}),
           state.data.official_rates && create(OfficialProviderRatesCard, {key: "rates-" + provider.id, provider, rates: state.data.official_rates,
             calendarValidUntil: kind === "deepseek" ? state.data.policy?.["calendar-valid-until"] : null,
-            refresh: state.refresh, disabled: !connected}),
+            refresh: state.refresh, onSourceSaved: refresh, disabled: !connected}),
           create(QuotaEditorSheet, {
             open: policySheetOpen,
             onClose: () => setPolicySheetOpen(false),
@@ -1222,20 +1252,223 @@ function formatOfficialRateError(raw) {
   return text;
 }
 
-function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh, disabled}) {
+function officialRateSourceProfiles(provider, rates) {
+  const kind = provider ? quotaProviderKind(provider) : "";
+  const profile = rates?.profile || "";
+  if (kind === "codex" || kind.startsWith("codex-") || profile === "codex-personal" || profile === "codex-business") {
+    return [
+      {key: "codex-personal", label: consoleText("rates.sourceCodexPersonal")},
+      {key: "codex-business", label: consoleText("rates.sourceCodexBusiness")}
+    ];
+  }
+  if (kind === "glm-coding-plan" || profile === "glm-coding-plan") {
+    return [{key: "glm-coding-plan", label: consoleText("rates.sourceGLM")}];
+  }
+  if (kind === "deepseek" || profile === "deepseek") {
+    return [{key: "deepseek", label: consoleText("rates.sourceDeepSeek")}];
+  }
+  if (kind === arkProtocol || profile === arkProtocol) {
+    return [{key: "ark-agent-plan", label: consoleText("rates.sourceArkAgentPlan")}];
+  }
+  if (kind === arkPAYG || profile === arkPAYG) {
+    return [{key: "ark-payg", label: consoleText("rates.sourceArkPAYG")}];
+  }
+  return [];
+}
+
+const defaultExtractorEndpoint = "https://api.deepseek.com/chat/completions";
+
+function OfficialRateSourceEditorForm({profiles, onClose, onSaved}) {
+  useConsoleLocale();
+  const create = y.createElement;
+  const list = Array.isArray(profiles) ? profiles : [];
+  const profileKeyList = list.map(item => item.key).join(",");
+  const [loading, setLoading] = y.useState(true);
+  const [saving, setSaving] = y.useState(false);
+  const [loadError, setLoadError] = y.useState("");
+  const [saveError, setSaveError] = y.useState("");
+  const [fieldErrors, setFieldErrors] = y.useState({});
+  const [draft, setDraft] = y.useState({});
+  const [defaults, setDefaults] = y.useState({});
+  const [reloadTick, setReloadTick] = y.useState(0);
+
+  y.useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setLoadError("");
+    setSaveError("");
+    setFieldErrors({});
+    Promise.resolve(op.get("/official-rate-sources")).then(res => {
+      if (cancelled) return;
+      const sources = res?.sources || {};
+      const nextDefaults = res?.defaults || {};
+      const nextDraft = {};
+      for (const item of list) {
+        nextDraft[item.key] = String(sources[item.key] ?? "");
+      }
+      nextDraft["extractor-url"] = String(sources["extractor-url"] ?? "");
+      setDraft(nextDraft);
+      setDefaults(nextDefaults);
+      setLoading(false);
+    }).catch(err => {
+      if (cancelled) return;
+      setLoadError(err?.data?.error || err?.response?.data?.error || err?.message || consoleText("rates.sourceLoadFailed"));
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [profileKeyList, reloadTick]);
+
+  function updateField(key, value) {
+    setDraft(old => ({...old, [key]: value}));
+    setFieldErrors(old => {
+      if (!old[key]) return old;
+      const next = {...old};
+      delete next[key];
+      return next;
+    });
+    setSaveError("");
+  }
+
+  function resetField(key) {
+    updateField(key, "");
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (loading || saving || loadError) return;
+    const keys = [...new Set([...list.map(item => item.key), "extractor-url"])];
+    const nextErrors = {};
+    const payload = {};
+    for (const key of keys) {
+      const value = String(draft[key] ?? "").trim();
+      if (value && !/^https?:\/\//i.test(value)) {
+        nextErrors[key] = consoleText("rates.sourceInvalidUrl");
+      } else {
+        payload[key] = value;
+      }
+    }
+    setFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await op.put("/official-rate-sources", payload);
+      consoleNotify("rates.sourceSaved", {}, "success");
+      await onSaved?.();
+      onClose?.();
+    } catch (err) {
+      setSaveError(err?.data?.error || err?.response?.data?.error || err?.message || consoleText("rates.sourceSaveFailed"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const extractorDefault = defaults["extractor-url"] || defaultExtractorEndpoint;
+  const resetBtnStyle = {minHeight: 28, padding: "2px 10px", fontSize: "0.8125rem"};
+  const hintRowStyle = {display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px"};
+  const fieldsDisabled = loading || saving || Boolean(loadError);
+
+  return create("form", {className: "console-editor-form", onSubmit: submit, noValidate: true, "data-rate-source-editor": true},
+    loading && create(PanelNote, null, consoleText("rates.sourceLoading")),
+    loadError && create("div", {className: "console-editor-hints"},
+      create(PanelNote, {error: true}, loadError),
+      create("button", {type: "button", className: "console-button", disabled: loading, style: {justifySelf: "start"},
+        onClick: () => setReloadTick(tick => tick + 1)}, consoleText("users.refresh"))),
+    create("section", {className: "console-editor-section", "data-editor-section": "rate-sources"},
+      create("div", {className: "console-editor-section-head"},
+        create("h3", null, consoleText("rates.sourceSectionTitle"))),
+      create("div", {className: "console-form-grid"}, list.map(item => {
+        const value = draft[item.key] ?? "";
+        const defaultUrl = defaults[item.key] || "";
+        return create("div", {key: item.key, style: {display: "grid", gap: 6}},
+          create("label", {className: "console-field"}, item.label,
+            create("input", {
+              className: "input",
+              type: "url",
+              name: item.key,
+              value,
+              placeholder: defaultUrl,
+              spellCheck: false,
+              disabled: fieldsDisabled,
+              "aria-invalid": Boolean(fieldErrors[item.key]),
+              onChange: event => updateField(item.key, event.target.value)
+            }),
+            fieldErrors[item.key] && create("span", {className: "console-inline-error", role: "alert"}, fieldErrors[item.key])),
+          (defaultUrl || value) && create("div", {className: "console-editor-hints"},
+            create("p", {className: "console-help", style: hintRowStyle},
+              defaultUrl && create("span", {style: {overflowWrap: "anywhere"}}, consoleText("rates.sourceDefault", {url: defaultUrl})),
+              value && create("button", {
+                type: "button",
+                className: "console-button",
+                "data-rate-source-reset": item.key,
+                disabled: fieldsDisabled,
+                style: resetBtnStyle,
+                onClick: () => resetField(item.key)
+              }, consoleText("rates.sourceReset")))));
+      }))),
+    create("details", {className: "console-diagnostics", "data-editor-section": "extractor-url"},
+      create("summary", null, consoleText("rates.extractorAdvanced")),
+      create("div", {className: "console-editor-section", style: {marginTop: 8}},
+        create("div", {className: "console-form-grid"},
+          create("div", {style: {display: "grid", gap: 6}},
+            create("label", {className: "console-field"}, consoleText("rates.extractorUrlLabel"),
+              create("input", {
+                className: "input",
+                type: "url",
+                name: "extractor-url",
+                value: draft["extractor-url"] ?? "",
+                placeholder: extractorDefault,
+                spellCheck: false,
+                disabled: fieldsDisabled,
+                "aria-invalid": Boolean(fieldErrors["extractor-url"]),
+                onChange: event => updateField("extractor-url", event.target.value)
+              }),
+              fieldErrors["extractor-url"] && create("span", {className: "console-inline-error", role: "alert"}, fieldErrors["extractor-url"])),
+            create("div", {className: "console-editor-hints"},
+              create("p", {className: "console-help", style: hintRowStyle},
+                create("span", {style: {overflowWrap: "anywhere"}}, consoleText("rates.sourceDefault", {url: extractorDefault})),
+                (draft["extractor-url"] ?? "") && create("button", {
+                  type: "button",
+                  className: "console-button",
+                  "data-rate-source-reset": "extractor-url",
+                  disabled: fieldsDisabled,
+                  style: resetBtnStyle,
+                  onClick: () => resetField("extractor-url")
+                }, consoleText("rates.sourceReset")))))))),
+    saveError && create(PanelNote, {error: true}, saveError),
+    create("div", {className: "console-editor-actions"},
+      create("button", {type: "button", className: "console-button", disabled: saving, onClick: onClose}, consoleText("providers.cancel")),
+      create("button", {type: "submit", className: "console-primary", disabled: fieldsDisabled}, saving ? consoleText("quota.saving") : consoleText("rates.sourceSave"))));
+}
+
+function OfficialRateSourceEditorSheet({open, onClose, profiles, title, onSaved, fallbackFocus}) {
+  if (!open) return null;
+  const create = y.createElement;
+  return create(QuotaEditorSheet, {
+    open,
+    onClose,
+    fallbackFocus,
+    title: title || consoleText("rates.sourceSheetTitle"),
+    description: consoleText("rates.sourceSheetDesc")
+  }, create(OfficialRateSourceEditorForm, {profiles, onClose, onSaved}));
+}
+
+function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh, syncing, result, disabled, onSync, onSourceSaved}) {
   const create = y.createElement;
   const [busy, setBusy] = y.useState(false);
   const [rateResult, setRateResult] = y.useState(null);
+  const [sourceSheetOpen, setSourceSheetOpen] = y.useState(false);
+  const sourceOpener = y.useRef ? y.useRef(null) : {current: null};
   async function sync() {
     setBusy(true);
     setRateResult(null);
     try {
-      const result = await op.post("/provider-quota-policies/" + encodeURIComponent(provider.id) + "/setup", {operation: "sync-official-rates"});
+      const syncResp = await op.post("/provider-quota-policies/" + encodeURIComponent(provider.id) + "/setup", {operation: "sync-official-rates"});
       setRateResult({
-        key: result?.synced ? "rates.synced" : "rates.syncFailed",
-        detail: result?.synced ? "" : (result?.snapshot?.last_error || result?.detail || "")
+        key: syncResp?.synced ? "rates.synced" : "rates.syncFailed",
+        detail: syncResp?.synced ? "" : (syncResp?.snapshot?.last_error || syncResp?.detail || "")
       });
-      const pending = refresh();
+      const pending = refresh?.();
       notifyQuotaChanged();
       await pending;
     } catch (err) {
@@ -1247,9 +1480,12 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
       setBusy(false);
     }
   }
+  const isBusy = Boolean(syncing || busy);
+  const effectiveResult = result ?? rateResult;
+  const handleSync = typeof onSync === "function" ? onSync : sync;
   const snapshot = rates.snapshot;
-  const note = rateResult?.key || (snapshot?.last_error ? "rates.syncFailed" : "");
-  const rawDetail = note === "rates.syncFailed" ? (rateResult?.detail || snapshot?.last_error || "") : "";
+  const note = effectiveResult?.key || (snapshot?.last_error ? "rates.syncFailed" : "");
+  const rawDetail = note === "rates.syncFailed" ? (effectiveResult?.detail || snapshot?.last_error || "") : "";
   const formattedDetail = rawDetail ? formatOfficialRateError(rawDetail) : "";
   const rules = Array.isArray(rates.rules) ? rates.rules : [];
   const units = [...new Set(rules.map(rule => formatRateUnit(rule, provider)).filter(Boolean))];
@@ -1259,8 +1495,29 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
     (rule.peak_cached_input != null && rule.peak_cached_input !== "") ||
     (rule.peak_output != null && rule.peak_output !== "") ||
     Boolean(rule.note));
-  return create(PanelSection, {title: consoleText("rates.title"), action:
-    create("button", {type: "button", className: "console-button", onClick: sync, disabled: disabled || busy || !rates.can_sync}, consoleText(busy ? "rates.syncing" : "rates.sync"))},
+  const sourceProfiles = officialRateSourceProfiles(provider, rates);
+  // Keep PanelSection.action as the bare sync button in minimal legacy unit tests where neither onSourceSaved nor op.get/put exist.
+  const canEditSources = Boolean(
+    sourceProfiles.length > 0 &&
+    (typeof onSourceSaved === "function" || (typeof op !== "undefined" && typeof op?.get === "function" && typeof op?.put === "function"))
+  );
+  const syncButton = create("button", {type: "button", className: "console-button", onClick: handleSync, disabled: disabled || isBusy || !rates.can_sync},
+    consoleText(isBusy ? "rates.syncing" : "rates.sync"));
+  const action = canEditSources
+    ? create("div", {className: "console-rate-actions", style: quotaControls},
+        create("button", {
+          type: "button",
+          className: "console-button",
+          "data-rate-source-edit": true,
+          disabled: Boolean(disabled),
+          onClick: event => {
+            sourceOpener.current = event?.currentTarget || null;
+            setSourceSheetOpen(true);
+          }
+        }, consoleText("rates.editSource")),
+        syncButton)
+    : syncButton;
+  return create(PanelSection, {title: consoleText("rates.title"), action},
     !rates.profile && create(PanelNote, null, consoleText("rates.syncConnection")),
     rates.profile && (rates.bootstrap || !snapshot?.version) && create(PanelNote, null, consoleText("rates.bootstrap")),
     (snapshot?.source || snapshot?.version || calendarValidUntil) && create("div", {className: "console-toolbar"},
@@ -1294,7 +1551,15 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
     rates.missing_rates?.length > 0 && create("details", {className: "console-diagnostics"},
       create("summary", null, consoleText("rates.unavailable"), " · ", consoleText("rates.pending")),
       create("ul", null, rates.missing_rates.map(model => create("li", {key: model}, model)))),
-    rates.models?.length > 0 && create(GLMProviderModelReadiness, {models: rates.models}));
+    rates.models?.length > 0 && create(GLMProviderModelReadiness, {models: rates.models}),
+    canEditSources && create(OfficialRateSourceEditorSheet, {
+      open: sourceSheetOpen,
+      onClose: () => setSourceSheetOpen(false),
+      fallbackFocus: sourceOpener,
+      profiles: sourceProfiles,
+      title: consoleText("rates.sourceSheetTitle") + (provider?.name ? " · " + provider.name : ""),
+      onSaved: () => (onSourceSaved || refresh)?.()
+    }));
 }
 
 function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = false, onClose}) {

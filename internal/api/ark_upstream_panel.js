@@ -998,8 +998,13 @@ function renderArkModalityTable(key, label, rows, payg, isConfigured) {
           row.cells.map((cell, index) => create("td", {key: index, "data-label": headings[index]}, cell))))))));
 }
 
-function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rateResult, disabled, onSync, activeModality = "all", onModalityChange, configuredModels = [], configuredOnly = false, onConfiguredOnlyChange}) {
+function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rateResult, disabled, onSync, onSourceSaved, activeModality = "all", onModalityChange, configuredModels = [], configuredOnly = false, onConfiguredOnlyChange}) {
   const create = y.createElement;
+  const [sourceSheetOpen, setSourceSheetOpen] = y.useState(false);
+  const sourceOpener = y.useRef ? y.useRef(null) : {current: null};
+  const sourceProfiles = payg
+    ? [{key: "ark-payg", label: consoleText("rates.sourceArkPAYG")}]
+    : [{key: "ark-agent-plan", label: consoleText("rates.sourceArkAgentPlan")}];
   const rateText = payg ? arkEmbeddingRateText(rate) : arkRateText(rate);
   const configuredCount = Array.isArray(configuredModels) ? configuredModels.length : 0;
   const isConfigured = arkBuildConfiguredMatcher(configuredModels);
@@ -1016,8 +1021,12 @@ function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rat
     ? arkText("Official rate catalog · " + configuredCount + " configured models", "官方支持模型费率目录 · 当前已配置 " + configuredCount + " 个模型")
     : arkText("Official rate catalog · No models configured", "官方支持模型费率目录 · 当前尚未配置模型");
   return create(PanelSection, {title: consoleText("rates.title"),
-    action: create("button", {type: "button", className: "console-button", disabled: syncing || disabled, onClick: onSync},
-      consoleText(syncing ? "rates.syncing" : "rates.sync"))},
+    action: create("div", {className: "console-rate-actions", style: quotaControls},
+      create("button", {type: "button", className: "console-button", "data-rate-source-edit": true, disabled: Boolean(disabled),
+        onClick: event => { sourceOpener.current = event?.currentTarget || null; setSourceSheetOpen(true); }},
+        consoleText("rates.editSource")),
+      create("button", {type: "button", className: "console-button", disabled: syncing || disabled, onClick: onSync},
+        consoleText(syncing ? "rates.syncing" : "rates.sync")))},
     allModalities.length > 0 && create("div", {className: "console-toolbar", "data-ark-rate-catalog-summary": true},
       create("span", {className: "console-help"}, summaryText),
       typeof Yi !== "undefined" && create(Yi, {to: "/ai-providers", className: "ark-quota-link"}, arkText("Manage models", "去管理模型")),
@@ -1044,7 +1053,15 @@ function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rat
     rateResult && create(PanelNote, {error: rateResult.key === "rates.syncFailed"},
       consoleText(rateResult.key) + (rateResult.detail ? " · " + rateResult.detail : "")),
     !rateResult && snapshot?.last_error && create(PanelNote, {error: true},
-      consoleText("rates.syncFailed") + " " + snapshot.last_error));
+      consoleText("rates.syncFailed") + " " + snapshot.last_error),
+    typeof OfficialRateSourceEditorSheet === "function" && create(OfficialRateSourceEditorSheet, {
+      open: sourceSheetOpen,
+      onClose: () => setSourceSheetOpen(false),
+      fallbackFocus: sourceOpener,
+      profiles: sourceProfiles,
+      title: consoleText("rates.sourceSheetTitle") + " · " + (payg ? arkText("Ark PAYG", "火山方舟按量（CNY）") : arkText("Ark Agent Plan", "火山方舟套餐（AFP）")),
+      onSaved: onSourceSaved
+    }));
 }
 
 function ArkAllocationEditor({provider, client, current, usage, refresh, onClose, inSheet = false}) {
@@ -1298,6 +1315,7 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
                 create("time", {dateTime: monthlyUsage?.month_reset || undefined}, monthlyUsage?.month_reset ? arkStamp(monthlyUsage.month_reset) : arkText("1st of each month 00:00", "每月 1 日 00:00"))))),
       create(ArkOfficialRatesCard, {rate: data.rate, modalityRates: data.modality_rates, snapshot: data.latest_rate_check, payg,
         syncing: syncingRate, rateResult, disabled: !connected || !data || data.disabled, onSync: syncRate,
+        onSourceSaved: state.refresh,
         activeModality: rateModality, onModalityChange: setRateModality,
         configuredModels: arkConfiguredModelNames(provider, data),
         configuredOnly: rateConfiguredOnly, onConfiguredOnlyChange: setRateConfiguredOnly}),

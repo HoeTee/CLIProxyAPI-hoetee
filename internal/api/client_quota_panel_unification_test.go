@@ -630,3 +630,233 @@ assert.ok(!statusText.includes('DeepSeek official rate extraction'), 'raw mislea
 		t.Fatalf("official rate error clarity / unavailable models check failed: %v\n%s", err, output)
 	}
 }
+
+func TestOfficialRateSourceEditorSheetUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	fixture := `
+const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
+const registered = {};
+const notices = [];
+const getCalls = [];
+const putCalls = [];
+let hooks = [], index = 0, effects = [];
+let serverState = {
+  sources: {
+    'codex-personal': 'https://mirror.example.com/codex-personal.md',
+    'codex-business': '',
+    'deepseek': '',
+    'glm-coding-plan': 'https://mirror.example.com/glm.md',
+    'ark-agent-plan': '',
+    'ark-payg': '',
+    'extractor-url': ''
+  },
+  defaults: {
+    'codex-personal': 'https://learn.chatgpt.com/docs/pricing.md',
+    'codex-business': 'https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing',
+    'deepseek': 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/',
+    'glm-coding-plan': 'https://docs.bigmodel.cn/cn/coding-plan/overview.md',
+    'ark-agent-plan': 'https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules.md',
+    'ark-payg': 'https://ark.volcengine.com/region:cn-beijing/docs/model-pricing.md',
+    'extractor-url': 'https://api.deepseek.com/chat/completions'
+  }
+};
+const context = {
+  console, Intl, Date, URLSearchParams, BigInt, Set, Map, Yi: 'link',
+  yT: 'sheet',
+  consoleRegisterRows: rows => Object.assign(registered, rows),
+  consoleText: (key, params = {}) => (registered[key]?.[1] ?? key).replace(/{{(\w+)}}/g, (_, n) => params[n] ?? ''),
+  consoleLocale: () => 'zh-CN',
+  useConsoleLocale() {},
+  consoleNotify: (key, params, tone) => notices.push({key, params, tone}),
+  historyStamp: v => v || '',
+  op: {
+    get: async path => { getCalls.push(path); return JSON.parse(JSON.stringify(serverState)); },
+    put: async (path, body) => { putCalls.push({path, body: JSON.parse(JSON.stringify(body))}); return serverState; },
+    post: async () => ({synced: true})
+  },
+  y: {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useState(initial) {
+      const k = index++;
+      if (!(k in hooks)) hooks[k] = typeof initial === 'function' ? initial() : initial;
+      return [hooks[k], v => { hooks[k] = typeof v === 'function' ? v(hooks[k]) : v; }];
+    },
+    useRef(v) { const k = index++; return hooks[k] ?? (hooks[k] = {current: v}); },
+    useCallback: fn => fn,
+    useEffect: (fn, deps) => {
+      const k = index++;
+      const prev = hooks[k];
+      const changed = !prev || !deps || deps.some((d, i) => d !== prev[i]);
+      if (changed) { hooks[k] = deps; effects.push(fn); }
+    }
+  }
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('client_quota_panel.js', 'utf8'), context);
+
+// 1. All new rate-source i18n keys provide complete 4-locale translations (en, zh-CN, zh-TW, ru).
+const requiredKeys = [
+  'rates.editSource', 'rates.sourceSheetTitle', 'rates.sourceSheetDesc', 'rates.sourceSectionTitle',
+  'rates.sourceCodexPersonal', 'rates.sourceCodexBusiness', 'rates.sourceGLM', 'rates.sourceDeepSeek',
+  'rates.sourceArkAgentPlan', 'rates.sourceArkPAYG', 'rates.extractorAdvanced', 'rates.extractorUrlLabel',
+  'rates.sourceDefault', 'rates.sourceReset', 'rates.sourceInvalidUrl', 'rates.sourceLoading',
+  'rates.sourceLoadFailed', 'rates.sourceSave', 'rates.sourceSaved', 'rates.sourceSaveFailed'
+];
+for (const key of requiredKeys) {
+  assert.equal(registered[key]?.length, 4, key + ' must provide 4 locale entries');
+  assert.ok(registered[key].every(entry => typeof entry === 'string' && entry.trim().length > 0), key + ' has empty translation');
+}
+
+const local = value => JSON.parse(JSON.stringify(value));
+const pure = new Set(['PanelSection', 'PanelNote', 'RateCheckStatus', 'QuotaEditorSheet', 'OfficialRateSourceEditorSheet']);
+function walk(node) {
+  if (!node || typeof node !== 'object') return [];
+  return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)];
+}
+function expand(node) {
+  if (!node || typeof node !== 'object') return [];
+  if (typeof node.type === 'function' && pure.has(node.type.name)) return expand(node.type(node.props));
+  return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(expand)];
+}
+function renderComponent(expr) {
+  index = 0; effects = [];
+  const tree = vm.runInContext(expr, context);
+  const pending = effects; effects = [];
+  for (const fn of pending) fn();
+  return tree;
+}
+
+(async () => {
+  // 2. OfficialProviderRatesCard renders data-rate-source-edit button and opens OfficialRateSourceEditorSheet for Codex.
+  let savedCount = 0;
+  hooks = []; index = 0; effects = [];
+  context.cardProps = {
+    provider: {id: 'codex', kind: 'codex', name: 'Codex', unit: 'Credits'},
+    rates: {profile: 'codex-personal', can_sync: true, snapshot: {version: 'v1', source: 'https://learn.chatgpt.com/docs/pricing.md'}},
+    disabled: false,
+    refresh: async () => {},
+    onSourceSaved: async () => { savedCount++; }
+  };
+  let cardTree = expand(renderComponent('OfficialProviderRatesCard(cardProps)'));
+  const editBtn = cardTree.find(n => n.type === 'button' && n.props?.['data-rate-source-edit']);
+  assert.ok(editBtn, 'OfficialProviderRatesCard must render data-rate-source-edit button');
+  assert.equal(editBtn.props.disabled, false);
+  assert.ok(!cardTree.some(n => n.type === 'sheet'), 'sheet must remain closed before clicking edit source');
+
+  editBtn.props.onClick({currentTarget: {}});
+  cardTree = expand(renderComponent('OfficialProviderRatesCard(cardProps)'));
+  const sheetNode = cardTree.find(n => n.type === 'sheet');
+  assert.ok(sheetNode, 'clicking edit source must open yT Sheet');
+  assert.equal(sheetNode.props.className, 'console-editor-sheet');
+  const formComp = cardTree.find(n => n.type?.name === 'OfficialRateSourceEditorForm');
+  assert.ok(formComp, 'sheet must mount OfficialRateSourceEditorForm');
+  assert.deepEqual(local(formComp.props.profiles.map(p => p.key)), ['codex-personal', 'codex-business'],
+    'Codex card must expose both codex-personal and codex-business profiles');
+
+  // 3. OfficialRateSourceEditorForm loads GET /official-rate-sources, validates URLs, resets to default, and PUTs exact keys.
+  const savedCardHooks = hooks.slice();
+  hooks = []; index = 0; effects = [];
+  let closed = false;
+  context.formProps = {
+    profiles: formComp.props.profiles,
+    onSaved: formComp.props.onSaved,
+    onClose: () => { closed = true; }
+  };
+  const renderForm = () => renderComponent('OfficialRateSourceEditorForm(formProps)');
+  renderForm();
+  await new Promise(setImmediate);
+  let formTree = renderForm();
+  assert.deepEqual(getCalls, ['/official-rate-sources'], 'opening sheet must fetch GET /official-rate-sources');
+
+  const formNodes = walk(formTree);
+  assert.equal(formTree.type, 'form');
+  assert.equal(formTree.props.className, 'console-editor-form');
+  assert.ok(formNodes.some(n => n.type === 'section' && n.props?.className === 'console-editor-section' && n.props?.['data-editor-section'] === 'rate-sources'));
+  const extractorDetails = formNodes.find(n => n.type === 'details' && n.props?.className === 'console-diagnostics');
+  assert.ok(extractorDetails, 'extractor-url must live inside a collapsed details.console-diagnostics disclosure');
+  assert.ok(!extractorDetails.props.open, 'extractor-url details must default to collapsed');
+
+  const findInput = (tree, name) => walk(tree).find(n => n.type === 'input' && n.props?.name === name);
+  const findReset = (tree, name) => walk(tree).find(n => n.type === 'button' && n.props?.['data-rate-source-reset'] === name);
+  assert.equal(findInput(formTree, 'codex-personal').props.value, 'https://mirror.example.com/codex-personal.md');
+  assert.equal(findInput(formTree, 'codex-personal').props.placeholder, serverState.defaults['codex-personal']);
+  assert.equal(findInput(formTree, 'codex-business').props.value, '');
+  assert.ok(findReset(formTree, 'codex-personal'), 'non-empty field must display reset button');
+  assert.equal(findReset(formTree, 'codex-business'), undefined, 'empty field must hide reset button');
+  assert.equal(findReset(formTree, 'extractor-url'), undefined, 'empty extractor-url must hide reset button');
+
+  // Invalid URL is blocked client-side with inline error.
+  findInput(formTree, 'codex-business').props.onChange({target: {value: 'ftp://invalid.example.com'}});
+  formTree = renderForm();
+  await formTree.props.onSubmit({preventDefault() {}});
+  formTree = renderForm();
+  assert.equal(putCalls.length, 0, 'invalid URL must not invoke PUT');
+  assert.ok(walk(formTree).some(n => n.props?.className === 'console-inline-error'), 'invalid URL must show inline error');
+
+  // Reset codex-personal to default (""), set valid codex-business & extractor-url, and submit.
+  findReset(formTree, 'codex-personal').props.onClick();
+  formTree = renderForm();
+  assert.equal(findInput(formTree, 'codex-personal').props.value, '', 'reset button must clear value to empty string');
+  findInput(formTree, 'codex-business').props.onChange({target: {value: '  https://custom.example.com/codex-biz  '}});
+  findInput(formTree, 'extractor-url').props.onChange({target: {value: 'https://proxy.example.com/v1/chat/completions'}});
+  formTree = renderForm();
+  assert.ok(findReset(formTree, 'extractor-url'), 'non-empty extractor-url must show reset button');
+  await formTree.props.onSubmit({preventDefault() {}});
+  assert.equal(putCalls.length, 1, 'valid submit must call PUT /official-rate-sources');
+  assert.equal(putCalls[0].path, '/official-rate-sources');
+  assert.deepEqual(putCalls[0].body, {
+    'codex-personal': '',
+    'codex-business': 'https://custom.example.com/codex-biz',
+    'extractor-url': 'https://proxy.example.com/v1/chat/completions'
+  });
+  assert.equal(savedCount, 1, 'onSourceSaved callback must fire after successful PUT');
+  assert.equal(closed, true, 'sheet must close after successful PUT');
+  assert.ok(notices.some(n => n.key === 'rates.sourceSaved' && n.tone === 'success'), 'must notify rates.sourceSaved');
+
+  // 4. Verify GLM and DeepSeek cards map to their exact single provider profile keys and submit only those keys + extractor-url.
+  for (const spec of [
+    {id: 'glm-coding-plan', kind: 'glm-coding-plan', profile: 'glm-coding-plan', expectKey: 'glm-coding-plan'},
+    {id: 'deepseek', kind: 'deepseek', profile: 'deepseek', expectKey: 'deepseek'}
+  ]) {
+    hooks = []; index = 0; effects = [];
+    context.cardProps = {
+      provider: {id: spec.id, kind: spec.kind, name: spec.id},
+      rates: {profile: spec.profile, can_sync: true, snapshot: {}},
+      disabled: false,
+      refresh: async () => {},
+      onSourceSaved: async () => {}
+    };
+    let t = expand(renderComponent('OfficialProviderRatesCard(cardProps)'));
+    const btn = t.find(n => n.type === 'button' && n.props?.['data-rate-source-edit']);
+    assert.ok(btn, spec.id + ' must render data-rate-source-edit');
+    btn.props.onClick({currentTarget: {}});
+    t = expand(renderComponent('OfficialProviderRatesCard(cardProps)'));
+    const fc = t.find(n => n.type?.name === 'OfficialRateSourceEditorForm');
+    assert.deepEqual(local(fc.props.profiles.map(p => p.key)), [spec.expectKey], spec.id + ' profile mismatch');
+
+    hooks = []; index = 0; effects = [];
+    context.formProps = {profiles: fc.props.profiles, onSaved: async () => {}, onClose() {}};
+    renderForm();
+    await new Promise(setImmediate);
+    let ft = renderForm();
+    findInput(ft, spec.expectKey).props.onChange({target: {value: 'https://custom.example.com/' + spec.expectKey}});
+    ft = renderForm();
+    const before = putCalls.length;
+    await ft.props.onSubmit({preventDefault() {}});
+    assert.equal(putCalls.length, before + 1);
+    assert.deepEqual(putCalls.at(-1).body, {
+      [spec.expectKey]: 'https://custom.example.com/' + spec.expectKey,
+      'extractor-url': ''
+    });
+  }
+  hooks.splice(0, hooks.length, ...savedCardHooks);
+})().catch(e => { console.error(e); process.exitCode = 1; });
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("official rate source editor sheet check failed: %v\n%s", err, output)
+	}
+}

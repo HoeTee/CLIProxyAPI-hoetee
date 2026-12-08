@@ -716,6 +716,8 @@ const rawPage = walk(quotaPage());
 const ratesNode = rawPage.find(n => n.type?.name === 'ArkOfficialRatesCard');
 assert.ok(ratesNode && !('latest_refresh' in ratesNode.props) && !('data' in ratesNode.props),
   'ArkOfficialRatesCard must keep scoped props without latest_refresh.error');
+assert.equal(typeof ratesNode.props.onSourceSaved, 'function',
+  'ArkOfficialRatesCard must receive onSourceSaved callback');
 assert.equal(ratesNode.props.configuredModels.length, 5, 'ArkOfficialRatesCard must receive the 5 configured models');
 const catalogSummary = page.find(n => n.props?.['data-ark-rate-catalog-summary']);
 assert.ok(catalogSummary && JSON.stringify(catalogSummary).includes('当前已配置 5 个模型'),
@@ -749,15 +751,43 @@ assert.ok(videoTab, 'ArkOfficialRatesCard must render modality filter tabs');
 videoTab.props.onClick();
 page = expand(quotaPage());
 assert.deepEqual(page.filter(n => n.props?.['data-ark-rate-modality']).map(n => n.props['data-ark-rate-modality']), ['video']);
-// Ark PAYG renders CNY embedding modality table without upstream policy buttons.
-const paygRatesCard = expand(vm.runInContext('ArkOfficialRatesCard', context)({
-  payg: true,
-  modalityRates: {embedding: [{model: 'doubao-embedding-vision-251215', text_per_million: '0.7', image_per_million: '1.8', unit: 'CNY'}]},
-  onSync() {}
-}));
-const paygRatesJSON = JSON.stringify(paygRatesCard);
-assert.ok(paygRatesJSON.includes('doubao-embedding-vision-251215') && paygRatesJSON.includes('0.7') && paygRatesJSON.includes('1.8') && paygRatesJSON.includes('CNY'),
-  'Ark PAYG OfficialRatesCard must render CNY embedding rules');
+// Ark PAYG renders CNY embedding modality table without upstream policy buttons, and both Agent Plan and PAYG expose the rate-source editor without leaking latest_refresh.error.
+const planEditSourceBtn = page.find(n => n.type === 'button' && n.props?.['data-rate-source-edit']);
+assert.ok(planEditSourceBtn, 'Ark Agent Plan OfficialRatesCard must render data-rate-source-edit button');
+assert.equal(planEditSourceBtn.props.disabled, false);
+planEditSourceBtn.props.onClick({currentTarget: {}});
+page = expand(quotaPage());
+const planSourceSheet = page.find(n => n.type?.name === 'OfficialRateSourceEditorSheet');
+assert.ok(planSourceSheet && planSourceSheet.props.open === true, 'clicking edit source on Ark Agent Plan must open OfficialRateSourceEditorSheet');
+assert.deepEqual(local(planSourceSheet.props.profiles.map(p => p.key)), ['ark-agent-plan'],
+  'Ark Agent Plan must configure the ark-agent-plan rate source');
+assert.ok(!JSON.stringify(planSourceSheet.props).includes('Ark management AK/SK are unavailable'),
+  'Ark rate-source sheet must never leak latest_refresh.error');
+planSourceSheet.props.onClose();
+
+{
+  const savedHooks = hooks.slice();
+  const paygCard = mount(() => vm.runInContext('ArkOfficialRatesCard', context)({
+    payg: true,
+    disabled: false,
+    modalityRates: {embedding: [{model: 'doubao-embedding-vision-251215', text_per_million: '0.7', image_per_million: '1.8', unit: 'CNY'}]},
+    onSync() {},
+    onSourceSaved() {}
+  }));
+  const paygRatesCard = expand(paygCard());
+  const paygRatesJSON = JSON.stringify(paygRatesCard);
+  assert.ok(paygRatesJSON.includes('doubao-embedding-vision-251215') && paygRatesJSON.includes('0.7') && paygRatesJSON.includes('1.8') && paygRatesJSON.includes('CNY'),
+    'Ark PAYG OfficialRatesCard must render CNY embedding rules');
+  const paygEditSourceBtn = paygRatesCard.find(n => n.type === 'button' && n.props?.['data-rate-source-edit']);
+  assert.ok(paygEditSourceBtn, 'Ark PAYG OfficialRatesCard must render data-rate-source-edit button');
+  paygEditSourceBtn.props.onClick({currentTarget: {}});
+  const paygAfterOpen = expand(paygCard());
+  const paygSourceSheet = paygAfterOpen.find(n => n.type?.name === 'OfficialRateSourceEditorSheet');
+  assert.ok(paygSourceSheet && paygSourceSheet.props.open === true, 'clicking edit source on Ark PAYG must open OfficialRateSourceEditorSheet');
+  assert.deepEqual(local(paygSourceSheet.props.profiles.map(p => p.key)), ['ark-payg'],
+    'Ark PAYG must configure the ark-payg rate source');
+  hooks.splice(0, hooks.length, ...savedHooks);
+}
 // Switching to the User Allocations sub-tab renders OpenAI-style resource rows with monthly local usage and bulk controls.
 arkSelection.view = 'users';
 page = expand(quotaPage());
