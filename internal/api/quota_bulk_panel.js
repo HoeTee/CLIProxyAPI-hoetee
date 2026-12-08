@@ -173,23 +173,26 @@ function BulkQuotaEditor({provider, clients, selected, state, refresh, clearSele
         create("td", {key:index, "data-label":headings[index]}, value)))))));
   const content = create(y.Fragment, null,
     create("p", {className:"console-help"}, t("quota.bulkHelp")),
-    create("form", {onSubmit:inspect, className: inSheet ? "console-editor-form" : undefined},
+    create("form", {onSubmit:inspect, className:"console-editor-form"},
       create("fieldset", {disabled:busy || disabled},
-        create("label", {className:"console-field"}, t("quota.bulkMode"),
-          create("select", {className:"input", value:mode, onChange:event => {setMode(event.target.value); setPreview(null);}},
-            create("option", {value:"same"}, t("quota.bulkSame")),
-            create("option", {value:"divide"}, t("quota.bulkDivide")))),
-        create("div", {className:"console-form-grid console-bulk-dimensions"}, provider.fields.map(([key,,label]) =>
-          create("div", {key},
-            create("label", null, create("input", {type:"checkbox", checked:Object.hasOwn(draft,key), onChange:event => {
-              const next = {...draft};
-              if (event.target.checked) next[key] = ""; else delete next[key];
-              update(next);
-            }}), label),
-            Object.hasOwn(draft,key) && create("input", {className:"input", inputMode:"decimal", value:draft[key],
-              "aria-label":label, "aria-invalid":invalid.includes(key), onChange:event => update({...draft,[key]:event.target.value})}),
-            invalid.includes(key) && create("span", {className:"console-inline-error"}, t("quota.bulkInvalid"))))),
-        create("button", {className:"console-button", type:"submit", disabled:!Object.keys(draft).length}, t("quota.bulkPreview")))),
+        create("section", {className:"console-editor-section"},
+          create("label", {className:"console-field"}, t("quota.bulkMode"),
+            create("select", {className:"input", value:mode, onChange:event => {setMode(event.target.value); setPreview(null);}},
+              create("option", {value:"same"}, t("quota.bulkSame")),
+              create("option", {value:"divide"}, t("quota.bulkDivide")))),
+          create("div", {className:"console-form-grid console-bulk-dimensions"}, provider.fields.map(([key,,label]) =>
+            create("div", {key},
+              create("label", {className:"console-editor-toggle"}, create("input", {type:"checkbox", checked:Object.hasOwn(draft,key), onChange:event => {
+                const next = {...draft};
+                if (event.target.checked) next[key] = ""; else delete next[key];
+                update(next);
+              }}), label),
+              Object.hasOwn(draft,key) && create("input", {className:"input", inputMode:"decimal", placeholder:"0", value:draft[key],
+                "aria-label":label, "aria-invalid":invalid.includes(key), onChange:event => update({...draft,[key]:event.target.value})}),
+              invalid.includes(key) && create("span", {className:"console-inline-error"}, t("quota.bulkInvalid")))))),
+        create("div", {className:"console-editor-actions"},
+          !preview && onClose && create("button", {type:"button", className:"console-button", onClick:onClose, disabled:busy}, t("providers.cancel")),
+          create("button", {className:preview ? "console-button" : "console-primary", type:"submit", disabled:!Object.keys(draft).length}, t("quota.bulkPreview"))))),
     preview && create(y.Fragment, null,
       create("p", {role:"status"}, t("quota.bulkPreviewCount", {selected:preview.rows.length, changed:preview.rows.filter(row => row.changed).length})),
       !current && create(PanelNote, {error:true}, t("quota.bulkStale")),

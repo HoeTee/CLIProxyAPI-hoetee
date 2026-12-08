@@ -995,6 +995,54 @@ assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', 
     {name: 'doubao-seed-2.1-pro', alias: '', operations: ['chat']},
     {name: 'glm-5.4', alias: '', operations: ['chat']},
   ]);
+  // Ark discovery buttons carry dedicated console button polish classes.
+  const styledEditor = editor({resources: [multiPlan, payg], family: 'chat', modelIndex: -1});
+  tree = styledEditor();
+  const fetchBtn = walk(tree).find(n => n.props?.['data-ark-fetch-models']);
+  assert.ok(String(fetchBtn?.props?.className || '').includes('console-button') &&
+    String(fetchBtn?.props?.className || '').includes('ark-fetch-button'),
+    'fetch models button must carry console-button and ark-fetch-button');
+  for (const attr of ['data-ark-select-all', 'data-ark-clear-selection']) {
+    const pickerBtn = walk(tree).find(n => n.props?.[attr]);
+    assert.ok(String(pickerBtn?.props?.className || '').includes('console-button') &&
+      String(pickerBtn?.props?.className || '').includes('ark-picker-action'),
+      attr + ' button must carry console-button and ark-picker-action');
+  }
+
+  // BulkQuotaEditor inside a Sheet wraps controls in console-editor-section, uses console-editor-toggle,
+  // provides a "0" placeholder, and promotes Preview to console-primary before previewing.
+  const bulkProps = {
+    provider: {id: plan.id, kind: 'ark-agent-plan', fields: [['monthly-afp', 'monthly-afp', '月度限额（AFP）']]},
+    clients: [{id: 'alice', display_name: 'Alice', policy: {'monthly-afp': '10'}}],
+    selected: new Set(['alice']),
+    state: {allocations: {alice: '10'}},
+    refresh: async () => {},
+    clearSelection() {},
+    disabled: false,
+    onClose() {},
+    inSheet: true,
+  };
+  const renderBulk = mount(() => vm.runInContext('BulkQuotaEditor', context)(bulkProps));
+  let bulkTree = renderBulk();
+  const bulkNodes = walk(bulkTree);
+  assert.ok(bulkNodes.some(n => n.type === 'form' && n.props?.className === 'console-editor-form'),
+    'BulkQuotaEditor must render console-editor-form');
+  assert.ok(bulkNodes.some(n => n.type === 'section' && n.props?.className === 'console-editor-section'),
+    'BulkQuotaEditor must wrap mode and dimension controls in console-editor-section');
+  assert.ok(bulkNodes.some(n => n.type === 'label' && n.props?.className === 'console-editor-toggle'),
+    'BulkQuotaEditor dimension checkbox label must use console-editor-toggle');
+  const bulkDecimal = bulkNodes.find(n => n.type === 'input' && n.props?.inputMode === 'decimal');
+  assert.equal(bulkDecimal?.props?.placeholder, '0', 'BulkQuotaEditor decimal input must use placeholder 0');
+  const previewBtnBefore = bulkNodes.find(n => n.type === 'button' && n.props?.type === 'submit');
+  assert.equal(previewBtnBefore?.props?.className, 'console-primary',
+    'BulkQuotaEditor preview submit button must use console-primary before previewing');
+  bulkDecimal.props.onChange({target: {value: '25'}});
+  bulkTree = renderBulk();
+  walk(bulkTree).find(n => n.type === 'form').props.onSubmit({preventDefault(){}});
+  bulkTree = renderBulk();
+  const previewBtnAfter = walk(bulkTree).find(n => n.type === 'button' && n.props?.type === 'submit');
+  assert.equal(previewBtnAfter?.props?.className, 'console-button',
+    'BulkQuotaEditor preview submit button must demote to console-button once preview is shown');
 }
 })().catch(error => {console.error(error); process.exitCode = 1;});
 `
@@ -1005,5 +1053,49 @@ assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', 
 	}
 	if output, err := exec.Command(node, path).CombinedOutput(); err != nil {
 		t.Fatalf("Ark workbench interaction failed: %v\n%s", err, output)
+	}
+}
+
+func TestSheetUIPolishStylesAndMarkup(t *testing.T) {
+	cssBytes, err := os.ReadFile("console_panel.css")
+	if err != nil {
+		t.Fatalf("read console_panel.css: %v", err)
+	}
+	css := string(cssBytes)
+	for _, snippet := range []string{
+		":is(.console-page, .console-editor-sheet, .console-provider-editor) fieldset",
+		".console-editor-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 14px; }",
+		":is(.console-page, .console-editor-sheet, .console-provider-editor) :is(.console-button, .console-primary)",
+		":is(.console-page, .console-editor-sheet, .console-provider-editor) .ark-model-discovery .ark-fetch-button",
+		":is(.console-page, .console-editor-sheet, .console-provider-editor) .ark-model-discovery .ark-picker-action",
+		":is(.console-page, .console-editor-sheet, .console-provider-editor) .ark-model-picker-toolbar input[type=\"search\"]",
+		".console-editor-sheet .console-bulk-dimensions",
+		".console-bulk-dimensions > div { display: grid; gap: 6px; }",
+	} {
+		if !strings.Contains(css, snippet) {
+			t.Fatalf("console_panel.css missing expected sheet UI polish rule %q", snippet)
+		}
+	}
+
+	arkJSBytes, err := os.ReadFile("ark_upstream_panel.js")
+	if err != nil {
+		t.Fatalf("read ark_upstream_panel.js: %v", err)
+	}
+	arkJS := string(arkJSBytes)
+	for _, token := range []string{"ark-fetch-button", "ark-picker-action"} {
+		if !strings.Contains(arkJS, token) {
+			t.Fatalf("ark_upstream_panel.js missing expected button class %q", token)
+		}
+	}
+
+	bulkJSBytes, err := os.ReadFile("quota_bulk_panel.js")
+	if err != nil {
+		t.Fatalf("read quota_bulk_panel.js: %v", err)
+	}
+	bulkJS := string(bulkJSBytes)
+	for _, token := range []string{"console-editor-section", "console-editor-toggle", "console-editor-actions"} {
+		if !strings.Contains(bulkJS, token) {
+			t.Fatalf("quota_bulk_panel.js missing expected layout class %q", token)
+		}
 	}
 }
