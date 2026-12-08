@@ -133,7 +133,18 @@ consoleRegisterRows({
   "rates.peakPrefix": ["Peak: ", "高峰：", "高峰：", "Пик: "],
   "rates.peakInputShort": ["In ", "入 ", "入 ", "Вх "],
   "rates.peakCachedShort": ["Cache ", "缓存 ", "快取 ", "Кэш "],
-  "rates.peakOutputShort": ["Out ", "出 ", "出 ", "Вых "]
+  "rates.peakOutputShort": ["Out ", "出 ", "出 ", "Вых "],
+  "providers.runtimeModels": ["{{count}} configured models", "已配置 {{count}} 个模型", "已設定 {{count}} 個模型", "Настроено моделей: {{count}}"],
+  "providers.manageModels": ["Manage models", "管理模型", "管理模型", "Управление моделями"],
+  "providers.op.chat": ["Chat", "对话", "對話", "Чат"],
+  "providers.op.embeddings": ["Embedding", "向量", "向量", "Эмбеддинг"],
+  "providers.op.multimodal-embeddings": ["Multimodal embedding", "多模态向量", "多模態向量", "Мультимодальный эмбеддинг"],
+  "providers.op.image-generation": ["Image", "图片", "圖片", "Изображение"],
+  "providers.op.image-edit": ["Image edit", "图片编辑", "圖片編輯", "Редактирование"],
+  "providers.op.video-generation": ["Video", "视频", "影片", "Видео"],
+  "providers.op.speech": ["TTS", "语音合成", "語音合成", "Синтез речи"],
+  "providers.op.transcription": ["ASR", "语音转写", "語音轉寫", "Распознавание речи"],
+  "providers.op.realtime-audio": ["Realtime", "实时语音", "即時語音", "Реальное время"]
 });
 const panelGLMRatePath = "/provider-quota-policies/glm-coding-plan/rates";
 async function panelGLMModelSuggestions() {
@@ -301,6 +312,19 @@ function ProviderInventory({overview, catalog}) {
       const runtimeProvider = runtime.find(item => item.id === provider.id);
       const credentials = (runtimeProvider?.credentials ?? []).filter(item => !item.disabled);
       const models = [...new Set(credentials.flatMap(item => item.models))].sort();
+      const modelOps = new Map();
+      for (const cred of credentials) {
+        for (const route of cred.model_routes || []) {
+          const pub = route?.public;
+          if (!pub || !Array.isArray(route.operations) || !route.operations.length) continue;
+          const set = modelOps.get(pub) || new Set();
+          for (const opName of route.operations) {
+            if (opName) set.add(opName);
+          }
+          modelOps.set(pub, set);
+        }
+      }
+      const isOAuthOnly = Boolean(provider.isOAuthPool) || (credentials.length > 0 && credentials.every(item => item.kind === "oauth"));
       if (!models.length) return create("div", {key: provider.id, className: "console-inventory-row"},
         create("div", {className: "console-inventory-inactive"}, create("strong", null, provider.name),
           create("span", null, consoleText(provider.entries?.length && provider.entries.every(entry => entry.disabled)
@@ -308,17 +332,43 @@ function ProviderInventory({overview, catalog}) {
       return create("details", {key: provider.id, className: "console-inventory-row"},
         create("summary", null, create("strong", null, provider.name || provider.id),
           create("span", null, consoleText("providers.runtimeModels", {count: models.length}))),
-        create(ProviderModelTable, {models}),
+        create(ProviderModelTable, {models, modelOps}),
+        typeof Yi !== "undefined" && create("div", {className: "console-inventory-footer", style: {marginTop: 8}},
+          create(Yi, {to: isOAuthOnly ? "/auth-files" : "/ai-providers", className: "ark-quota-link"}, consoleText("providers.manageModels"))),
         !provider.fields?.length && !runtimeProvider?.monitored && create(PanelNote, null, consoleText("providers.capabilityUnknown")));
     })));
 }
 
-function ProviderModelTable({models}) {
+const providerOpKeyMap = {
+  chat: "providers.op.chat",
+  embeddings: "providers.op.embeddings",
+  "multimodal-embeddings": "providers.op.multimodal-embeddings",
+  "image-generation": "providers.op.image-generation",
+  "image-edit": "providers.op.image-edit",
+  "video-generation": "providers.op.video-generation",
+  speech: "providers.op.speech",
+  transcription: "providers.op.transcription",
+  transcriptions: "providers.op.transcription",
+  "realtime-audio": "providers.op.realtime-audio",
+  realtime: "providers.op.realtime-audio"
+};
+
+function providerOperationLabel(op) {
+  const key = providerOpKeyMap[op];
+  return key ? consoleText(key) : String(op);
+}
+
+function ProviderModelTable({models, modelOps}) {
   const create = y.createElement;
   const label = consoleText("providers.model");
   return create("div", {className: "console-table-wrap"}, create("table", {className: "console-table", "aria-label": consoleText("providers.modelDetails")},
     create("thead", null, create("tr", null, create("th", {scope: "col"}, label))),
-    create("tbody", null, models.map(id => create("tr", {key: id}, create("td", {"data-label": label}, id))))));
+    create("tbody", null, models.map(id => {
+      const ops = modelOps?.get(id) ? [...modelOps.get(id)] : [];
+      return create("tr", {key: id}, create("td", {"data-label": label}, id,
+        ops.length > 0 && create("span", {className: "console-inventory-ops", style: {display: "inline-flex", flexWrap: "wrap", gap: 4, marginInlineStart: 8}},
+          ops.map(op => create("span", {key: op, className: "console-chip", "data-model-op": op}, providerOperationLabel(op))))));
+    }))));
 }
 
 function OAuthProviderModelLists({rawModels, publicModels}) {
@@ -748,8 +798,21 @@ function PanelManagedQuotaPage() {
       setRefreshingUpstream(false);
     }
   }
-  const policyBrief = state.data && provider?.fields?.length ?
-    provider.fields.map(([field, , label]) => state.data.policy?.[field] != null ? label + ": " + quotaPretty(state.data.policy[field]) + " " + provider.unit : null).filter(Boolean).join(" · ") : "";
+  const policyBrief = state.data && provider?.fields?.length ? (() => {
+    if (kind === "deepseek") {
+      const parts = [];
+      const balance = state.data.upstream?.capacity?.["balance-cny"] ?? state.data.upstream?.remaining;
+      if (state.data.assessment?.upstream_verified !== false && balance != null && balance !== "") {
+        parts.push(consoleText("quota.card.remaining", {amount: quotaPretty(balance) + " " + provider.unit}));
+      }
+      const limit = state.data.policy?.["limit-cny"];
+      if (limit != null && limit !== "" && (quotaNano(limit) ?? 0n) > 0n) {
+        parts.push(consoleText("quota.localCeilingShort") + ": " + quotaPretty(limit) + " " + provider.unit);
+      }
+      return parts.join(" · ");
+    }
+    return provider.fields.map(([field, , label]) => state.data.policy?.[field] != null ? label + ": " + quotaPretty(state.data.policy[field]) + " " + provider.unit : null).filter(Boolean).join(" · ");
+  })() : "";
   const summaryAlerts = [];
   if (upstreamNotice?.message) {
     summaryAlerts.push(create("div", {key: "upstream-refresh", className: "console-status", "data-tone": upstreamNotice.tone === "warning" ? "warning" : "error", role: "status"}, upstreamNotice.message));
@@ -934,7 +997,9 @@ function quotaLocalCards(provider, state) {
   const connectionValue = conn.isBound || conn.availableConn || conn.hasCatalogConn ? conn.connectionDisplay : (state.upstream?.account_id || consoleText("quota.not_provided"));
   return provider.fields.map(([field, , title]) => {
     const allocated = (state.clients || []).reduce((sum, client) => sum + (quotaNano(client.policy?.[field]) ?? 0n), 0n);
-    const configured = quotaProviderKind(provider) === "deepseek" ? quotaDecimal(allocated) : state.policy?.[field];
+    const rawLimit = state.policy?.[field];
+    const hasDeepSeekLimit = quotaProviderKind(provider) === "deepseek" && rawLimit != null && rawLimit !== "" && (quotaNano(rawLimit) ?? 0n) > 0n;
+    const configured = quotaProviderKind(provider) === "deepseek" ? (hasDeepSeekLimit ? rawLimit : quotaDecimal(allocated)) : rawLimit;
     const usage = state.summary?.[field] ?? {};
     const assessed = state.assessment?.dimensions?.find(row => row.dimension === field);
     const reset = quotaProviderKind(provider) === "deepseek" ? consoleText("quota.card.noReset") : field === "five-hour-points" ?
@@ -1227,12 +1292,19 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
       if (!automatic) revision.current = state.revision;
       if (!manualBudget && data.verified && initialized.current !== id) {
         const existing = sources.data.selected_connection_id === id;
-        const values = Object.fromEntries(provider.fields.map(([field]) => [field, existing && state.policy?.[field] != null ? state.policy[field] : data.capacity?.[field] ?? ""]));
-        setLimits(values);
-        setCustomLimit(existing && quotaProviderKind(provider) !== "deepseek" && provider.fields.some(([field]) => {
-          const value = quotaNano(values[field]), cap = quotaNano(data.capacity?.[field]);
-          return value != null && cap != null && value !== cap;
-        }));
+        const kind = quotaProviderKind(provider);
+        if (kind === "deepseek") {
+          const existingLimit = existing && state.policy?.["limit-cny"] != null && (quotaNano(state.policy["limit-cny"]) ?? 0n) > 0n;
+          setLimits({"limit-cny": existingLimit ? state.policy["limit-cny"] : (data.capacity?.["balance-cny"] ?? "")});
+          setCustomLimit(existingLimit);
+        } else {
+          const values = Object.fromEntries(provider.fields.map(([field]) => [field, existing && state.policy?.[field] != null ? state.policy[field] : data.capacity?.[field] ?? ""]));
+          setLimits(values);
+          setCustomLimit(existing && provider.fields.some(([field]) => {
+            const value = quotaNano(values[field]), cap = quotaNano(data.capacity?.[field]);
+            return value != null && cap != null && value !== cap;
+          }));
+        }
         initialized.current = id;
       }
     } catch (error) {
@@ -1270,8 +1342,9 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
     const current = () => request === sequence.current && selected.current === id && scope.current === providerID;
     setSaving(true); setNotice(null);
     try {
+      const submittedLimits = Object.fromEntries(provider.fields.map(([field]) => [field, limits[field] ?? ""]));
       const body = {expected_revision: revision.current, connection_id: connectionID,
-        ...((manualBudget || customLimit) && {limits})};
+        ...((manualBudget || customLimit) && {limits: submittedLimits})};
       const result = await op.post("/provider-quota-policies/" + provider.id + "/setup", body);
       if (!current()) return;
       revision.current = result.revision;
@@ -1319,7 +1392,7 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
       quotaData.allowed === false && otherWindowPercent === null && create(PanelNote, {error: true}, consoleText("quota.upstream_is_unavailable_or_exhausted_local_changes_cannot_restore_upstream_capacity")),
       quotaData.allowed === false && otherWindowPercent !== null && create(PanelNote, {error: true},
         consoleText("quota.codexOtherWindowBlocked", {percent: quotaAmount.format(otherWindowPercent)})),
-      quotaProviderKind(provider) === "glm-coding-plan" && create("label", {className: "console-toolbar"}, create("input", {type: "checkbox", checked: customLimit, disabled: saving,
+      ["glm-coding-plan", "deepseek"].includes(quotaProviderKind(provider)) && create("label", {className: "console-toolbar"}, create("input", {type: "checkbox", checked: customLimit, disabled: saving,
         onChange: event => {setCustomLimit(event.target.checked); setErrors({});}}), consoleText("quota.set_a_custom_local_ceiling")),
       customLimit && create("div", {className: "console-form-grid"}, provider.fields.map(([field, , label]) => create("label", {key: field, className: "console-field"}, consoleText("quota.local") + label,
         create("input", {className: "input", value: limits[field] || "", inputMode: "decimal", disabled: saving, "aria-invalid": Boolean(errors[field]), "aria-describedby": errors[field] ? "quota-error-" + field : undefined,
@@ -1345,7 +1418,10 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, 
   const [notice, setNotice] = y.useState("");
   const [busy, setBusy] = y.useState(false);
   const limits = Object.fromEntries(provider.fields.map(([field]) => {
-    const budget = quotaProviderKind(provider) === "deepseek" ? null : quotaNano(state.policy?.[field]);
+    const rawBudget = state.policy?.[field];
+    const budget = quotaProviderKind(provider) === "deepseek"
+      ? (rawBudget != null && rawBudget !== "" && (quotaNano(rawBudget) ?? 0n) > 0n ? quotaNano(rawBudget) : null)
+      : quotaNano(rawBudget);
     const other = state.clients.reduce((sum, row) => row.id === client.id ? sum : sum + (quotaNano(row.policy?.[field]) ?? 0n), 0n);
     return [field, budget === null ? null : budget > other ? budget - other : 0n];
   }));

@@ -74,6 +74,7 @@ type Policy struct {
 	Revision           string    `json:"revision"`
 	Weekly             Amount    `json:"weekly"`
 	FiveHour           Amount    `json:"five_hour"`
+	Lifetime           Amount    `json:"lifetime,omitempty"`
 	ClientWeekly       Amount    `json:"client_weekly"`
 	ClientFiveHour     Amount    `json:"client_five_hour"`
 	ClientLifetime     Amount    `json:"client_lifetime"`
@@ -882,7 +883,7 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 		a.CycleID = start.UTC().Format(time.RFC3339)
 	}
 	a.Provider, a.AccountID, a.PoolID, a.Unit = p.Provider, p.AccountID, p.PoolID, p.Unit
-	var globalWeek, clientWeek, globalFive, clientFive, lifetime, upstreamLiability Amount
+	var globalWeek, clientWeek, globalFive, clientFive, globalLifetime, lifetime, upstreamLiability Amount
 	poolKey := foldedPoolKey{Provider: p.Provider, AccountID: p.AccountID, PoolID: p.PoolID}
 	if unit, ok := j.foldedPoolUnit[poolKey]; ok && unit != p.Unit {
 		return errors.New("inconsistent quota journal liability")
@@ -899,6 +900,11 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 			if clientWeek, err = Add(clientWeek, amt); err != nil {
 				return err
 			}
+		}
+	} else if amt := j.foldedCycleGlobal[foldedCycleGlobalKey{Provider: p.Provider, AccountID: p.AccountID, PoolID: p.PoolID, CycleID: ""}]; amt > 0 {
+		var err error
+		if globalLifetime, err = Add(globalLifetime, amt); err != nil {
+			return err
 		}
 	}
 	if amt := j.foldedLifetime[foldedClientKey{Provider: p.Provider, AccountID: p.AccountID, PoolID: p.PoolID, ClientID: a.ClientID}]; amt > 0 {
@@ -985,6 +991,9 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 				}
 			}
 		}
+		if err := add(&globalLifetime, liability); err != nil {
+			return err
+		}
 		if old.ClientID == a.ClientID {
 			if err := add(&lifetime, liability); err != nil {
 				return err
@@ -996,6 +1005,9 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 		return &AdmissionError{AdmissionUpstreamExhausted, "upstream remaining capacity is already reserved or consumed since its last observation"}
 	}
 	if p.Provider == "deepseek" {
+		if p.Lifetime > 0 && !fits(globalLifetime, p.Lifetime) {
+			return &AdmissionError{AdmissionPoolExhausted, "shared cumulative quota exhausted"}
+		}
 		if !fits(lifetime, p.ClientLifetime) {
 			return &AdmissionError{AdmissionClientExhausted, "individual cumulative quota exhausted"}
 		}

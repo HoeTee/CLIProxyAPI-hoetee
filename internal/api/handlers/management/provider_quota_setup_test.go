@@ -1022,3 +1022,83 @@ func TestApplyDefaultDeepSeekCalendarAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaSetupDeepSeekLocalCeiling(t *testing.T) {
+	h, router, path, _ := quotaSetupFixture(t)
+	if _, err := h.authManager.Register(context.Background(), &coreauth.Auth{
+		ID: "setup-deepseek", Provider: "deepseek", Label: "DeepSeek account", Status: coreauth.StatusActive,
+		Attributes: map[string]string{"api_key": "local-deepseek-secret", "base_url": "https://api.deepseek.com"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	helps.RegisterManagedUpstreamRefresher("deepseek", func(_ context.Context, _ *config.Config, _ *coreauth.Auth, p config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		bal := quotameter.Amount(250 * quotameter.Scale)
+		return helps.ManagedUpstreamState{
+			Provider: "deepseek", AccountID: p.AccountID, PoolID: p.PoolID,
+			Source: "isolated-deepseek-adapter", ObservedAt: time.Now().UTC(), Allowed: true, Remaining: &bal,
+		}, nil
+	})
+	t.Cleanup(func() { helps.RegisterManagedUpstreamRefresher("deepseek", nil) })
+
+	dsSetup := func(extra map[string]any, status int) map[string]json.RawMessage {
+		t.Helper()
+		body := map[string]any{
+			"expected_revision": policyRevision(t, router, "deepseek"),
+			"connection_id":     "setup-deepseek",
+		}
+		for k, v := range extra {
+			body[k] = v
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policyCall(t, router, http.MethodPost, "/policies/deepseek/setup", string(raw), status)
+	}
+
+	// Reject zero, negative, and unknown keys for DeepSeek limits.
+	for _, invalid := range []map[string]string{
+		{"limit-cny": "0"},
+		{"limit-cny": "-10"},
+		{"limit-cny": "1.0000000001"},
+		{"weekly-points": "100"},
+	} {
+		dsSetup(map[string]any{"limits": invalid}, http.StatusBadRequest)
+	}
+
+	// Save a positive limit-cny and verify it is persisted and returned in policy["limit-cny"].
+	resp := dsSetup(map[string]any{"limits": map[string]string{"limit-cny": "88.5"}}, http.StatusOK)
+	var policyMap map[string]any
+	if err := json.Unmarshal(resp["policy"], &policyMap); err != nil {
+		t.Fatalf("decode policy: %v", err)
+	}
+	if policyMap["limit-cny"] != "88.5" {
+		t.Fatalf("expected policy[limit-cny]=88.5, got %v", policyMap["limit-cny"])
+	}
+	loaded, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := loaded.QuotaPolicy("deepseek")
+	if err != nil || p.LimitCNY.String() != "88.5" {
+		t.Fatalf("reloaded DeepSeek LimitCNY mismatch: %+v err=%v", p, err)
+	}
+
+	// Re-saving without limits clears limit-cny and omits it from visible policy.
+	clearedResp := dsSetup(nil, http.StatusOK)
+	var clearedPolicy map[string]any
+	if err := json.Unmarshal(clearedResp["policy"], &clearedPolicy); err != nil {
+		t.Fatalf("decode cleared policy: %v", err)
+	}
+	if _, exists := clearedPolicy["limit-cny"]; exists {
+		t.Fatalf("expected limit-cny to be omitted after clearing, got %v", clearedPolicy["limit-cny"])
+	}
+	loaded, err = config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = loaded.QuotaPolicy("deepseek")
+	if err != nil || p.LimitCNY != 0 {
+		t.Fatalf("expected LimitCNY=0 after clearing, got %+v err=%v", p, err)
+	}
+}

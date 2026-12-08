@@ -341,6 +341,7 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 		}
 		policy.ClientWeekly = q.WeeklyCredits
 	case "deepseek":
+		policy.Lifetime = p.LimitCNY
 		if client.Quotas.DeepSeek != nil {
 			policy.ClientLifetime, err = client.Quotas.DeepSeek.Amount()
 			if err != nil {

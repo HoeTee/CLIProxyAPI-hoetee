@@ -20,6 +20,7 @@ type ProviderQuotaPolicy struct {
 	FiveHourPoints     quotameter.Amount `yaml:"five-hour-points" json:"five-hour-points"`
 	WeeklyPoints       quotameter.Amount `yaml:"weekly-points" json:"weekly-points"`
 	WeeklyCredits      quotameter.Amount `yaml:"weekly-credits" json:"weekly-credits"`
+	LimitCNY           quotameter.Amount `yaml:"limit-cny,omitempty" json:"limit-cny,omitempty"`
 	AllowedModels      []string          `yaml:"allowed-models" json:"allowed-models"`
 	AccountID          string            `yaml:"account-id" json:"account-id"`
 	PoolID             string            `yaml:"pool-id" json:"pool-id"`
@@ -139,7 +140,7 @@ func (c *Config) ValidateClients() error {
 				continue
 			}
 		}
-		if !p.Enabled && p.FiveHourPoints == 0 && p.WeeklyPoints == 0 && p.WeeklyCredits == 0 {
+		if !p.Enabled && p.FiveHourPoints == 0 && p.WeeklyPoints == 0 && p.WeeklyCredits == 0 && p.LimitCNY == 0 {
 			continue
 		}
 		if provider == "codex" && ((!p.Enabled && p.WeeklyCredits == 0) || (p.AccountID == "" && len(pools) > 0)) {
@@ -173,6 +174,9 @@ func (c *Config) ValidateClients() error {
 		}
 		if provider == "codex" && p.WeeklyCredits <= 0 {
 			return errors.New("Codex requires a positive shared weekly-credits capacity")
+		}
+		if provider == "deepseek" && p.LimitCNY < 0 {
+			return errors.New("DeepSeek local limit-cny must be nonnegative")
 		}
 		if p.LocalWeeklyWindow && (provider != "codex" || p.WeeklyAnchor.IsZero() || p.WeeklyAnchor.After(time.Now())) {
 			return errors.New("a Codex local weekly window requires a weekly anchor at or before the current time")

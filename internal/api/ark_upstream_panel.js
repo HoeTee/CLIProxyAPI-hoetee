@@ -847,17 +847,75 @@ const arkRateModalities = [
   ["video", () => arkText("Video", "视频")],
 ];
 
-function renderArkModalityTable(key, label, rows, payg) {
+function arkConfiguredModelNames(provider, data) {
+  const names = new Set();
+  const add = value => {
+    const trimmed = String(value ?? "").trim();
+    if (trimmed) names.add(trimmed);
+  };
+  for (const entry of provider?.entries || []) {
+    if (entry?.disabled) continue;
+    if (Array.isArray(entry.configuredModels) && entry.configuredModels.length) {
+      for (const model of entry.configuredModels) {
+        if (model?.disabled) continue;
+        add(model?.name || model?.alias);
+      }
+    } else {
+      for (const name of entry.models || []) add(name);
+    }
+  }
+  for (const model of provider?.models || []) {
+    if (typeof model === "string") add(model);
+    else if (model && !model.disabled) add(model.name || model.alias);
+  }
+  for (const model of data?.models || []) {
+    if (typeof model === "string") add(model);
+    else if (model && !model.disabled) add(model.name || model.alias);
+  }
+  return [...names];
+}
+
+function arkNormalizeRateModelID(id) {
+  return String(id ?? "").trim().toLowerCase().replace(/-\d{6,}$/, "");
+}
+
+function arkBuildConfiguredMatcher(configuredModels) {
+  const exact = new Set();
+  const normalized = new Set();
+  for (const model of configuredModels || []) {
+    const id = String(model ?? "").trim().toLowerCase();
+    if (!id) continue;
+    exact.add(id);
+    normalized.add(arkNormalizeRateModelID(id));
+  }
+  return rowModel => {
+    const id = String(rowModel ?? "").trim().toLowerCase();
+    if (!id || !exact.size) return false;
+    if (exact.has(id)) return true;
+    const norm = arkNormalizeRateModelID(id);
+    return exact.has(norm) || normalized.has(id) || normalized.has(norm);
+  };
+}
+
+function renderArkModalityTable(key, label, rows, payg, isConfigured) {
   const create = y.createElement;
   const perMillion = arkText("AFP / 1M tokens", "AFP / 百万 Token");
   const per10k = arkText("AFP / 10k tokens", "AFP / 万 Token");
   const tokenUnit = rows.some(row => row.basis === "per_10k_tokens") ? per10k : perMillion;
+  const modelCell = (displayText, rawModel) => {
+    const configured = Boolean(isConfigured?.(rawModel));
+    if (!configured) return create("code", null, displayText || "—");
+    return create("span", {style: {display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 6}},
+      create("code", null, displayText || "—"),
+      create("span", {className: "console-chip", "data-ark-model-configured": true}, consoleText("rates.configured")));
+  };
   let headings, bodyRows;
   if (key === "chat") {
     headings = [arkText("Model", "模型"), arkText("Input", "输入") + " (" + tokenUnit + ")", arkText("Output", "输出") + " (" + tokenUnit + ")"];
     bodyRows = rows.map((row, index) => ({
       key: (row.model || "chat") + "-" + index,
-      cells: [create("code", null, row.model || "—"), quotaPretty(row.input), quotaPretty(row.output)]
+      configured: Boolean(isConfigured?.(row.model)),
+      cells: [modelCell(row.model, row.model), quotaPretty(row.input), quotaPretty(row.output)]
     }));
   } else if (key === "embedding") {
     const isPaygRows = payg || rows.some(row => row.text_per_million != null || row.image_per_million != null);
@@ -866,20 +924,23 @@ function renderArkModalityTable(key, label, rows, payg) {
       headings = [arkText("Model", "模型"), arkText("Text", "文本") + " (" + unitLabel + ")", arkText("Image", "图片") + " (" + unitLabel + ")"];
       bodyRows = rows.map((row, index) => ({
         key: (row.model || "embedding") + "-" + index,
-        cells: [create("code", null, row.model || "—"), quotaPretty(row.text_per_million), quotaPretty(row.image_per_million)]
+        configured: Boolean(isConfigured?.(row.model)),
+        cells: [modelCell(row.model, row.model), quotaPretty(row.text_per_million), quotaPretty(row.image_per_million)]
       }));
     } else {
       headings = [arkText("Model", "模型"), arkText("Input", "输入") + " (" + tokenUnit + ")", arkText("Output", "输出") + " (" + tokenUnit + ")"];
       bodyRows = rows.map((row, index) => ({
         key: (row.model || "embedding") + "-" + index,
-        cells: [create("code", null, row.model || "—"), quotaPretty(row.input), quotaPretty(row.output)]
+        configured: Boolean(isConfigured?.(row.model)),
+        cells: [modelCell(row.model, row.model), quotaPretty(row.input), quotaPretty(row.output)]
       }));
     }
   } else if (key === "image") {
     headings = [arkText("Model", "模型"), arkText("Rate (AFP / image)", "费率 (AFP / 张)")];
     bodyRows = rows.map((row, index) => ({
       key: (row.model || "image") + "-" + index,
-      cells: [create("code", null, row.model || "—"), quotaPretty(row.per_output) + " AFP / " + arkText("image", "张")]
+      configured: Boolean(isConfigured?.(row.model)),
+      cells: [modelCell(row.model, row.model), quotaPretty(row.per_output) + " AFP / " + arkText("image", "张")]
     }));
   } else if (key === "audio") {
     headings = [arkText("Model", "模型"), arkText("Rate", "费率")];
@@ -888,7 +949,8 @@ function renderArkModalityTable(key, label, rows, payg) {
       const basisLabel = isHour ? arkText("hour", "小时") : arkText("10k chars", "万字符");
       return {
         key: (row.model || "audio") + "-" + index,
-        cells: [create("code", null, row.model || "—"), quotaPretty(row.coefficient) + " AFP / " + basisLabel]
+        configured: Boolean(isConfigured?.(row.model)),
+        cells: [modelCell(row.model, row.model), quotaPretty(row.coefficient) + " AFP / " + basisLabel]
       };
     });
   } else if (key === "video") {
@@ -899,8 +961,9 @@ function renderArkModalityTable(key, label, rows, payg) {
     ];
     bodyRows = rows.map((row, index) => ({
       key: [row.model, row.resolution, index].filter(Boolean).join("-"),
+      configured: Boolean(isConfigured?.(row.model)),
       cells: [
-        create("code", null, [row.model, row.resolution].filter(Boolean).join(" · ") || "—"),
+        modelCell([row.model, row.resolution].filter(Boolean).join(" · "), row.model),
         quotaPretty(row.with_video),
         quotaPretty(row.without_video)
       ]
@@ -913,28 +976,47 @@ function renderArkModalityTable(key, label, rows, payg) {
     create("div", {className: "console-table-wrap console-rate-rules-wrap"},
       create("table", {className: "console-table console-rate-rules-table", "aria-label": label},
         create("thead", null, create("tr", null, headings.map((text, index) => create("th", {key: index, scope: "col"}, text)))),
-        create("tbody", null, bodyRows.map(row => create("tr", {key: row.key},
+        create("tbody", null, bodyRows.map(row => create("tr", {key: row.key, "data-ark-rate-configured": row.configured ? "true" : undefined},
           row.cells.map((cell, index) => create("td", {key: index, "data-label": headings[index]}, cell))))))));
 }
 
-function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rateResult, disabled, onSync, activeModality = "all", onModalityChange}) {
+function ArkOfficialRatesCard({rate, modalityRates, snapshot, payg, syncing, rateResult, disabled, onSync, activeModality = "all", onModalityChange, configuredModels = [], configuredOnly = false, onConfiguredOnlyChange}) {
   const create = y.createElement;
   const rateText = payg ? arkEmbeddingRateText(rate) : arkRateText(rate);
-  const available = arkRateModalities
+  const configuredCount = Array.isArray(configuredModels) ? configuredModels.length : 0;
+  const isConfigured = arkBuildConfiguredMatcher(configuredModels);
+  const filterConfigured = Boolean(configuredOnly && configuredCount > 0);
+  const allModalities = arkRateModalities
     .map(([key, label]) => [key, label(), Array.isArray(modalityRates?.[key]) ? modalityRates[key] : []])
     .filter(([, , rows]) => rows.length > 0);
+  const available = filterConfigured
+    ? allModalities.map(([key, label, rows]) => [key, label, rows.filter(row => isConfigured(row.model))]).filter(([, , rows]) => rows.length > 0)
+    : allModalities;
   const selected = activeModality !== "all" && available.some(([key]) => key === activeModality) ? activeModality : "all";
   const visible = selected === "all" ? available : available.filter(([key]) => key === selected);
+  const summaryText = configuredCount > 0
+    ? arkText("Official rate catalog · " + configuredCount + " configured models", "官方支持模型费率目录 · 当前已配置 " + configuredCount + " 个模型")
+    : arkText("Official rate catalog · No models configured", "官方支持模型费率目录 · 当前尚未配置模型");
   return create(PanelSection, {title: consoleText("rates.title"),
     action: create("button", {type: "button", className: "console-button", disabled: syncing || disabled, onClick: onSync},
       consoleText(syncing ? "rates.syncing" : "rates.sync"))},
-    available.length > 0 ? create("div", {"data-ark-official-rates": "modalities"},
+    allModalities.length > 0 && create("div", {className: "console-toolbar", "data-ark-rate-catalog-summary": true},
+      create("span", {className: "console-help"}, summaryText),
+      typeof Yi !== "undefined" && create(Yi, {to: "/ai-providers", className: "ark-quota-link"}, arkText("Manage models", "去管理模型")),
+      configuredCount > 0 && create("div", {className: "ark-category-picker", role: "group", "data-ark-rate-scope-toggle": true, "aria-label": arkText("Model scope", "模型范围")},
+        create("button", {type: "button", className: "ark-category-btn", "data-ark-rate-scope": "all",
+          "aria-pressed": !filterConfigured, onClick: () => onConfiguredOnlyChange?.(false)}, arkText("All official", "全部官方支持")),
+        create("button", {type: "button", className: "ark-category-btn", "data-ark-rate-scope": "configured",
+          "aria-pressed": filterConfigured, onClick: () => onConfiguredOnlyChange?.(true)}, arkText("Configured only", "仅看已配置")))),
+    allModalities.length > 0 ? create("div", {"data-ark-official-rates": "modalities"},
       available.length > 1 && create("div", {className: "ark-category-picker console-ark-rate-tabs", role: "group", "aria-label": arkText("Modality", "计费模态")},
         create("button", {type: "button", className: "ark-category-btn", "data-ark-rate-tab": "all",
           "aria-pressed": selected === "all", onClick: () => onModalityChange?.("all")}, arkText("All", "全部")),
         available.map(([key, label]) => create("button", {key, type: "button", className: "ark-category-btn",
           "data-ark-rate-tab": key, "aria-pressed": selected === key, onClick: () => onModalityChange?.(key)}, label))),
-      visible.map(([key, label, rows]) => renderArkModalityTable(key, label, rows, payg))) :
+      visible.length > 0
+        ? visible.map(([key, label, rows]) => renderArkModalityTable(key, label, rows, payg, isConfigured))
+        : create(PanelNote, null, arkText("None of the configured models match rows in the official rate catalog.", "当前已配置的模型未匹配到官方费率目录中的条目。"))) :
       create("p", {className: "console-help"}, rateText),
     snapshot && create("div", {className: "console-toolbar"},
       snapshot.source && create("a", {href: snapshot.source, target: "_blank", rel: "noopener noreferrer"}, consoleText("rates.source")),
@@ -1017,11 +1099,12 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
   const [syncingRate, setSyncingRate] = y.useState(false);
   const [rateResult, setRateResult] = y.useState(null);
   const [rateModality, setRateModality] = y.useState("all");
+  const [rateConfiguredOnly, setRateConfiguredOnly] = y.useState(false);
   const sheetOpener = y.useRef(null);
   const view = selection?.view || "overall";
   function clearSelection() {setChecked(new Set()); setShowBulk(false);}
   y.useEffect(() => {
-    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false); setRateModality("all");
+    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false); setRateModality("all"); setRateConfiguredOnly(false);
     if (view === "users" && Array.isArray(carriedClients) && carriedClients.length) {
       setChecked(new Set(carriedClients)); setShowBulk(true);
     } else clearSelection();
@@ -1197,7 +1280,9 @@ function ArkQuotaPage({provider, connected, selection, select, carriedClients}) 
                 create("time", {dateTime: monthlyUsage?.month_reset || undefined}, monthlyUsage?.month_reset ? arkStamp(monthlyUsage.month_reset) : arkText("1st of each month 00:00", "每月 1 日 00:00"))))),
       create(ArkOfficialRatesCard, {rate: data.rate, modalityRates: data.modality_rates, snapshot: data.latest_rate_check, payg,
         syncing: syncingRate, rateResult, disabled: !connected || !data || data.disabled, onSync: syncRate,
-        activeModality: rateModality, onModalityChange: setRateModality}),
+        activeModality: rateModality, onModalityChange: setRateModality,
+        configuredModels: arkConfiguredModelNames(provider, data),
+        configuredOnly: rateConfiguredOnly, onConfiguredOnlyChange: setRateConfiguredOnly}),
       create("details", {className: "console-diagnostics"},
         create("summary", null, consoleText("quota.diagnostics")),
         !payg && !noManagementKeys && create("p", null, latest?.state === "succeeded"

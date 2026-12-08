@@ -104,6 +104,14 @@ func visibleQuotaPolicy(cfg *config.Config, plugin string) map[string]any {
 			switch key {
 			case "five-hour-points", "weekly-points", "weekly-credits", "reservation":
 				out[key] = fmt.Sprint(value)
+			case "limit-cny":
+				if value == nil {
+					continue
+				}
+				formatted := strings.TrimSpace(fmt.Sprint(value))
+				if formatted != "" && formatted != "0" {
+					out[key] = formatted
+				}
 			default:
 				out[key] = value
 			}
@@ -124,7 +132,7 @@ func quotaPolicyKeys(plugin string) []string {
 	case "codex-key-quota":
 		return []string{"weekly-credits", "weekly-anchor", "local-weekly-window", "account-id", "pool-id", "ledger-path", "reservation", "account-protection"}
 	default:
-		return []string{"account-id", "pool-id", "ledger-path", "reservation", "calendar-version", "calendar-source", "calendar-valid-from", "calendar-valid-until", "holidays", "account-protection"}
+		return []string{"limit-cny", "account-id", "pool-id", "ledger-path", "reservation", "calendar-version", "calendar-source", "calendar-valid-from", "calendar-valid-until", "holidays", "account-protection"}
 	}
 }
 

@@ -144,7 +144,7 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 		windows["weekly-points"] = QuotaWindowView{Limit: p.WeeklyPoints, ResetAt: resetAt}
 		windows["five-hour-points"] = QuotaWindowView{Limit: p.FiveHourPoints}
 	case "deepseek":
-		windows["limit-cny"] = QuotaWindowView{}
+		windows["limit-cny"] = QuotaWindowView{Limit: p.LimitCNY}
 	}
 	clientWindows := map[string]map[string]QuotaWindowView{}
 	for _, client := range cfg.Clients {
@@ -223,7 +223,7 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 		v.Clients[clientID] = w
 	}
 	for key, w := range windows {
-		if provider == "deepseek" {
+		if provider == "deepseek" && p.LimitCNY == 0 {
 			w.Remaining = 0
 			w.Limit = 0
 			for _, client := range clientWindows {

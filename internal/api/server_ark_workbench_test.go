@@ -351,7 +351,14 @@ const payg = {id: 'openai-compatible-vector', raw: {providerID: 'openai-compatib
   arkModels: [{name: 'doubao-embedding-vision-251215', alias: 'text', operations: ['embeddings']},
     {name: 'doubao-embedding-vision-251215', operations: ['multimodal-embeddings']}]}};
 context.resources = [plan, payg];
-context.provider = {id: plan.id, name: 'plan', kind: 'ark-agent-plan', billingUnit: 'AFP'};
+context.provider = {id: plan.id, name: 'plan', kind: 'ark-agent-plan', billingUnit: 'AFP',
+  entries: [{disabled: false, configuredModels: [
+    {name: 'doubao-seed-2.1-pro', operations: ['chat']},
+    {name: 'doubao-seedream-5.0-flash', alias: 'seed', operations: ['image-generation']},
+    {name: 'doubao-embedding-vision-251215', alias: 'plan-text', operations: ['embeddings']},
+    {name: 'doubao-seed-tts-2.0', operations: ['speech']},
+    {name: 'doubao-seedance-2.0', operations: ['video-generation']},
+  ]}]};
 
 function walk(node) { if (!node || typeof node !== 'object') return []; return [node, ...(node.props?.children ?? []).flat(Infinity).flatMap(walk)]; }
 const pure = new Set(['PanelSection', 'PanelNote', 'ArkQuotaWindows', 'QuotaCards', 'QuotaDetailCard', 'ArkCategoryPicker',
@@ -650,7 +657,10 @@ assert.ok(policyFormNode, 'policy Sheet must mount ArkPolicyEditor');
 // With IAM keys, upstream quota cards render cleanly in strict five_hour -> daily -> weekly -> monthly order.
 statusData['/ark-upstreams/' + plan.id].management_credentials_configured = true;
 statusData['/ark-upstreams/' + plan.id].modality_rates = {
-  chat: [{model: 'doubao-seed-2.1-pro', input: '2.5', output: '2.5', valid_until: '2026-12-09T00:00:00Z'}],
+  chat: [
+    {model: 'doubao-seed-2.1-pro', input: '2.5', output: '2.5', valid_until: '2026-12-09T00:00:00Z'},
+    {model: 'doubao-seed-2.1-lite', input: '0.5', output: '0.5', valid_until: '2026-12-09T00:00:00Z'}
+  ],
   embedding: [{model: 'doubao-embedding-vision', input: '0.5', output: '0.5', valid_until: '2026-12-09T00:00:00Z'}],
   image: [{model: 'doubao-seedream-5.0-flash', per_output: '60', valid_until: '2026-12-09T00:00:00Z'}],
   audio: [
@@ -673,6 +683,25 @@ const rawPage = walk(quotaPage());
 const ratesNode = rawPage.find(n => n.type?.name === 'ArkOfficialRatesCard');
 assert.ok(ratesNode && !('latest_refresh' in ratesNode.props) && !('data' in ratesNode.props),
   'ArkOfficialRatesCard must keep scoped props without latest_refresh.error');
+assert.equal(ratesNode.props.configuredModels.length, 5, 'ArkOfficialRatesCard must receive the 5 configured models');
+const catalogSummary = page.find(n => n.props?.['data-ark-rate-catalog-summary']);
+assert.ok(catalogSummary && JSON.stringify(catalogSummary).includes('当前已配置 5 个模型'),
+  'ArkOfficialRatesCard must display the configured model count in its summary banner');
+assert.ok(walk(catalogSummary).some(n => n.type === 'link' && n.props?.to === '/ai-providers'),
+  'ArkOfficialRatesCard summary banner must link to /ai-providers');
+const configuredRows = page.filter(n => n.type === 'tr' && n.props?.['data-ark-rate-configured'] === 'true');
+assert.equal(configuredRows.length, 5, 'exact and normalized dated embedding rows must be tagged as configured (excluding lite and asr)');
+assert.equal(page.filter(n => n.props?.['data-ark-model-configured']).length, 5, 'every configured row must render a configured badge');
+const configuredOnlyBtn = page.find(n => n.type === 'button' && n.props?.['data-ark-rate-scope'] === 'configured');
+assert.ok(configuredOnlyBtn, 'ArkOfficialRatesCard must provide a configured-only filter button');
+configuredOnlyBtn.props.onClick();
+page = expand(quotaPage());
+const filteredRatesJSON = JSON.stringify(page.filter(n => n.props?.['data-ark-rate-modality']));
+assert.ok(filteredRatesJSON.includes('doubao-seed-2.1-pro') && filteredRatesJSON.includes('doubao-embedding-vision') &&
+  !filteredRatesJSON.includes('doubao-seed-2.1-lite') && !filteredRatesJSON.includes('doubao-seed-asr-2.0'),
+  'configured-only filter must keep configured rows and hide unconfigured rows');
+page.find(n => n.type === 'button' && n.props?.['data-ark-rate-scope'] === 'all').props.onClick();
+page = expand(quotaPage());
 const modalityGroups = page.filter(n => n.props?.['data-ark-rate-modality']);
 assert.deepEqual(modalityGroups.map(n => n.props['data-ark-rate-modality']), ['chat', 'embedding', 'image', 'audio', 'video'],
   'ArkOfficialRatesCard must render all 5 modalities in order');

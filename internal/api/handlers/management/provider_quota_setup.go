@@ -382,6 +382,9 @@ func quotaSetupSetPolicy(cfg *config.Config, plugin string, p config.ProviderQuo
 	if p.WeeklyAnchor.IsZero() {
 		delete(settings, "weekly-anchor")
 	}
+	if p.LimitCNY == 0 {
+		delete(settings, "limit-cny")
+	}
 	node, err := yamlNodeFromJSONObject(settings)
 	if err != nil {
 		return err
@@ -717,6 +720,26 @@ func applyQuotaSetupLimits(p *config.ProviderQuotaPolicy, provider string, state
 		p.WeeklyCredits = value
 		if p.Reservation > value {
 			p.Reservation = value
+		}
+		return nil
+	}
+	if provider == "deepseek" {
+		for key := range limits {
+			if key != "limit-cny" {
+				return errors.New("unsupported local limit: " + key)
+			}
+		}
+		if raw, exists := limits["limit-cny"]; exists && strings.TrimSpace(raw) != "" {
+			value, err := quotameter.ParseAmount(strings.TrimSpace(raw))
+			if err != nil || value <= 0 {
+				return fmt.Errorf("limit-cny must be positive and have at most nine fractional digits")
+			}
+			p.LimitCNY = value
+			if p.Reservation > value {
+				p.Reservation = value
+			}
+		} else {
+			p.LimitCNY = 0
 		}
 		return nil
 	}

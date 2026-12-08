@@ -142,3 +142,135 @@ assert.ok(!nodes.some(node=>node.type?.name?.startsWith('GLMProviderModel')||nod
 		t.Fatalf("provider model presentation failed: %v\n%s", err, output)
 	}
 }
+
+func TestProviderInventoryShowsOperationChipsAndManageLink(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	fixture := `
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const registered={'quota.maxForUser':['For this user within the shared budget: {{amount}} {{unit}}','共享预算内，此用户可分配至 {{amount}} {{unit}}']};
+const context={console,Intl,Date,URLSearchParams,BigInt,Set,Map,Yi:'link',
+ consoleRegisterRows:rows=>Object.assign(registered,rows),
+ consoleText:(key,params={})=>(registered[key]?.[1]??key).replace(/{{(\w+)}}/g,(_,n)=>params[n]??''),
+ useConsoleLocale(){},Om:fn=>fn({connectionStatus:'connected'}),
+ y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}})}};
+vm.createContext(context);
+for(const file of ['client_quota_panel.js','provider_catalog.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+function walk(node){if(!node||typeof node!=='object')return[];if(['PanelSection','PanelNote','ProviderModelTable'].includes(node.type?.name))return walk(node.type(node.props));return[node,...(node.props?.children??[]).flat(Infinity).flatMap(walk)];}
+context.overview={data:{providers:[
+ {id:'openai-compatible-ark',name:'Ark',protocol:'ark-agent-plan',monitored:true,credentials:[{kind:'api_key',disabled:false,
+  models:['doubao-seed-2.1-pro','doubao-seedream-5.0-flash','doubao-seedance-2.0','doubao-embedding-vision','doubao-seed-tts-2.0'],
+  model_routes:[
+   {upstream:'doubao-seed-2.1-pro',public:'doubao-seed-2.1-pro',operations:['chat']},
+   {upstream:'doubao-seedream-5.0-flash',public:'doubao-seedream-5.0-flash',operations:['image-generation']},
+   {upstream:'doubao-seedance-2.0',public:'doubao-seedance-2.0',operations:['video-generation']},
+   {upstream:'doubao-embedding-vision',public:'doubao-embedding-vision',operations:['embeddings']},
+   {upstream:'doubao-seed-tts-2.0',public:'doubao-seed-tts-2.0',operations:['speech']}
+  ]}]},
+ {id:'codex-pool-biz',name:'Codex Biz',protocol:'codex',monitored:true,credentials:[{kind:'oauth',disabled:false,models:['gpt-5']}]}
+]}};
+const nodes=walk(vm.runInContext('ProviderInventory({overview})',context));
+const summaries=nodes.filter(n=>n.type==='summary').map(n=>JSON.stringify(n.props.children));
+assert.ok(summaries.some(s=>s.includes('已配置 5 个模型')),'inventory summary must use clearer configured wording: '+summaries);
+const opChips=nodes.filter(n=>n.props?.['data-model-op']);
+assert.deepEqual(opChips.map(n=>[n.props['data-model-op'],n.props.children[0]]).sort((a,b)=>a[0].localeCompare(b[0])),[
+ ['chat','对话'],['embeddings','向量'],['image-generation','图片'],['speech','语音合成'],['video-generation','视频']
+]);
+const links=nodes.filter(n=>n.type==='link');
+assert.ok(links.some(n=>n.props.to==='/ai-providers'&&n.props.children[0]==='管理模型'),'API-key provider must link to /ai-providers');
+assert.ok(links.some(n=>n.props.to==='/auth-files'&&n.props.children[0]==='管理模型'),'OAuth provider must link to /auth-files');
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("provider inventory chips and link check failed: %v\n%s", err, output)
+	}
+}
+
+func TestDeepSeekLocalCeilingUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node unavailable")
+	}
+	fixture := `
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const registered={'quota.maxForUser':['For this user within the shared budget: {{amount}} {{unit}}','共享预算内，此用户可分配至 {{amount}} {{unit}}']};
+let hooks=[],index=0,effects=[];
+const posts=[];
+const blank=new Proxy({},{get:()=>''});
+const context={console,Intl,Date,URLSearchParams,BigInt,Set,Map,Yi:'link',E9:blank,eN:blank,PN:blank,tN:blank,
+ consoleRegisterRows:rows=>Object.assign(registered,rows),
+ consoleText:(key,params={})=>(registered[key]?.[1]??key).replace(/{{(\w+)}}/g,(_,n)=>params[n]??''),
+ consoleNumber:v=>String(v),consoleLocale:()=>'zh-CN',useConsoleLocale(){},useConsoleReadNotice(){},
+ consoleNotify(){},historyStamp:v=>v||'',ng(){},
+ Om:fn=>fn({connectionStatus:'connected'}),
+ dr:()=>({search:'?provider=deepseek&view=overall'}),mr:()=>()=>{},
+ op:{post:async(path,body)=>{posts.push({path,body});
+  if(path.endsWith('/preview'))return{connection_id:body.connection_id,verified:true,allowed:true,capacity:{'balance-cny':'120.5'},observed_at:new Date().toISOString()};
+  return{revision:'r2',active:true,policy:body.limits??{}};
+ }},
+ y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
+  useState(initial){const k=index++;if(!(k in hooks))hooks[k]=typeof initial==='function'?initial():initial;return[hooks[k],v=>{hooks[k]=typeof v==='function'?v(hooks[k]):v}];},
+  useRef(v){const k=index++;return hooks[k]??(hooks[k]={current:v});},
+  useCallback:fn=>fn,useEffect:fn=>{effects.push(fn);}}};
+vm.createContext(context);
+for(const file of ['quota_locale.js','quota_bulk_panel.js','client_quota_panel.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+vm.runInContext('usePanelRead=()=>({data:{selected_connection_id:"ds-1",connections:[{id:"ds-1",label:"DeepSeek",models:["deepseek-chat"],disabled:false}]},pending:false,error:false,refresh:async()=>{}})',context);
+function walk(n){if(!n||typeof n!=='object')return[];return[n,...(n.props?.children??[]).flat(Infinity).flatMap(walk)];}
+function expand(n){if(!n||typeof n!=='object')return[];if(typeof n.type==='function'&&['QuotaSummaryBar','PanelSection','PanelNote','QuotaCards','QuotaDetailCard'].includes(n.type.name))return expand(n.type(n.props));return[n,...(n.props?.children??[]).flat(Infinity).flatMap(expand)];}
+const dsProvider=vm.runInContext('localizedQuotaProvider(quotaProviders.find(p=>p.id==="deepseek"))',context);
+context.editorProps={provider:dsProvider,state:{revision:'r1',policy:{'limit-cny':'80'}},refresh:async()=>{context.editorProps.state={...context.editorProps.state,revision:'r2'};},disabled:false,inSheet:true,onClose(){}};
+function renderEditor(){index=0;effects=[];const out=vm.runInContext('ManagedPolicyEditor(editorProps)',context);const run=effects;effects=[];for(const f of run)f();return out;}
+(async()=>{
+ renderEditor();
+ renderEditor();
+ await new Promise(setImmediate);
+ let tree=renderEditor();
+ const checkbox=walk(tree).find(n=>n.type==='input'&&n.props.type==='checkbox');
+ assert.ok(checkbox,'DeepSeek ManagedPolicyEditor must render custom local ceiling checkbox');
+ assert.equal(checkbox.props.checked,true,'existing DeepSeek limit-cny must pre-check custom local ceiling');
+ const limitInput=walk(tree).find(n=>n.type==='input'&&n.props.inputMode==='decimal');
+ assert.equal(limitInput.props.value,'80','existing DeepSeek limit-cny must populate input');
+ // Updating limit-cny submits {limits: {'limit-cny': '95'}}.
+ limitInput.props.onChange({target:{value:'95'}});
+ tree=renderEditor();
+ await walk(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const setCall=posts.filter(p=>p.path.endsWith('/setup')).at(-1);
+ assert.deepEqual(JSON.parse(JSON.stringify(setCall.body.limits)),{'limit-cny':'95'});
+ // Unchecking custom local ceiling omits limits to clear limit-cny.
+ walk(tree).find(n=>n.type==='input'&&n.props.type==='checkbox').props.onChange({target:{checked:false}});
+ tree=renderEditor();
+ await walk(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const setupCalls=posts.filter(p=>p.path.endsWith('/setup'));
+ assert.equal(setupCalls.length,2,'expected two setup submissions');
+ const clearCall=setupCalls.at(-1);
+ assert.equal(clearCall.body.limits,undefined,'unchecking local ceiling must omit limits to clear limit-cny');
+
+ // ManagedClientPolicyEditor computes remaining budget from DeepSeek limit-cny when set.
+ hooks=[];index=0;effects=[];
+ context.clientProps={provider:dsProvider,client:{id:'alice',display_name:'Alice',policy:{'limit-cny':'30'}},
+  state:{revision:'r1',policy:{'limit-cny':'100'},clients:[{id:'alice',policy:{'limit-cny':'30'}},{id:'bob',policy:{'limit-cny':'25'}}]},
+  refresh:async()=>{},disabled:false,inSheet:true,onClose(){}};
+ const clientTree=vm.runInContext('ManagedClientPolicyEditor(clientProps)',context);
+ assert.ok(JSON.stringify(clientTree).includes('75 CNY'),'DeepSeek client editor must show remaining budget (100 - 25 = 75 CNY)');
+ hooks=[];index=0;effects=[];
+ context.clientProps.state={revision:'r1',policy:{},clients:[{id:'alice',policy:{'limit-cny':'30'}},{id:'bob',policy:{'limit-cny':'25'}}]};
+ const unboundedClientTree=vm.runInContext('ManagedClientPolicyEditor(clientProps)',context);
+ assert.ok(!JSON.stringify(unboundedClientTree).includes('共享预算内'),'DeepSeek client editor must omit local budget hint when limit-cny is unset');
+
+ // QuotaSummaryBar and quotaLocalCards show active DeepSeek local ceiling alongside upstream balance.
+ hooks=[];index=0;effects=[];
+ context.useProviderCatalog=()=>({providers:[{...dsProvider,kind:'deepseek'}],runtime:{},pending:false,error:false,refresh(){}});
+ vm.runInContext('usePanelRead=()=>({data:{provider:"deepseek",revision:"r1",active:true,policy:{"account-id":"ds-1","limit-cny":"80"},upstream:{remaining:"120.5"},clients:[{id:"alice",policy:{"limit-cny":"30"}}],summary:{"limit-cny":{used:"10",pending:"0"}},assessment:{upstream_verified:true}},pending:false,error:false,refresh:async()=>{}})',context);
+ const pageTree=vm.runInContext('PanelManagedQuotaPage()',context);
+ const summaryBar=walk(pageTree).find(n=>n.type?.name==='QuotaSummaryBar');
+ assert.ok(summaryBar.props.policySummary.includes('本地上限: 80 CNY'),'QuotaSummaryBar must display DeepSeek local ceiling: '+summaryBar.props.policySummary);
+ assert.ok(summaryBar.props.policySummary.includes('120.5 CNY'),'QuotaSummaryBar must keep upstream balance alongside local ceiling: '+summaryBar.props.policySummary);
+ const cards=vm.runInContext('quotaLocalCards(editorProps.provider,{active:true,policy:{"limit-cny":"80"},clients:[{policy:{"limit-cny":"30"}}],summary:{"limit-cny":{used:"10",pending:"0"}},upstream:{remaining:"120.5"}})',context);
+ assert.equal(cards[0].rows.find(r=>r.id==='limit').value,'80 CNY','DeepSeek local card must show configured limit-cny rather than client sum');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+`
+	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
+		t.Fatalf("DeepSeek local ceiling UI check failed: %v\n%s", err, output)
+	}
+}

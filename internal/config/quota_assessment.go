@@ -158,7 +158,7 @@ func (c *Config) AssessQuota(provider string, upstream QuotaUpstreamEvidence, no
 	case "codex":
 		add("weekly-credits", totals.weekly, policy.WeeklyCredits, nil)
 	case "deepseek":
-		add("limit-cny", totals.cumulative, 0, nil)
+		add("limit-cny", totals.cumulative, policy.LimitCNY, nil)
 	}
 	return result, nil
 }

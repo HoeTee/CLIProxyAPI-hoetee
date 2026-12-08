@@ -458,3 +458,78 @@ func TestCloneAttemptDeepCopiesWithoutMutation(t *testing.T) {
 		t.Fatal("mutating catalog map leaked into journal")
 	}
 }
+
+func TestDeepSeekSharedLifetimeCeilingEnforcesPoolExhausted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "deepseek-lifetime.ndjson")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+
+	day1 := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	makePolicy := func(at time.Time, sharedLifetime, clientLifetime, reserve string) Policy {
+		r := Rates{
+			Provider: "deepseek", Version: CurrentRateVersion, DispatchAt: at,
+			CalendarVersion: "cn-2026", CalendarSource: "fixture",
+			CalendarValidFrom:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			CalendarValidUntil: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+		if err := r.Freeze(); err != nil {
+			t.Fatal(err)
+		}
+		p := Policy{
+			Provider: "deepseek", Unit: "CNY", AccountID: "acct-ds", PoolID: "pool-ds",
+			ClientLifetime: amount(t, clientLifetime), Reserve: amount(t, reserve),
+			CycleStart: day1, Rates: r,
+		}
+		if sharedLifetime != "" {
+			p.Lifetime = amount(t, sharedLifetime)
+		}
+		return p
+	}
+
+	// Alice settles 3 CNY on day 1 (old attempt that will be folded after 24h).
+	pDay1 := makePolicy(day1, "5", "10", "1")
+	if err := j.append(AttemptSnapshot{
+		AttemptID: "alice-old", ExecutionID: "exec-1", ClientID: "alice",
+		Provider: pDay1.Provider, AccountID: pDay1.AccountID, PoolID: pDay1.PoolID,
+		CycleID: day1.Format(time.RFC3339), Unit: pDay1.Unit, State: "settled",
+		Charged: amount(t, "3"), Reserved: 0,
+		AdmittedAt: day1, DispatchAt: day1, BillingAt: day1, UpdatedAt: day1, Policy: pDay1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Move forward 3 days so alice-old is folded into foldedCycleGlobal.
+	day4 := day1.Add(72 * time.Hour)
+	pBob := makePolicy(day4, "5", "10", "1")
+	if err := j.Admit(AttemptSnapshot{AttemptID: "bob-1", ExecutionID: "exec-2", ClientID: "bob", Policy: pBob}, day4); err != nil {
+		t.Fatalf("bob first attempt should fit within shared 5 CNY ceiling: %v", err)
+	}
+	if err := j.Admit(AttemptSnapshot{AttemptID: "bob-2", ExecutionID: "exec-3", ClientID: "bob", Policy: pBob}, day4); err != nil {
+		t.Fatalf("bob second attempt should reach exact 5 CNY ceiling (3 folded + 2 reserved): %v", err)
+	}
+
+	// Third attempt for bob exceeds shared 5 CNY ceiling even though bob's own ClientLifetime is 10 CNY.
+	errOver := j.Admit(AttemptSnapshot{AttemptID: "bob-over", ExecutionID: "exec-4", ClientID: "bob", Policy: pBob}, day4)
+	var admErr *AdmissionError
+	if errOver == nil || !strings.Contains(errOver.Error(), "shared cumulative quota exhausted") {
+		t.Fatalf("expected shared cumulative quota exhausted error, got %v", errOver)
+	}
+	if ok := func() bool {
+		if e, ok := errOver.(*AdmissionError); ok {
+			admErr = e
+			return true
+		}
+		return false
+	}(); !ok || admErr.Failure != AdmissionPoolExhausted {
+		t.Fatalf("expected AdmissionPoolExhausted, got %#v", errOver)
+	}
+
+	// When Lifetime == 0 (unset), shared ceiling is disabled and bob is admitted under his per-client limit.
+	pUnbounded := makePolicy(day4, "", "10", "1")
+	if err := j.Admit(AttemptSnapshot{AttemptID: "bob-unbounded", ExecutionID: "exec-5", ClientID: "bob", Policy: pUnbounded}, day4); err != nil {
+		t.Fatalf("unset shared Lifetime (0) must preserve per-client-only behavior: %v", err)
+	}
+}
