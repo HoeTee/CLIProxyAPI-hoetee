@@ -321,7 +321,8 @@ func TestRecordBillingProjectsSlimSnapshotAndReadsLegacyBloatedRows(t *testing.T
 		t.Fatalf("slim snapshot dropped required console fields: %s", stored)
 	}
 
-	// Directly insert a legacy bloated row (200 KB attribution x3) to simulate an unmigrated production DB.
+	// Directly insert a legacy bloated row (200 KB attribution x3) and simulate reopening
+	// an unmigrated database so startup migration populates the structured columns from snapshot.
 	legacyCharged, err := quotameter.ParseAmount("2.25")
 	if err != nil {
 		t.Fatal(err)
@@ -340,14 +341,25 @@ func TestRecordBillingProjectsSlimSnapshotAndReadsLegacyBloatedRows(t *testing.T
 	}
 	s.RecordRequest(usage.HistoryResult{ID: "req-legacy", At: at.Add(time.Second), ClientID: "alice", Provider: "codex", Model: "gpt-6.2-sol", Outcome: "succeeded", StatusCode: 200})
 	if _, err := s.db.Exec(
-		`INSERT INTO history_billing VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO history_billing (attempt_id, sequence, request_id, at, client_id, provider, state, unit, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		legacySnap.AttemptID, legacySnap.Sequence, "live:"+legacySnap.ExecutionID, at.Add(time.Second).UnixMilli(),
 		legacySnap.ClientID, providerID(legacySnap.Provider), legacySnap.State, legacySnap.Unit, string(legacyJSON),
 	); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.db.Exec(`DELETE FROM history_meta WHERE key = 'billing_columns_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
 
-	// Summary (billingTotals) must sum both slim and legacy bloated rows accurately via SQLite json_extract.
+	// Summary (billingTotals) must sum both slim and legacy bloated rows accurately via structured columns.
 	f := Filter{From: at.Add(-time.Minute), To: at.Add(time.Minute), Bucket: "hour", Limit: 50}
 	summary, err := s.Summary(ctx, f)
 	if err != nil {

@@ -3,7 +3,9 @@ package usagehistory
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
@@ -23,112 +25,161 @@ type SeriesBucket struct {
 	ChargedCallsByUnit  map[string]int64 `json:"charged_calls_by_unit,omitempty"`
 }
 
+type seriesBucketKey struct {
+	at, provider, clientID, tenant, attribution string
+}
+
 // ReportSeries groups retained requests, token observations and actual charges in a single read snapshot.
 func (s *Store) ReportSeries(ctx context.Context, f Filter) (ReportSeries, error) {
 	result := ReportSeries{Coverage: s.coverage(), View: "report_series", Series: []SeriesBucket{}, UnknownUsageBuckets: []string{}}
-	query, args := f.requestFacts(true, true)
-	query += `, bucketed AS MATERIALIZED (
- SELECT *, strftime(?, at / 1000, 'unixepoch', '+8 hours') AS bucket_at FROM filtered
-), scoped AS (
- SELECT * FROM bucketed WHERE 1 = 1`
-	args = append(args, bucketFormat(f.Bucket))
-	if f.Tenant != "" {
-		query += " AND tenant_id = ?"
-		args = append(args, f.Tenant)
-	}
-	if f.Attribution != "" {
-		query += " AND attribution = ?"
-		args = append(args, f.Attribution)
-	}
-	where, values := billingFilter(f)
-	args = append(args, values...)
-	query += `
-), bucket_totals AS (
- SELECT bucket_at, provider, client_id, tenant_id, attribution,
-        MAX(printf('%020lld',at)||id) AS latest, MAX(identity_conflict), ` + sumColumns + `, ` + tokenCoverageColumns + `,
-        COUNT(DISTINCT id) FILTER (WHERE input_tokens IS NOT NULL),
-        COUNT(DISTINCT id) FILTER (WHERE output_tokens IS NOT NULL)
- FROM scoped GROUP BY bucket_at, provider, client_id, tenant_id, attribution
-), billed_requests AS (
- SELECT id, bucket_at, client_id, tenant_id, attribution,
-        COALESCE(MAX(provider) FILTER (WHERE primary_row = 1), MIN(provider)) AS provider,
-        MAX(primary_row = 1 AND outcome != 'imported') AS primary_call
- FROM scoped GROUP BY id, bucket_at, client_id, tenant_id, attribution
-), billing_buckets AS (
- SELECT r.bucket_at, r.provider, r.client_id, r.tenant_id, r.attribution,
-        json_group_array(json_object('request', CASE WHEN r.primary_call THEN r.id END,
-          'unit', b.unit, 'state', b.state, 'charged', json_extract(b.snapshot, '$.charged'))) AS charges
- FROM history_billing b JOIN billed_requests r ON r.id = b.request_id
- WHERE ` + where + `
- GROUP BY r.bucket_at, r.provider, r.client_id, r.tenant_id, r.attribution
-)
-SELECT u.*, CASE WHEN u.attribution = 'captured' THEN COALESCE(i.tenant_name, '') ELSE '' END,
-       COALESCE(NULLIF(i.user_name, ''), u.client_id), COALESCE(b.charges, '[]'), 0
-FROM bucket_totals u
-LEFT JOIN history_identity i ON i.request_id = substr(u.latest, 21) AND i.client_id = u.client_id
-LEFT JOIN billing_buckets b ON b.bucket_at = u.bucket_at AND b.provider = u.provider AND b.client_id = u.client_id
- AND b.tenant_id IS u.tenant_id AND b.attribution = u.attribution
-UNION ALL
-SELECT DISTINCT bucket_at, '', '', NULL, 'unknown', '', 0,
-       0, 0, 0, 0, 0, 0, NULL, NULL, NULL,
-       0, 0, 0, 0, 0, 0, 0, '', '', '[]', 1
-FROM bucketed WHERE attribution = 'unknown'
-ORDER BY bucket_at, provider, client_id, tenant_id, attribution`
-	err := eachRow(ctx, s.readDB(), query, args, func(rows *sql.Rows) error {
-		var item SeriesBucket
-		var latest, charges string
-		var coverageOnly bool
-		scan := []any{&item.At, &item.Provider, &item.ClientID, &item.TenantID, &item.Attribution, &latest, &item.IdentityConflict}
-		scan = append(scan, item.Totals.columns()...)
-		scan = append(scan, item.TokenCoverage.columns()...)
-		scan = append(scan, &item.InputTokenRequests, &item.OutputTokenRequests, &item.TenantName, &item.UserName, &charges, &coverageOnly)
-		if err := rows.Scan(scan...); err != nil {
-			return err
+	w := s.prepareRollup(ctx, f)
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		if w.eligible {
+			ok, err := canUseRollupTx(ctx, tx, w.midStart, w.midEnd)
+			if err != nil {
+				return err
+			}
+			if ok {
+				format := bucketFormat(f.Bucket)
+				acc := newSeriesAccumulator()
+				if err := s.accumulateRollupSeries(ctx, tx, f, w.midStart, w.midEnd, format, acc); err != nil {
+					return err
+				}
+				if w.leading != nil {
+					if err := s.accumulateRawSeriesSlice(ctx, tx, *w.leading, format, acc); err != nil {
+						return err
+					}
+				}
+				if w.trailing != nil {
+					if err := s.accumulateRawSeriesSlice(ctx, tx, *w.trailing, format, acc); err != nil {
+						return err
+					}
+				}
+				return s.finalizeSeriesAccumulator(ctx, tx, acc, &result)
+			}
 		}
-		if coverageOnly {
-			result.UnknownUsageBuckets = append(result.UnknownUsageBuckets, item.At)
-			return nil
-		}
-		if err := item.addCharges(charges); err != nil {
-			return err
-		}
-		result.Series = append(result.Series, item)
-		return nil
+		return s.reportSeriesRaw(ctx, tx, f, &result)
 	})
 	return result, err
 }
 
-func (b *SeriesBucket) addCharges(raw string) error {
-	if raw == "[]" {
-		return nil
-	}
-	// Keep the existing fixed-point charge representation through SQLite's JSON projection.
-	var attempts []struct {
-		Request string            `json:"request"`
-		Unit    string            `json:"unit"`
-		State   string            `json:"state"`
-		Charged quotameter.Amount `json:"charged"`
-	}
-	if err := json.Unmarshal([]byte(raw), &attempts); err != nil {
-		return err
-	}
-	type requestUnit struct{ request, unit string }
-	seen := make(map[requestUnit]bool)
-	for _, attempt := range attempts {
-		if !hasRecordedCharge(attempt.State, attempt.Charged) {
-			continue
-		}
-		if err := b.ChargedByUnit.add(attempt.Unit, attempt.Charged); err != nil {
+func (s *Store) reportSeriesRaw(ctx context.Context, tx *sql.Tx, f Filter, result *ReportSeries) error {
+	format := bucketFormat(f.Bucket)
+	query, args := f.requestFacts(true, false)
+	totalsQuery := query + `, bucket_totals AS (
+ SELECT strftime(?, at / 1000, 'unixepoch', '+8 hours') AS bucket_at,
+        provider, client_id, tenant_id, attribution,
+        MAX(printf('%020lld',at)||id) AS latest, MAX(identity_conflict), ` + sumColumns + `, ` + tokenCoverageColumns + `,
+        COUNT(DISTINCT id) FILTER (WHERE input_tokens IS NOT NULL),
+        COUNT(DISTINCT id) FILTER (WHERE output_tokens IS NOT NULL)
+ FROM filtered
+ GROUP BY bucket_at, provider, client_id, tenant_id, attribution
+)
+SELECT u.*, CASE WHEN u.attribution = 'captured' THEN COALESCE(i.tenant_name, '') ELSE '' END,
+       COALESCE(NULLIF(i.user_name, ''), u.client_id)
+FROM bucket_totals u
+LEFT JOIN history_identity i ON i.request_id = substr(u.latest, 21) AND i.client_id = u.client_id
+ORDER BY u.bucket_at, u.provider, u.client_id, u.tenant_id, u.attribution`
+	totalsArgs := append(slices.Clone(args), format)
+	indexByKey := make(map[seriesBucketKey]int)
+	if err := eachRow(ctx, tx, totalsQuery, totalsArgs, func(rows *sql.Rows) error {
+		var item SeriesBucket
+		var latest string
+		scan := []any{&item.At, &item.Provider, &item.ClientID, &item.TenantID, &item.Attribution, &latest, &item.IdentityConflict}
+		scan = append(scan, item.Totals.columns()...)
+		scan = append(scan, item.TokenCoverage.columns()...)
+		scan = append(scan, &item.InputTokenRequests, &item.OutputTokenRequests, &item.TenantName, &item.UserName)
+		if err := rows.Scan(scan...); err != nil {
 			return err
 		}
-		key := requestUnit{attempt.Request, attempt.Unit}
-		if attempt.Request != "" && !seen[key] {
-			seen[key] = true
-			if b.ChargedCallsByUnit == nil {
-				b.ChargedCallsByUnit = make(map[string]int64)
-			}
-			b.ChargedCallsByUnit[attempt.Unit]++
+		tenant := ""
+		if item.TenantID != nil {
+			tenant = *item.TenantID
 		}
+		key := seriesBucketKey{item.At, item.Provider, item.ClientID, tenant, item.Attribution}
+		indexByKey[key] = len(result.Series)
+		result.Series = append(result.Series, item)
+		return nil
+	}); err != nil {
+		return err
 	}
+
+	// Stream billing rows directly from structured columns without json_group_array or json_extract.
+	where, values := billingFilter(f)
+	billingQuery := query + `, billed_requests AS (
+ SELECT id, strftime(?, at / 1000, 'unixepoch', '+8 hours') AS bucket_at,
+        client_id, COALESCE(tenant_id, '') AS tenant_id, attribution,
+        COALESCE(MAX(provider) FILTER (WHERE primary_row = 1), MIN(provider)) AS provider,
+        MAX(primary_row = 1 AND outcome != 'imported') AS primary_call
+ FROM filtered
+ GROUP BY id, bucket_at, client_id, tenant_id, attribution
+)
+SELECT r.bucket_at, r.provider, r.client_id, r.tenant_id, r.attribution,
+       CASE WHEN r.primary_call THEN r.id ELSE '' END,
+       b.unit, b.state, b.charged
+FROM history_billing b
+JOIN billed_requests r ON r.id = b.request_id
+WHERE ` + where
+	billingArgs := append(slices.Clone(args), format)
+	billingArgs = append(billingArgs, values...)
+	type requestUnit struct {
+		bucket int
+		req    string
+		unit   string
+	}
+	seenRequestUnit := make(map[requestUnit]bool)
+	if err := eachRow(ctx, tx, billingQuery, billingArgs, func(rows *sql.Rows) error {
+		var key seriesBucketKey
+		var requestID, unit, state, chargedText string
+		if err := rows.Scan(&key.at, &key.provider, &key.clientID, &key.tenant, &key.attribution, &requestID, &unit, &state, &chargedText); err != nil {
+			return err
+		}
+		idx, ok := indexByKey[key]
+		if !ok {
+			return nil
+		}
+		charged, err := quotameter.ParseAmount(chargedText)
+		if err != nil {
+			return fmt.Errorf("parse series billing charged amount: %w", err)
+		}
+		if !hasRecordedCharge(state, charged) {
+			return nil
+		}
+		item := &result.Series[idx]
+		if err := item.ChargedByUnit.add(unit, charged); err != nil {
+			return err
+		}
+		if requestID != "" {
+			seenKey := requestUnit{bucket: idx, req: requestID, unit: unit}
+			if !seenRequestUnit[seenKey] {
+				seenRequestUnit[seenKey] = true
+				if item.ChargedCallsByUnit == nil {
+					item.ChargedCallsByUnit = make(map[string]int64)
+				}
+				item.ChargedCallsByUnit[unit]++
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Report buckets that contain excluded unknown-attribution usage within the same scope.
+	unknownFilter := f
+	unknownFilter.Tenant, unknownFilter.Attribution = "", ""
+	unknownQuery, unknownArgs := unknownFilter.requestFacts(true, true)
+	unknownQuery += `SELECT DISTINCT strftime(?, at / 1000, 'unixepoch', '+8 hours') AS bucket_at
+FROM filtered WHERE attribution = 'unknown' ORDER BY bucket_at`
+	if err := eachRow(ctx, tx, unknownQuery, append(unknownArgs, format), func(rows *sql.Rows) error {
+		var bucketAt string
+		if err := rows.Scan(&bucketAt); err != nil {
+			return err
+		}
+		result.UnknownUsageBuckets = append(result.UnknownUsageBuckets, bucketAt)
+		return nil
+	}); err != nil {
+		return err
+	}
+	slices.SortFunc(result.UnknownUsageBuckets, strings.Compare)
 	return nil
 }

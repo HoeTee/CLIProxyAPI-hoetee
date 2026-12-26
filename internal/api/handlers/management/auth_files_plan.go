@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 func (h *Handler) planAuthFileEntries(nameFilter, authIndexFilter string) []gin.H {
@@ -40,10 +41,15 @@ func (h *Handler) planAuthFileEntries(nameFilter, authIndexFilter string) []gin.
 		if label == "" {
 			label = "Unnamed Codex Plan"
 		}
+		aliases := config.CredentialModelAliases(status.ModelAliases)
+		if aliases == nil {
+			aliases = []config.OAuthModelAlias{}
+		}
 		entries = append(entries, gin.H{
 			"id": id, "name": id, "label": label, "type": "codex", "provider": "codex", "protocol": "codex",
 			"connection_type": codex.PlanConnectionType, "registration_id": status.RegistrationID, "protected": true,
 			"provider_id": providerID, "provider_name": status.ProviderName, "prefix": status.ModelPrefix, "provider_setup_required": status.ProviderName == "",
+			"model_aliases":           aliases,
 			"supports_provider_quota": supportsProviderQuota,
 			"email":                   status.Email, "plan_type": status.PlanType, "account_type": "oauth",
 			"status": status.State, "status_message": status.Reason, "disabled": status.Disabled,

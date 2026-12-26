@@ -160,13 +160,22 @@ func tenantGroupKey(item TenantClientTotals) string {
 }
 
 func (s *Store) finishTenantSummary(ctx context.Context, db querySnapshot, f Filter, result *Summary, latest map[string]string) error {
+	if err := s.populateTenantNamesAndTotals(ctx, db, result, latest); err != nil {
+		return err
+	}
+	var err error
+	result.IdentityCoverage, err = s.identityCoverage(ctx, db, f)
+	return err
+}
+
+func (s *Store) populateTenantNamesAndTotals(ctx context.Context, db querySnapshot, result *Summary, latest map[string]string) error {
 	stmt, err := db.PrepareContext(ctx, "SELECT tenant_name,user_name FROM history_identity WHERE request_id=? AND client_id=?")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := stmt.Close(); err != nil {
-			log.WithError(err).Debug("usage history: close identity names")
+		if closePanic := safeCloseStmt(stmt); closePanic != nil {
+			panic(closePanic)
 		}
 	}()
 	type key struct{ provider, tenant, attribution string }
@@ -207,6 +216,5 @@ func (s *Store) finishTenantSummary(ctx context.Context, db querySnapshot, f Fil
 		}
 		item.Totals = totals[key{item.Provider, tenant, item.Attribution}].Totals
 	}
-	result.IdentityCoverage, err = s.identityCoverage(ctx, db, f)
-	return err
+	return nil
 }

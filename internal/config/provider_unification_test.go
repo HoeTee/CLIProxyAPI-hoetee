@@ -102,3 +102,23 @@ func TestNamedProvidersAcrossBillingTypesRequireDistinctJournals(t *testing.T) {
 		t.Fatalf("cross-provider shared journal accepted: %v", err)
 	}
 }
+
+func TestPublicModelAliasNamespace(t *testing.T) {
+	cfg := Config{OpenAICompatibility: []OpenAICompatibility{{Name: "Owner", Prefix: "team", Models: []OpenAICompatibilityModel{{Name: "raw", Alias: "writer"}, {Name: "spare", Alias: "writer"}}}}}
+	if err := cfg.ValidateProviderNamespaces(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.InteractionsKey = []GeminiKey{{Models: []GeminiModel{{Name: "one", Alias: "TEAM-WRITER"}}}}
+	cfg.VertexCompatAPIKey = []VertexCompatKey{{Models: []VertexCompatModel{{Name: "v"}}}}
+	cfg.MetaKey = []MetaKey{{Models: []MetaModel{{Name: "m"}}}}
+	cfg.XAIKey = []XAIKey{{Models: []XAIModel{{Name: "x"}}}}
+	if len(cfg.ProviderNamespaces()) != 5 {
+		t.Fatal(cfg.ProviderNamespaces())
+	}
+	if err := cfg.ValidateProviderNamespaces(); err == nil || !strings.Contains(err.Error(), "Owner") {
+		t.Fatalf("case-insensitive owner: %v", err)
+	}
+	if ModelNamespaceKey("ſ") != ModelNamespaceKey("S") {
+		t.Fatal("Unicode fold mismatch")
+	}
+}

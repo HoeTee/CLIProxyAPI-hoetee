@@ -1,8 +1,13 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	sdkpluginstore "github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginstore"
 )
@@ -82,7 +87,7 @@ func (cfg *Config) SanitizeOAuthModelAlias() {
 			if strings.EqualFold(name, alias) {
 				continue
 			}
-			aliasKey := strings.ToLower(alias)
+			aliasKey := ModelNamespaceKey(alias)
 			if _, ok := seenAlias[aliasKey]; ok {
 				continue
 			}
@@ -444,4 +449,43 @@ func NormalizeOAuthExcludedModels(entries map[string][]string) map[string][]stri
 		return nil
 	}
 	return out
+}
+
+// CredentialModelAliases applies exclusive rename defaults without changing channel rules.
+func CredentialModelAliases(aliases []OAuthModelAlias) []OAuthModelAlias {
+	cfg := Config{OAuthModelAlias: map[string][]OAuthModelAlias{"auth": aliases}}
+	cfg.SanitizeOAuthModelAlias()
+	clean := cfg.OAuthModelAlias["auth"]
+	for i := range clean {
+		if !clean[i].Fork {
+			clean[i].ForceMapping = true
+			if clean[i].DisplayName == "" || strings.EqualFold(clean[i].DisplayName, clean[i].Name) {
+				clean[i].DisplayName = clean[i].Alias
+			}
+		}
+	}
+	return clean
+}
+
+// ParseCredentialModelAliases validates a complete management replacement before persistence.
+func ParseCredentialModelAliases(raw json.RawMessage) ([]OAuthModelAlias, error) {
+	var entries []OAuthModelAlias
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&entries); err != nil {
+		return nil, errors.New("model_aliases must be an array of model aliases")
+	}
+	seen := make(map[string]bool, len(entries))
+	for i, entry := range entries {
+		name, alias := strings.TrimSpace(entry.Name), strings.TrimSpace(entry.Alias)
+		if name == "" || alias == "" || strings.EqualFold(name, alias) || strings.IndexFunc(alias, unicode.IsControl) >= 0 || strings.IndexFunc(alias, unicode.IsSpace) >= 0 || strings.Contains(alias, ",") {
+			return nil, fmt.Errorf("model_aliases[%d] requires distinct nonempty name and alias with a valid public model ID", i)
+		}
+		key := ModelNamespaceKey(alias)
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate model_aliases alias %q", alias)
+		}
+		seen[key] = true
+	}
+	return CredentialModelAliases(entries), nil
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -105,7 +106,7 @@ func (s *PlanService) UpdateProfile(id string, profile PlanProfile) (PlanStatus,
 		if err != nil {
 			return PlanStatus{}, err
 		}
-		if record.PlanProfile != profile {
+		if !record.PlanProfile.Equal(profile) {
 			record.PlanProfile = profile
 			if err := planWriteAtomic(path, record); err != nil {
 				return PlanStatus{}, err
@@ -117,7 +118,7 @@ func (s *PlanService) UpdateProfile(id string, profile PlanProfile) (PlanStatus,
 	if err != nil {
 		return PlanStatus{}, err
 	}
-	if record.PlanProfile != profile {
+	if !record.PlanProfile.Equal(profile) {
 		record.PlanProfile = profile
 		if err := planWriteAtomic(path, record); err != nil {
 			return PlanStatus{}, err
@@ -162,4 +163,8 @@ func (s *PlanService) disabledStoredStatus(id string) (PlanStatus, bool) {
 		return s.storedStatus(id, record), true
 	}
 	return PlanStatus{}, false
+}
+
+func (p PlanProfile) Equal(other PlanProfile) bool {
+	return p.ProviderName == other.ProviderName && p.ModelPrefix == other.ModelPrefix && p.Disabled == other.Disabled && slices.Equal(p.ModelAliases, other.ModelAliases)
 }

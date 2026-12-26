@@ -90,7 +90,8 @@ class SyntheticBillingHours(unittest.TestCase):
         raw = json.loads((FIXTURES / "synthetic-billing-rows.json").read_text())
         cls.raw = raw
         roster = [tuple(x) for x in raw["roster"]]
-        cls.payload = server.assemble(raw["summary"], raw["rows"], roster, raw["from"], raw["to"])
+        cls.payload = server.assemble_hours(raw["summary"], raw["rows"], roster, raw["from"], raw["to"],
+                                            tenant="union_staff")
         cls.by = {u["id"]: u for u in cls.payload["users"]}
 
     def test_comment_marks_synthetic(self):
@@ -119,10 +120,57 @@ class SyntheticBillingHours(unittest.TestCase):
         self.assertEqual(idle["calls"], 0)
         self.assertIsNone(idle["total_tokens"])
         self.assertIsNone(idle["charged_points"])
-        b = self.by["demo_b"]
-        self.assertEqual(b["calls"], 0)
-        self.assertIsNone(b["points"])
-        self.assertIsNone(b["tokens"])
+        self.assertNotIn("demo_b", self.by)
+        self.assertTrue(u["hours_match_calls"])
+
+
+class RecordedUsageTests(unittest.TestCase):
+    def test_usage_and_buckets_are_scoped_to_each_period(self):
+        cutoff = datetime.fromisoformat("2026-12-03T10:00:00+08:00")
+        today = cutoff.replace(hour=0)
+        yesterday = today.replace(day=2)
+
+        def row(cid, calls=0, tokens=None, charge=None):
+            return {
+                "tenant_id": "staff", "client_id": cid, **dict.fromkeys(server.CALL_METRICS, 0),
+                "calls": calls, "succeeded": calls, "imported": int(bool(tokens) and not calls),
+                "input_tokens": 0 if tokens else None, "output_tokens": tokens,
+                "charged": charge, "charged_calls": calls,
+                "token_coverage": {"requests_without_observation": 0, "input_reported": calls,
+                                   "output_reported": calls},
+            }
+
+        current = [row("import", tokens=17), row("charge", charge="0.00000001"), row("zero", charge="0")]
+        earlier = [row("previous", 2, 13, "0.20")]
+        hourly = server.ReportSeries(None, {today: current}, frozenset())
+        daily = server.ReportSeries(None, {yesterday: earlier, today: current}, frozenset())
+        roster = [("idle", "Idle"), ("previous", "Previous"), ("import", "Imported")]
+        reports = server._assemble_reports(cutoff, "staff", "codex", "credits", roster, hourly, daily, 1)
+        for period, report in reports.items():
+            with self.subTest(period=period):
+                users = {u["id"]: u for u in report["users"]}
+                is_today = period == "today"
+                self.assertEqual(set(users), {"import", "charge"} if is_today else {"import", "charge", "previous"})
+                self.assertEqual(users["import"]["name"], "Imported")
+                self.assertEqual(users["charge"]["name"], "charge")
+                self.assertEqual(report["to"], cutoff.isoformat())
+                totals = report["totals"]
+                self.assertEqual(totals["calls"], 0 if is_today else 2)
+                self.assertEqual(totals["tokens"], 17 if is_today else 30)
+                self.assertEqual(totals["billed_amount"], "0.00000001" if is_today else "0.20000001")
+                self.assertIsNone(totals["points"])
+                key = "hours" if is_today else "days"
+                for metric in ("calls", "tokens", "points"):
+                    self.assertTrue(report["consistency"][key + "_sum_equals_" + metric])
+                for user in users.values():
+                    buckets = user[key]
+                    self.assertEqual(sum(b["calls"] or 0 for b in buckets), user["calls"])
+                    self.assertEqual(sum(b["total_tokens"] or 0 for b in buckets), user["tokens"] or 0)
+                    self.assertEqual(sum(Decimal(b["billed_amount"] or 0) for b in buckets),
+                                     Decimal(user["billed_amount"] or 0))
+                if not is_today:
+                    self.assertEqual(users["previous"]["days"][-1]["calls"], 0)
+                    self.assertEqual(sum(day["total_tokens"] or 0 for day in report["days"]), totals["tokens"])
 
 
 class WeekMonthDayMetrics(unittest.TestCase):
@@ -156,11 +204,13 @@ class WeekMonthDayMetrics(unittest.TestCase):
         self.assertEqual(self.week["totals"]["tokens"], self.data["periods"]["week"]["totals"]["tokens"])
         by = {u["id"]: u for u in self.week["users"]}
         src = {u["id"]: u for u in self.data["periods"]["week"]["users"]}
+        self.assertEqual(set(by), set(src))
+        self.assertEqual({u["id"] for u in self.month["users"]}, set(src))
         for cid, u in by.items():
-            rec = src.get(cid)
-            expected_calls = rec["calls"] if rec else 0
-            expected_tokens = rec.get("tokens") if rec else None
-            expected_points = rec.get("points") if rec else None
+            rec = src[cid]
+            expected_calls = rec["calls"]
+            expected_tokens = rec.get("tokens")
+            expected_points = rec.get("points")
             self.assertEqual(u["calls"], expected_calls, cid)
             self.assertEqual(u["tokens"], expected_tokens, cid)
             if expected_points is None:

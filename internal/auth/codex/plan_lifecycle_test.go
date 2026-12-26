@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 func TestPlanRefreshRateLimitDoesNotRevokeTheGrant(t *testing.T) {
@@ -45,7 +46,7 @@ func TestPlanLifecycleKeepsProviderSettingsAcrossRefreshReauthorizationAndRestar
 	f.nonce = authorize.Query().Get("nonce")
 	callback := url.Values{"state": {flow.State}, "code": {"fixture-code"}, "client_id": {"oaiapp_fixture"}}
 	status, err := f.service.CompleteManual(ctx, flow.State, flow.RedirectURI+"?"+callback.Encode())
-	if err != nil || status.PlanProfile != profile || status.State != "deployment_pending" {
+	if err != nil || !status.PlanProfile.Equal(profile) || status.State != "deployment_pending" {
 		t.Fatalf("new record: %+v, %v", status, err)
 	}
 	id := status.RegistrationID
@@ -56,6 +57,7 @@ func TestPlanLifecycleKeepsProviderSettingsAcrossRefreshReauthorizationAndRestar
 	if err != nil {
 		t.Fatal(err)
 	}
+	profile.ModelAliases = []config.OAuthModelAlias{{Name: "fixture", Alias: "writer", ForceMapping: true, DisplayName: "writer"}}
 	profile.Disabled = true
 	if status, err := f.service.UpdateProfile(id, profile); err != nil || status.State != "disabled" {
 		t.Fatalf("disable: %+v, %v", status, err)
@@ -78,14 +80,14 @@ func TestPlanLifecycleKeepsProviderSettingsAcrossRefreshReauthorizationAndRestar
 	f.nonce = authorize.Query().Get("nonce")
 	callback.Set("state", flow.State)
 	status, err = reopened.CompleteManual(ctx, flow.State, flow.RedirectURI+"?"+callback.Encode())
-	if err != nil || status.RegistrationID != id || status.PlanProfile != profile || !status.DeploymentConfirmed {
+	if err != nil || status.RegistrationID != id || !status.PlanProfile.Equal(profile) || !status.DeploymentConfirmed {
 		t.Fatalf("same registration reauthorization: %+v, %v", status, err)
 	}
 	profile.Disabled = false
 	if status, err := reopened.UpdateProfile(id, profile); err != nil || status.State != "ready" {
 		t.Fatalf("resume: %+v, %v", status, err)
 	}
-	if status, err := reopened.Refresh(ctx, id); err != nil || status.PlanProfile != profile || status.State != "ready" {
+	if status, err := reopened.Refresh(ctx, id); err != nil || !status.PlanProfile.Equal(profile) || status.State != "ready" {
 		t.Fatalf("refresh: %+v, %v", status, err)
 	}
 	flow, err = reopened.StartManual(ctx, id)

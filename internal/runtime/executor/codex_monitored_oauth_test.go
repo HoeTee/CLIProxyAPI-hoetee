@@ -120,6 +120,17 @@ func TestMonitoredCodexPendingCycleDoesNotCooldownCredential(t *testing.T) {
 	}
 }
 
+type rotatingCodexExecutor struct {
+	*CodexExecutor
+	refreshes int
+}
+
+func (e *rotatingCodexExecutor) Refresh(_ context.Context, a *coreauth.Auth) (*coreauth.Auth, error) {
+	e.refreshes++
+	a.Metadata["access_token"] = fmt.Sprintf("rotated-%d", e.refreshes)
+	return a, nil
+}
+
 func TestMonitoredCodexFreeOAuthUsesLocalWeek(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprint(stream), func(t *testing.T) {
@@ -161,13 +172,16 @@ plugins:
 			manager := coreauth.NewManager(nil, nil, nil)
 			manager.SetConfig(&cfg)
 			manager.SetRetryConfig(0, 0, 0)
-			manager.RegisterExecutor(NewCodexExecutor(&cfg))
+			rotating := &rotatingCodexExecutor{CodexExecutor: NewCodexExecutor(&cfg)}
+			manager.RegisterExecutor(rotating)
+			manager.SetCredentialRotationHook(helps.NotifyManagedCredentialRotated)
 			if _, err := manager.Register(coreauth.WithSkipPersist(context.Background()), credential); err != nil {
 				t.Fatal(err)
 			}
 			registry.GetGlobalRegistry().RegisterClient(credential.ID, "codex", []*registry.ModelInfo{{ID: "gpt-6-luna"}})
 			t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(credential.ID) })
 			quotaCalls, inferenceCalls := 0, 0
+			rejectPath := ""
 			usage := `{"plan_type":"free","rate_limit":{"allowed":false,"limit_reached":true}}`
 			transport := officialPlanFixtureTransport(func(r *http.Request) (*http.Response, error) {
 				var body, contentType string
@@ -184,6 +198,10 @@ plugins:
 					contentType = "text/event-stream"
 				default:
 					t.Fatalf("unexpected upstream path: %s", r.URL.Path)
+				}
+				if r.URL.Path == rejectPath {
+					rejectPath = ""
+					return &http.Response{StatusCode: 401, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"access_token_expired"}}`))}, nil
 				}
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
@@ -211,16 +229,20 @@ plugins:
 				t.Fatalf("restricted account: quota=%d inference=%d err=%v", quotaCalls, inferenceCalls, err)
 			}
 			clearObservation()
-			usage = `{"rate_limit":{"allowed":true,"primary_window":{"used_percent":91,"limit_window_seconds":18000}}}`
-			if err := run(); err == nil || inferenceCalls != 0 || quotaCalls != 2 {
-				t.Fatalf("protection threshold: quota=%d inference=%d err=%v", quotaCalls, inferenceCalls, err)
+			usage = `{"plan_type":"free","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":91,"limit_window_seconds":18000}}}`
+			if err := run(); err != nil || inferenceCalls != 1 || quotaCalls != 2 {
+				t.Fatalf("allowed account above legacy 90%% percent: quota=%d inference=%d err=%v", quotaCalls, inferenceCalls, err)
+			}
+			view, err := helps.ReadManagedQuotaState("codex", &cfg)
+			if err != nil || !view.Active {
+				t.Fatalf("allowed account at 91%% status must stay active: %+v, %v", view, err)
 			}
 			clearObservation()
 			usage = `{"plan_type":"free","rate_limit":{"allowed":true,"limit_reached":false}}`
-			if err := run(); err != nil || inferenceCalls != 1 || quotaCalls != 3 {
+			if err := run(); err != nil || inferenceCalls != 2 || quotaCalls != 3 {
 				t.Fatalf("verified Free account: quota=%d inference=%d err=%v", quotaCalls, inferenceCalls, err)
 			}
-			view, err := helps.ReadManagedQuotaState("codex", &cfg)
+			view, err = helps.ReadManagedQuotaState("codex", &cfg)
 			if err != nil || !view.Active {
 				t.Fatalf("Free account status: %+v, %v", view, err)
 			}
@@ -228,6 +250,43 @@ plugins:
 			if weekly.Used <= 0 || weekly.ResetAt == nil || weekly.ResetAt.Add(8*time.Hour).Weekday() != time.Monday || weekly.ResetAt.Add(8*time.Hour).Hour() != 0 {
 				t.Fatalf("Free usage did not settle in a local week: %+v", weekly)
 			}
+			// A failed quota poll must not block an immediately rotated credential.
+			clearObservation()
+			rejectPath = "/backend-api/wham/usage"
+			if err := helps.RefreshManagedUpstreamState(ctx, &cfg, "codex", credential); err == nil {
+				t.Fatal("expected 401")
+			}
+			credential.Metadata["access_token"] = "interactive"
+			credential.Metadata["refresh_token"] = "refresh"
+			if _, err := manager.Update(ctx, credential); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(); err != nil || quotaCalls != 5 || inferenceCalls != 3 {
+				t.Fatalf("interactive recovery: quota=%d inference=%d err=%v", quotaCalls, inferenceCalls, err)
+			}
+			rejectPath = "/backend-api/codex/responses"
+			if err := run(); err != nil || quotaCalls != 6 || inferenceCalls != 5 || rotating.refreshes != 1 {
+				t.Fatalf("inference recovery: quota=%d inference=%d refresh=%d err=%v", quotaCalls, inferenceCalls, rotating.refreshes, err)
+			}
+			clearObservation()
+			rejectPath = "/backend-api/wham/usage"
+			if err := run(); err != nil || quotaCalls != 8 || inferenceCalls != 6 || rotating.refreshes != 2 {
+				t.Fatalf("quota recovery: quota=%d inference=%d refresh=%d err=%v", quotaCalls, inferenceCalls, rotating.refreshes, err)
+			}
+			// Background quota checks can observe the 401 before the first request.
+			rejectPath = "/backend-api/wham/usage"
+			current, _ := manager.GetByID(credential.ID)
+			if err := helps.RefreshManagedUpstreamState(ctx, &cfg, "codex", current); err == nil {
+				t.Fatal("expected background rejection")
+			}
+			if err := run(); err != nil || quotaCalls != 10 || inferenceCalls != 7 || rotating.refreshes != 3 {
+				t.Fatalf("background recovery: quota=%d inference=%d refresh=%d err=%v", quotaCalls, inferenceCalls, rotating.refreshes, err)
+			}
+			view, err = helps.ReadManagedQuotaState("codex", &cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			weekly = view.Summary.(map[string]helps.QuotaWindowView)["weekly-credits"]
 			now := time.Now().UTC()
 			upstreamWeek := helps.ManagedUpstreamState{Provider: "codex", AccountID: credential.ID,
 				PoolID: "fixture-free-pool", QuotaScope: "workspace", Source: "https://chatgpt.com/backend-api/wham/usage",
@@ -249,7 +308,7 @@ plugins:
 			if err := helps.CommitManagedUpstreamState(&cfg, "codex", credential, missingWeek); err == nil {
 				t.Fatal("a missing window replaced an established upstream cycle")
 			}
-			if err := run(); err == nil || inferenceCalls != 1 {
+			if err := run(); err == nil || inferenceCalls != 7 {
 				t.Fatalf("missing upstream window did not block dispatch: calls=%d err=%v", inferenceCalls, err)
 			}
 		})
@@ -257,11 +316,12 @@ plugins:
 }
 
 func TestMonitoredCodexOAuthUsesManagedSettlementAcrossReset(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprint(stream), func(t *testing.T) {
-			dir := t.TempDir()
-			var cfg config.Config
-			document := fmt.Sprintf(`clients:
+	for _, renamed := range []bool{false, true} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stream=%t/renamed=%t", stream, renamed), func(t *testing.T) {
+				dir := t.TempDir()
+				var cfg config.Config
+				document := fmt.Sprintf(`clients:
   - id: fixture-user
     api-key: fixture-only
     quotas:
@@ -278,122 +338,138 @@ plugins:
       reservation: '0.001'
       account-protection: {stop-used-percent: 90, state-ttl-seconds: 3600}
 `, filepath.ToSlash(filepath.Join(dir, "credits.ndjson")))
-			if err := yaml.Unmarshal([]byte(document), &cfg); err != nil {
-				t.Fatal(err)
-			}
-			cfg.AuthDir = dir
-			updatedRates := false
-			cfg.OfficialRateSource = func(profile string, base quotameter.Rates) (quotameter.Rates, bool) {
-				if profile != providerrates.CodexBusiness {
-					t.Fatalf("Team credential selected %q", profile)
-				}
-				if !updatedRates {
-					return base, false
-				}
-				base.Version = "fixture-verified-rate-update"
-				base.Catalog = map[string]quotameter.Price{
-					"gpt-6.1-sol:standard": {Input: "100", Cached: "2.5", Output: "250", Divisor: 1_000_000, Multiplier: "1"},
-				}
-				return base, true
-			}
-			helps.SetManagedQuotaPluginLookup(func(string) pluginapi.ClientQuotaPlugin { return nativeQuotaFixture{} })
-			t.Cleanup(func() {
-				helps.SetManagedQuotaPluginLookup(nil)
-				helps.RegisterManagedUpstreamRefresher("codex", nil)
-				if err := helps.CloseManagedQuotaLedgers(); err != nil {
-					t.Error(err)
-				}
-			})
-			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-			start := at.Add(-2 * time.Hour)
-			helps.RegisterManagedUpstreamRefresher("codex", func(context.Context, *config.Config, *coreauth.Auth, config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
-				return helps.ManagedUpstreamState{Provider: "codex", AccountID: "fixture-oauth", PoolID: "fixture-pool", QuotaScope: "workspace", Source: "fixture-usage", WeeklyWindowSeconds: 604800, ObservedAt: at, WeeklyReset: start.Add(7 * 24 * time.Hour), Allowed: true}, nil
-			})
-			a := &coreauth.Auth{ID: "fixture-oauth", Provider: "codex", Metadata: map[string]any{"access_token": "fixture-token", "account_id": "workspace"},
-				Attributes: map[string]string{"plan_type": "self_serve_business_prolite", "header:Authorization": "$X-Override-Authorization", "header:Chatgpt-Account-Id": "$X-Override-Workspace", "header:X-Fixture-Custom": "kept"}}
-			if helps.MonitoredCodexOAuth(&cfg, a) {
-				t.Fatal("import alone authorized managed OAuth")
-			}
-			if err := helps.RefreshManagedUpstreamState(context.Background(), &cfg, "codex", a); err != nil {
-				t.Fatal(err)
-			}
-			calls := 0
-			transport := officialPlanFixtureTransport(func(r *http.Request) (*http.Response, error) {
-				calls++
-				if r.URL.String() != "https://chatgpt.com/backend-api/codex/responses" || r.Header.Get("ChatGPT-Account-ID") != "workspace" || r.Header.Get("Authorization") != "Bearer fixture-token" {
-					t.Fatal("changed OAuth resource or account")
-				}
-				if r.Header.Get("X-Fixture-Custom") != "kept" {
-					t.Fatal("unrelated custom header was removed")
-				}
-				raw, _ := io.ReadAll(r.Body)
-				if gjson.GetBytes(raw, "stream").Bool() != true || gjson.GetBytes(raw, "store").Bool() != false || gjson.GetBytes(raw, "input.0.content").String() != "fixture only" {
-					t.Fatalf("invalid Responses translation: %s", raw)
-				}
-				sse := `data: {"type":"response.completed","response":{"id":"fixture-response","model":"gpt-6.1-sol","status":"completed","output":[{"id":"message-fixture","type":"message","role":"assistant","content":[{"type":"output_text","text":"2"}]}],"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":400},"output_tokens":100,"total_tokens":1100}}}` + "\n\n"
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
-			})
-			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
-			e := NewCodexExecutor(&cfg)
-			raw := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"fixture only"}]}`)
-			opts := coreexecutor.Options{SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: raw, Metadata: map[string]any{coreexecutor.ClientIDMetadataKey: "fixture-user"},
-				Headers: http.Header{"X-Override-Authorization": {"Bearer unrelated-token"}, "X-Override-Workspace": {"unrelated-workspace"}}}
-			run := func() error {
-				if stream {
-					out, err := e.ExecuteStream(ctx, a, coreexecutor.Request{Model: "gpt-6.1-sol", Payload: raw}, opts)
-					if err != nil {
-						return err
-					}
-					for c := range out.Chunks {
-						if c.Err != nil {
-							return c.Err
-						}
-					}
-					return nil
-				}
-				out, err := e.Execute(ctx, a, coreexecutor.Request{Model: "gpt-6.1-sol", Payload: raw}, opts)
-				if err == nil && gjson.GetBytes(out.Payload, "usage.total_tokens").Int() != 1100 {
-					t.Fatalf("token usage omitted: %s", out.Payload)
-				}
-				return err
-			}
-			if err := run(); err != nil {
-				t.Fatal(err)
-			}
-			updatedRates = true
-			beforeReset, err := helps.ReadManagedQuotaState("codex", &cfg)
-			if err != nil || beforeReset.Summary.(map[string]helps.QuotaWindowView)["weekly-credits"].Used.String() != "0.056" {
-				t.Fatalf("publishing a rate changed the settled charge: %+v, %v", beforeReset.Summary, err)
-			}
-			if err := run(); err == nil || calls != 1 {
-				t.Fatal("exhausted period reached upstream")
-			}
-			start = start.Add(time.Hour)
-			for range 2 {
-				at = at.Add(10 * time.Second)
-				if err := helps.RefreshManagedUpstreamState(ctx, &cfg, "codex", a); err != nil {
+				if err := yaml.Unmarshal([]byte(document), &cfg); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if err := run(); err != nil {
-				t.Fatalf("confirmed reset did not restore allocated capacity: %v", err)
-			}
-			if calls != 2 {
-				t.Fatal("reset did not admit exactly one new generation")
-			}
-			view, err := helps.ReadManagedQuotaState("codex", &cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			windows := view.Summary.(map[string]helps.QuotaWindowView)
-			if windows["weekly-credits"].Used.String() != "0.086" || windows["weekly-credits"].Limit.String() != "0.056" {
-				t.Fatalf("new period included old charges or changed budget: %+v", view.Summary)
-			}
-			a.Metadata["account_id"] = "other-workspace"
-			if helps.MonitoredCodexOAuth(&cfg, a) {
-				t.Fatal("workspace switch inherited another account cycle")
-			}
-		})
+				cfg.AuthDir = dir
+				updatedRates := false
+				cfg.OfficialRateSource = func(profile string, base quotameter.Rates) (quotameter.Rates, bool) {
+					if profile != providerrates.CodexBusiness {
+						t.Fatalf("Team credential selected %q", profile)
+					}
+					if !updatedRates {
+						return base, false
+					}
+					base.Version = "fixture-verified-rate-update"
+					base.Catalog = map[string]quotameter.Price{
+						"gpt-6.1-sol:standard": {Input: "100", Cached: "2.5", Output: "250", Divisor: 1_000_000, Multiplier: "1"},
+					}
+					return base, true
+				}
+				helps.SetManagedQuotaPluginLookup(func(string) pluginapi.ClientQuotaPlugin { return nativeQuotaFixture{} })
+				t.Cleanup(func() {
+					helps.SetManagedQuotaPluginLookup(nil)
+					helps.RegisterManagedUpstreamRefresher("codex", nil)
+					if err := helps.CloseManagedQuotaLedgers(); err != nil {
+						t.Error(err)
+					}
+				})
+				at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+				start := at.Add(-2 * time.Hour)
+				helps.RegisterManagedUpstreamRefresher("codex", func(context.Context, *config.Config, *coreauth.Auth, config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+					return helps.ManagedUpstreamState{Provider: "codex", AccountID: "fixture-oauth", PoolID: "fixture-pool", QuotaScope: "workspace", Source: "fixture-usage", WeeklyWindowSeconds: 604800, ObservedAt: at, WeeklyReset: start.Add(7 * 24 * time.Hour), Allowed: true}, nil
+				})
+				a := &coreauth.Auth{ID: "fixture-oauth", Provider: "codex", Metadata: map[string]any{"access_token": "fixture-token", "account_id": "workspace"},
+					Attributes: map[string]string{"plan_type": "self_serve_business_prolite", "header:Authorization": "$X-Override-Authorization", "header:Chatgpt-Account-Id": "$X-Override-Workspace", "header:X-Fixture-Custom": "kept"}}
+				if helps.MonitoredCodexOAuth(&cfg, a) {
+					t.Fatal("import alone authorized managed OAuth")
+				}
+				if err := helps.RefreshManagedUpstreamState(context.Background(), &cfg, "codex", a); err != nil {
+					t.Fatal(err)
+				}
+				requested, resolved := "gpt-6.1-sol", "gpt-6.1-sol"
+				if renamed {
+					a.Prefix = "team"
+					coreauth.SetOAuthModelAliasesAttribute(a, []config.OAuthModelAlias{{Name: resolved, Alias: "writer"}})
+					m := coreauth.NewManager(nil, nil, nil)
+					requested = "team-writer(high)"
+					resolved = m.ResolveExecutionModel(a, requested)
+					if resolved != "gpt-6.1-sol(high)" {
+						t.Fatal(resolved)
+					}
+				}
+				calls := 0
+				transport := officialPlanFixtureTransport(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if r.URL.String() != "https://chatgpt.com/backend-api/codex/responses" || r.Header.Get("ChatGPT-Account-ID") != "workspace" || r.Header.Get("Authorization") != "Bearer fixture-token" {
+						t.Fatal("changed OAuth resource or account")
+					}
+					if r.Header.Get("X-Fixture-Custom") != "kept" {
+						t.Fatal("unrelated custom header was removed")
+					}
+					raw, _ := io.ReadAll(r.Body)
+					if gjson.GetBytes(raw, "model").String() != "gpt-6.1-sol" || renamed && gjson.GetBytes(raw, "reasoning.effort").String() != "high" {
+						t.Errorf("incorrect upstream request %s", raw)
+					}
+					if gjson.GetBytes(raw, "stream").Bool() != true || gjson.GetBytes(raw, "store").Bool() != false || gjson.GetBytes(raw, "input.0.content").String() != "fixture only" {
+						t.Fatalf("invalid Responses translation: %s", raw)
+					}
+					sse := `data: {"type":"response.completed","response":{"id":"fixture-response","model":"gpt-6.1-sol","status":"completed","output":[{"id":"message-fixture","type":"message","role":"assistant","content":[{"type":"output_text","text":"2"}]}],"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":400},"output_tokens":100,"total_tokens":1100}}}` + "\n\n"
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}, nil
+				})
+				ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
+				e := NewCodexExecutor(&cfg)
+				raw := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"fixture only"}]}`)
+				raw = []byte(strings.Replace(string(raw), "gpt-6.1-sol", requested, 1))
+				opts := coreexecutor.Options{SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: raw, Metadata: map[string]any{coreexecutor.ClientIDMetadataKey: "fixture-user", coreexecutor.RequestedModelMetadataKey: requested},
+					Headers: http.Header{"X-Override-Authorization": {"Bearer unrelated-token"}, "X-Override-Workspace": {"unrelated-workspace"}}}
+				run := func() error {
+					if stream {
+						out, err := e.ExecuteStream(ctx, a, coreexecutor.Request{Model: resolved, Payload: raw}, opts)
+						if err != nil {
+							return err
+						}
+						for c := range out.Chunks {
+							if c.Err != nil {
+								return c.Err
+							}
+						}
+						return nil
+					}
+					out, err := e.Execute(ctx, a, coreexecutor.Request{Model: resolved, Payload: raw}, opts)
+					if err == nil && gjson.GetBytes(out.Payload, "usage.total_tokens").Int() != 1100 {
+						t.Fatalf("token usage omitted: %s", out.Payload)
+					}
+					return err
+				}
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+				updatedRates = true
+				beforeReset, err := helps.ReadManagedQuotaState("codex", &cfg)
+				if err != nil || beforeReset.Summary.(map[string]helps.QuotaWindowView)["weekly-credits"].Used.String() != "0.056" {
+					t.Fatalf("publishing a rate changed the settled charge: %+v, %v", beforeReset.Summary, err)
+				}
+				if err := run(); err == nil || calls != 1 {
+					t.Fatal("exhausted period reached upstream")
+				}
+				start = start.Add(time.Hour)
+				for range 2 {
+					at = at.Add(10 * time.Second)
+					if err := helps.RefreshManagedUpstreamState(ctx, &cfg, "codex", a); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := run(); err != nil {
+					t.Fatalf("confirmed reset did not restore allocated capacity: %v", err)
+				}
+				if calls != 2 {
+					t.Fatal("reset did not admit exactly one new generation")
+				}
+				view, err := helps.ReadManagedQuotaState("codex", &cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				windows := view.Summary.(map[string]helps.QuotaWindowView)
+				if windows["weekly-credits"].Used.String() != "0.086" || windows["weekly-credits"].Limit.String() != "0.056" {
+					t.Fatalf("new period included old charges or changed budget: %+v", view.Summary)
+				}
+				a.Metadata["account_id"] = "other-workspace"
+				if helps.MonitoredCodexOAuth(&cfg, a) {
+					t.Fatal("workspace switch inherited another account cycle")
+				}
+			})
+		}
 	}
 }
 
@@ -561,5 +637,15 @@ plugins:
 				}
 			})
 		}
+	}
+}
+
+func TestManagedCodexPermanentRejectionIsNotRefreshable(t *testing.T) {
+	var marker helps.RefreshableOAuthRejection
+	if errors.As(codexOAuthAccessError([]byte(`{"error":{"code":"refresh_token_invalidated"}}`)), &marker) {
+		t.Fatal("invalidated grant retried")
+	}
+	if !errors.As(codexOAuthAccessError([]byte(`{"error":{"code":"access_token_expired"}}`)), &marker) {
+		t.Fatal("expired access token cannot refresh")
 	}
 }

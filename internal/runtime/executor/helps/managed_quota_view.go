@@ -93,9 +93,6 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 	}
 	freeLocalWindow := !automatic && up.verifiedCodexWithoutWeeklyWindow()
 	v.Active = (fresh && up.Allowed) || (localWindow && !freeLocalWindow && !fresh)
-	if provider == "codex" && fresh && up.UsedPercent >= p.AccountProtection.StopUsedPercent {
-		v.Active = false
-	}
 	if !v.Active {
 		v.Reason = "upstream status is unverified, expired or restricted"
 	}
@@ -181,7 +178,9 @@ func ReadManagedQuotaState(provider string, cfg *config.Config) (ManagedQuotaVie
 			continue
 		}
 		for key, g := range windows {
-			includeCharge := key == "limit-cny" || (key == "five-hour-points" && a.BillingAt.After(now.Add(-5*time.Hour))) || (key != "five-hour-points" && a.CycleID == cycle)
+			includeCharge := key == "limit-cny" ||
+				(key == "five-hour-points" && a.BillingAt.After(now.Add(-5*time.Hour)) && (weekStart.IsZero() || a.CycleID == cycle)) ||
+				(key != "five-hour-points" && a.CycleID == cycle)
 			if !includeCharge && a.Reserved == 0 {
 				continue
 			}

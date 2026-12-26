@@ -133,9 +133,12 @@ func (s *Service) registerLiveCodexCatalog(a *coreauth.Auth, excluded []string) 
 	}
 	runtime.mu.Lock()
 	entry := runtime.entryLocked(path)
-	models := applyExcludedModels(codexCatalogModelInfo(entry.snapshot.Models), excluded)
-	models = applyOAuthModelAliasForAuth(cfg, "codex", a.AuthKind(), a.Attributes, models)
-	s.registerResolvedModelsForAuth(a, "codex", applyModelPrefixes(models, a.Prefix, false))
+	catalogModels := codexCatalogModelInfo(entry.snapshot.Models)
+	models, selected := applyCodexSelectedModels(catalogModels, coreauth.SelectedModelsFromAuth(a))
+	if !selected {
+		models = applyExcludedModels(catalogModels, excluded)
+	}
+	s.registerResolvedModelsForAuth(a, "codex", codexPublicModels(cfg, a, models))
 	start := false
 	if token != "" && !entry.scheduled && runtime.ctx.Err() == nil {
 		runtime.discoveryRequested = true
@@ -189,6 +192,74 @@ func codexCatalogModelInfo(models []codex.CatalogModel) []*ModelInfo {
 		modelInfos = append(modelInfos, info)
 	}
 	return modelInfos
+}
+
+// applyCodexSelectedModels filters a Codex model catalog to an explicit per-account
+// allowlist while supporting manually added custom model IDs. Returns (nil, false)
+// when no explicit selection is configured so legacy credentials continue publishing all models.
+func applyCodexSelectedModels(catalog []*ModelInfo, selected []string) ([]*ModelInfo, bool) {
+	selected = coreauth.NormalizeModelSelection(selected)
+	if len(selected) == 0 {
+		return nil, false
+	}
+	byID := make(map[string]*ModelInfo, len(catalog))
+	for _, model := range catalog {
+		if model == nil || strings.TrimSpace(model.ID) == "" {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(model.ID))
+		if _, exists := byID[key]; !exists {
+			byID[key] = model
+		}
+	}
+	out := make([]*ModelInfo, 0, len(selected))
+	for _, id := range selected {
+		if existing, ok := byID[strings.ToLower(id)]; ok {
+			cloned := *existing
+			out = append(out, &cloned)
+			continue
+		}
+		info := registry.LookupStaticModelInfoByChannel(id, "codex")
+		if info == nil {
+			info = &ModelInfo{ID: id, Object: "model", OwnedBy: "openai", Type: "codex"}
+		} else {
+			cloned := *info
+			cloned.ID = id
+			info = &cloned
+		}
+		out = append(out, info)
+	}
+	return out, true
+}
+
+// CodexOAuthCatalogSnapshot returns the cached upstream model catalog for one Codex OAuth credential.
+func (s *Service) CodexOAuthCatalogSnapshot(authID string) ([]codex.CatalogModel, string, time.Time, bool) {
+	if s == nil || s.coreManager == nil || s.codexCatalog == nil || strings.TrimSpace(authID) == "" {
+		return nil, "", time.Time{}, false
+	}
+	cfg := s.catalogConfig()
+	if cfg == nil || cfg.Home.Enabled {
+		return nil, "", time.Time{}, false
+	}
+	auth, ok := s.coreManager.GetByID(authID)
+	if !ok || auth == nil {
+		return nil, "", time.Time{}, false
+	}
+	account, _ := oauthCodexAccount(auth)
+	path := catalogStatePath(cfg, auth.ID, account)
+	if path == "" {
+		return nil, "", time.Time{}, false
+	}
+	s.codexCatalog.mu.Lock()
+	entry := s.codexCatalog.entryLocked(path)
+	snap := entry.snapshot
+	s.codexCatalog.mu.Unlock()
+	if len(snap.Models) == 0 {
+		return nil, snap.Release.Version, snap.FetchedAt, false
+	}
+	models := make([]codex.CatalogModel, len(snap.Models))
+	copy(models, snap.Models)
+	return models, snap.Release.Version, snap.FetchedAt, true
 }
 
 // RefreshCodexOAuthCatalog reloads one account's model catalog, or every active Codex account when authID is empty.
@@ -372,4 +443,8 @@ func (s *Service) fetchAndPublishCodexCatalog(ctx context.Context, cfg *config.C
 		return errors.New("Codex models were refreshed but could not be saved for restart")
 	}
 	return nil
+}
+
+func codexPublicModels(cfg *config.Config, a *coreauth.Auth, models []*ModelInfo) []*ModelInfo {
+	return applyModelPrefixes(applyOAuthModelAliasForAuth(cfg, "codex", a.AuthKind(), a.Attributes, models), a.Prefix, false)
 }

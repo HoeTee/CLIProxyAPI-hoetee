@@ -75,6 +75,22 @@ func (m *Manager) UnregisterExecutor(provider string) {
 	m.mu.Unlock()
 }
 
+// SetCredentialRotationHook runs after replacement credentials are installed.
+func (m *Manager) SetCredentialRotationHook(hook func(*internalconfig.Config, *Auth)) {
+	m.mu.Lock()
+	m.credentialRotated = hook
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyRotationLocked(before, after *Auth) func() {
+	hook := m.credentialRotated
+	if hook == nil || !OAuthTokensRotated(before, after) {
+		return nil
+	}
+	snapshot := after.Clone()
+	return func() { hook(m.runtimeConfigSnapshot(), snapshot) }
+}
+
 // Register inserts a new auth entry into the manager.
 func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	if auth == nil {
@@ -114,8 +130,12 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	auth.RegistrationEpoch = m.authEpochs[auth.ID]
 	auth.Generation = 1
 	authClone := auth.Clone()
+	notify := m.notifyRotationLocked(m.auths[auth.ID], authClone)
 	m.auths[auth.ID] = authClone
 	m.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	if !shouldDeferAPIKeyModelAliasRebuild(ctx) {
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	}
@@ -260,8 +280,12 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 		}
 	}
 	authClone := auth.Clone()
+	notify := m.notifyRotationLocked(m.auths[auth.ID], authClone)
 	m.auths[auth.ID] = authClone
 	m.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 	if !shouldDeferAPIKeyModelAliasRebuild(ctx) {
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	}

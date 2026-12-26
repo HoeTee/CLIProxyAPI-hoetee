@@ -130,6 +130,11 @@ class ScopedUsageTests(unittest.TestCase):
                 self.assertEqual(get("/api/options?provider=new-provider")["tenants"], [])
 
                 for period in server.periods.PERIODS:
+                    imported = get(f"/api/usage?period={period}&provider=new-provider&tenant=ops")
+                    self.assertEqual([(u["id"], u["calls"], u["tokens"]) for u in imported["users"]],
+                                     [("bob", 0, 3)])
+                    empty = get(f"/api/usage?period={period}&provider=deepseek&tenant=union_staff")
+                    self.assertEqual(empty["users"], [])
                     for (tenant, provider), (user, tokens, unit, amount) in fixtures.items():
                         url = f"/api/usage?period={period}&provider={provider}&tenant={tenant}"
                         payload = get(url)
@@ -239,7 +244,7 @@ class ScopedUsageTests(unittest.TestCase):
                 with urlopen(base + "/", timeout=5) as response:
                     html = response.read()
                 self.assertIn(b'id="snapshot">{}</script>', html)
-                self.assertNotIn("陈浩天".encode(), html)
+                self.assertNotIn("何雨玲".encode(), html)
             finally:
                 httpd.shutdown()
                 thread.join(timeout=5)
@@ -316,6 +321,8 @@ class ScopedUsageTests(unittest.TestCase):
             old = server._build_snapshot()
             old_month = old.reports["staff"]["providers"]["codex"]["month"]
             self.assertEqual(old_month["totals"]["calls"], 0)
+            self.assertEqual(old_month["users"], [])
+            self.assertEqual(old.reports["staff"]["providers"]["codex"]["today"]["users"], [])
             now.return_value = later
             latest = server._build_snapshot()
             reports = latest.reports["staff"]["providers"]["codex"]
@@ -347,7 +354,8 @@ class ScopedUsageTests(unittest.TestCase):
             self.assertEqual(current["billed_amount"], "0.0000000")
             self.assertTrue(current["tokens_partial"])
             self.assertTrue(current["points_partial"])
-            self.assertIsNone(users["idle"]["points"])
+            self.assertEqual(set(users), {"alice"})
+            self.assertEqual(users["alice"]["name"], "Alice")
 
     def test_gateway_revision_change_invalidates_cached_tenants(self):
         providers = {"revision": "old", "providers": []}

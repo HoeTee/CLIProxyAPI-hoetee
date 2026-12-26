@@ -298,3 +298,16 @@ func TestApplyModelPrefixes_PreservesMetadataModelID(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialAliasSuppressesChannelForkAndRejectsCollision(t *testing.T) {
+	cfg := &config.Config{OAuthModelAlias: map[string][]config.OAuthModelAlias{"codex": {{Name: "RAW", Alias: "global", Fork: true}}}}
+	attrs := map[string]string{"model_aliases": `[{"name":"raw","alias":"writer"}]`}
+	models := []*ModelInfo{{ID: "raw", Name: "models/raw", DisplayName: "raw"}}
+	out := applyOAuthModelAliasForAuth(cfg, "codex", "oauth", attrs, models)
+	if len(out) != 1 || out[0].ID != "writer" || out[0].Name != "models/writer" || out[0].DisplayName != "writer" || out[0].MetadataModelID != "raw" {
+		t.Fatalf("routes %+v", out)
+	}
+	if got := applyOAuthModelAliasForAuth(cfg, "codex", "oauth", attrs, append(models, &ModelInfo{ID: "WRITER"})); len(got) != 0 {
+		t.Fatalf("ambiguous routes %v", got)
+	}
+}

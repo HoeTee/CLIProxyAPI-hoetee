@@ -28,8 +28,8 @@ class AssembleTests(unittest.TestCase):
             cls.summary, cls.rows, cls.meta["roster"], cls.meta["from"], cls.meta["to"], tenant="union_staff"
         )
 
-    def test_nine_users(self):
-        self.assertEqual(len(self.payload["users"]), 9)
+    def test_only_active_users(self):
+        self.assertCountEqual([u["id"] for u in self.payload["users"]], ["heyuling", "panjiawan", "zhuwanting"])
 
     def test_totals_and_token_formula(self):
         t = self.payload["totals"]
@@ -59,12 +59,15 @@ class AssembleTests(unittest.TestCase):
             self.assertTrue(u["hours"][-1]["in_progress"])
             self.assertFalse(any(h["in_progress"] for h in u["hours"][:-1]))
 
-    def test_no_call_users_unrecorded_not_zero(self):
-        zeros = [u for u in self.payload["users"] if u["calls"] == 0]
-        self.assertEqual(len(zeros), 6)
-        for u in zeros:
-            self.assertIsNone(u["points"])
-            self.assertIsNone(u["tokens"])
+    def test_directory_enriches_names_without_restricting_history(self):
+        roster = [("heyuling", "Current name"), ("idle", "Idle")]
+        report = server.assemble_hours(self.summary, self.rows, roster, self.meta["from"], self.meta["to"],
+                                       tenant="union_staff")
+        names = {u["id"]: u["name"] for u in report["users"]}
+        self.assertEqual(names["heyuling"], "Current name")
+        self.assertEqual(names["panjiawan"], "潘佳莞")
+        self.assertNotIn("idle", names)
+        self.assertEqual(report["totals"], self.payload["totals"])
 
     def test_secret_scan_clean(self):
         os.environ.setdefault("CLIPROXY_MANAGEMENT_KEY", "not-the-real-key-for-scan")

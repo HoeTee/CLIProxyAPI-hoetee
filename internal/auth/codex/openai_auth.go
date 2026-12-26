@@ -329,11 +329,26 @@ func (o *CodexAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken str
 }
 
 func isNonRetryableRefreshErr(err error) bool {
+	return RequiresRelogin(err)
+}
+
+// RequiresRelogin reports permanent OAuth grant failures, not expired access tokens.
+func RequiresRelogin(err error) bool {
 	if err == nil {
 		return false
 	}
 	raw := strings.ToLower(err.Error())
-	return strings.Contains(raw, "refresh_token_reused")
+	for _, marker := range []string{
+		"refresh_token_reused", "refresh_token_invalidated", "invalid_grant", "token_revoked",
+		"refresh_token_expired", "invalid_refresh_token", "session_revoked", "session_expired",
+		"refresh token is required", "refresh token has been invalidated", "session_ended",
+		"refresh token has been revoked", "refresh token has expired", "refresh token has already been used",
+	} {
+		if strings.Contains(raw, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateTokenStorage updates an existing CodexTokenStorage with new token data.

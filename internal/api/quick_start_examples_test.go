@@ -50,7 +50,7 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 		id, filename string
 		runner       func() string
 	}{
-		{"curl", "request.sh", quickStartBashRunner},
+		{"curl", "request.sh", quickStartShellRunner},
 		{"python", "request.py", quickStartPythonRunner},
 		{"typescript", "request.ts", func() string { return quickStartTypeScriptRunner(node) }},
 		{"go", "request.go", func() string { return quickStartFindRunner("go") }},
@@ -123,6 +123,8 @@ func TestQuickStartGeneratedExamples(t *testing.T) {
 					args := []string{lang.filename}
 					if lang.id == "go" {
 						args = append([]string{"run"}, args...)
+					} else if lang.id == "curl" && strings.EqualFold(filepath.Base(runner), "bun.exe") {
+						args = []string{"exec", example}
 					}
 					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
@@ -283,11 +285,20 @@ func quickStartFindRunner(names ...string) string {
 	return ""
 }
 
-func quickStartBashRunner() string {
+func quickStartShellRunner() string {
 	if runtime.GOOS == "windows" {
 		path := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "bash.exe")
-		if _, err := os.Stat(path); err == nil {
+		if err := exec.Command(path, "-c", "exit 0").Run(); err == nil {
 			return path
+		}
+		// Git Bash needs MSYS signal pipes, which restricted Windows hosts may deny.
+		if bun := quickStartFindRunner("bun.exe"); bun != "" {
+			return bun
+		}
+		if shim := quickStartFindRunner("bun.cmd"); shim != "" {
+			if bun := quickStartFindRunner(filepath.Join(filepath.Dir(shim), "node_modules", "bun", "bin", "bun.exe")); bun != "" {
+				return bun
+			}
 		}
 		other := quickStartFindRunner("bash")
 		if strings.HasPrefix(strings.ToLower(other), strings.ToLower(os.Getenv("SystemRoot"))+`\`) {
@@ -331,6 +342,7 @@ const vm = require("node:vm");
 let resources = {};
 let hooks = [];
 let hookIndex = 0;
+const location = {pathname: "/quick-start", search: "", state: null};
 let inventoryState = {
   pending: false,
   error: false,
@@ -339,6 +351,7 @@ let inventoryState = {
       {
         id: "ark-agent-plan",
         name: "Volcengine Ark",
+        unit: "AFP",
         credentials: [
           {
             disabled: false,
@@ -350,7 +363,7 @@ let inventoryState = {
               "ark-doubao-seedream-5.0-flash",
             ],
             model_routes: [
-              {public: "ark-doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings"]},
+              {public: "ark-doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings", "multimodal-embeddings"]},
               {public: "ark-doubao-seed-2.1-pro", upstream: "doubao-seed-2.1-pro", operations: ["chat"]},
               {public: "ark-doubao-seed-tts-2.0", upstream: "doubao-seed-tts-2.0", operations: ["speech"]},
               {public: "ark-doubao-seedance-2.0", upstream: "doubao-seedance-2.0", operations: ["video-generation"]},
@@ -362,13 +375,14 @@ let inventoryState = {
       {
         id: "deepseek",
         name: "DeepSeek",
+        unit: "CNY",
         credentials: [
           {
             disabled: false,
-            models: ["deepseek-chat", "deepseek-reasoner"],
+            models: ["deepseek-chat", "team-writer"],
             model_routes: [
               {public: "deepseek-chat", upstream: "deepseek-chat", operations: ["chat"]},
-              {public: "deepseek-reasoner", upstream: "deepseek-reasoner", operations: ["chat"]},
+              {public: "team-writer", upstream: "deepseek-reasoner", operations: ["chat"]},
             ],
           },
         ],
@@ -384,6 +398,14 @@ const context = vm.createContext({
   window: {location: {origin: "http://127.0.0.1:8317"}, setTimeout: () => {}},
   E9: {page: "page"},
   Yi: "link",
+  dr: () => location,
+  mr: () => (path, {replace, state}) => {
+    assert.equal(path, "/quick-start");
+    assert.equal(replace, true);
+    location.state = state;
+  },
+  quotaProviderURL: vm.runInNewContext(fs.readFileSync("client_quota_panel.js", "utf8") + "\nquotaProviderURL",
+    {URLSearchParams, consoleRegisterRows() {}}),
   panelOverviewPath: "/provider-overview",
   consoleRegister: value => { resources = value; },
   consoleText: (key, params = {}) => (resources["zh-CN"]?.[key] ?? key).replace(/{{(\w+)}}/g, (_, name) => params[name] ?? ""),
@@ -417,6 +439,16 @@ function render() {
 }
 
 // 1. Default Ark render uses <select> (never <datalist>), defaults to Chat model, and groups all 5 modalities.
+const operations = (id, upstream, operations) => [...context.quickStartModelOperations({
+  credentials: [{model_routes: [{public: id, upstream, operations}]}]
+}, id)];
+for (const alias of ["team-tts", "sora-main", "embedding-bot"]) {
+  assert.deepEqual(operations(alias, "writer"), ["chat"]);
+  assert.deepEqual(operations(alias, "sora", ["chat"]), ["chat"]);
+}
+assert.deepEqual(operations("vision", "embedding-vision", ["embeddings"]), ["embeddings"]);
+assert.deepEqual(operations("writer", "voice-tts"), ["speech"]);
+assert.deepEqual([...context.quickStartModelOperations(null, "custom-tts")], ["speech"]);
 let tree = render();
 let nodes = walk(tree);
 assert.equal(nodes.filter(n => n.type === "datalist").length, 0, "PanelQuickStart must not render <datalist>");
@@ -470,6 +502,12 @@ const embedEndpoint = nodes.find(n => n.props?.className === "quick-start-endpoi
 const embedText = JSON.stringify(embedEndpoint);
 assert.ok(embedText.includes("http://127.0.0.1:8317/v1/embeddings"), "embeddings primary endpoint missing");
 assert.ok(embedText.includes("/embeddings/multimodal"), "embeddings multimodal switch hint missing");
+nodes.filter(n => n.type === "select")[2].props.onChange({target: {value: "multimodal-embeddings"}});
+hooks = [];
+nodes = walk(render());
+assert.deepEqual(nodes.filter(n => n.type === "select").map(n => n.props.value),
+  ["ark-agent-plan", "ark-doubao-embedding-vision", "multimodal-embeddings"]);
+assert.ok(nodes.some(n => n.props?.to === "/quota?provider=ark-agent-plan&view=users"));
 
 // 5. Switching to a single-modality provider (DeepSeek) renders flat options with no <optgroup>.
 const providerSelect = nodes.filter(n => n.type === "select")[0];
@@ -480,17 +518,53 @@ const dsModelSelect = nodes.find(n => n.type === "select" && n.props?.id === "qu
 assert.equal(walk(dsModelSelect).filter(n => n.type === "optgroup").length, 0, "Single-modality provider should render flat options");
 assert.deepEqual(walk(dsModelSelect).filter(n => n.type === "option").map(n => n.props.value), [
   "deepseek-chat",
-  "deepseek-reasoner",
+  "team-writer",
   "__custom__",
 ]);
-
-// 6. When inventory fails or has no models, PanelQuickStart falls back to a direct text <input>.
+const quota = nodes.find(n => n.props?.to === "/quota?provider=deepseek&view=users");
+assert.ok(quota && JSON.stringify(quota).includes("DeepSeek"), "Name the selected provider on the allocation step");
+dsModelSelect.props.onChange({target: {value: "team-writer"}});
 hooks = [];
-inventoryState = {pending: false, error: true, data: null};
+nodes = walk(render());
+assert.deepEqual(nodes.filter(n => n.type === "select").map(n => n.props.value), ["deepseek", "team-writer"]);
+assert.ok(!JSON.stringify(nodes).includes("deepseek-reasoner"),"Quick Start exposed the private upstream");
+nodes.find(n => n.props?.type === "url").props.onChange({target: {value: "https://private.test/v1"}});
+nodes.find(n => n.props?.id === "quick-start-model-select").props.onChange({target: {value: "__custom__"}});
+walk(render()).find(n => n.props?.id === "quick-start-custom-model").props.onChange({target: {value: "private-embedding-vision"}});
+walk(render()).filter(n => n.type === "select")[2].props.onChange({target: {value: "multimodal-embeddings"}});
+assert.ok(JSON.stringify(render()).includes("/v1/embeddings/multimodal"));
+assert.ok(!JSON.stringify(location).includes("private"), "Do not retain free-form model IDs or addresses in history");
+
+// 6. Directory failure allows retry and a manually entered example. No blank provider selector.
+hooks = [];
+let retries = 0;
+inventoryState = {pending: false, error: true, data: null, refresh: () => retries++};
 tree = render();
 nodes = walk(tree);
-assert.equal(nodes.find(n => n.type === "select" && n.props?.id === "quick-start-model-select"), undefined);
-assert.ok(nodes.some(n => n.type === "input" && n.props?.type !== "url" && n.props?.type !== "checkbox"), "Fallback text input must appear when models list is empty");
+assert.equal(nodes.some(n => n.type === "select" || n.props?.to === "/ai-providers"), false);
+nodes.find(n => n.type === "button" && n.props.children.includes("重试")).props.onClick();
+assert.equal(retries, 1);
+nodes.find(n => n.type === "input" && !n.props.type).props.onChange({target: {value: "manual-chat"}});
+assert.ok(walk(render()).some(n => n.type === "pre" && JSON.stringify(n).includes("manual-chat")));
+
+// 7. Loading, new installations, inactive OAuth connections and unmetered providers have distinct actions.
+function directory(providers, pending = false) {
+  hooks = [];
+  inventoryState = {pending, data: pending ? null : {providers}};
+  const view = walk(render());
+  return view.filter(n => n.type === "link").map(n => n.props.to);
+}
+assert.deepEqual(directory([], true), []);
+assert.deepEqual(directory(null), []);
+assert.ok(walk(render()).some(n => n.type === "button" && n.props.children.includes("重试")));
+assert.deepEqual(directory([]), ["/oauth", "/ai-providers"]);
+assert.equal(walk(render()).some(n => n.type === "select"), false);
+const oauth = {id: "oauth-team", name: "Team", credentials: [{kind: "oauth", disabled: true, models: ["disabled"]}]};
+assert.deepEqual(directory([oauth]), ["/auth-files"]);
+const custom = {id: "custom", name: "Custom", unit: "", credentials: [{models: ["ready"]}]};
+assert.ok(!directory([oauth, custom]).some(path => path.startsWith("/quota")));
+assert.equal(walk(render()).find(n => n.type === "select").props.value, "custom");
+assert.ok(walk(render()).some(n => n.type === "pre" && JSON.stringify(n).includes("ready")));
 `
 	if output, errRun := exec.Command(node, "-e", script).CombinedOutput(); errRun != nil {
 		t.Fatalf("Quick Start selector & endpoint UI test failed: %v\n%s", errRun, output)
@@ -512,6 +586,7 @@ let hooks = [];
 let hookIndex = 0;
 let effectCleanups = [];
 let refreshCalls = 0;
+const location = {pathname: "/quick-start", search: "", state: null};
 const listeners = new Map();
 
 let inventoryState = {
@@ -590,6 +665,10 @@ const context = vm.createContext({
   window: windowObj,
   E9: {page: "page"},
   Yi: "link",
+  dr: () => location,
+  mr: () => (path, {state}) => { location.state = state; },
+  quotaProviderURL: vm.runInNewContext(fs.readFileSync("client_quota_panel.js", "utf8") + "\nquotaProviderURL",
+    {URLSearchParams, consoleRegisterRows() {}}),
   panelOverviewPath: "/provider-overview",
   consoleRegister: value => { resources = value; },
   consoleText: (key, params = {}) => (resources["zh-CN"]?.[key] ?? key).replace(/{{(\w+)}}/g, (_, name) => params[name] ?? ""),
@@ -673,6 +752,25 @@ assert.equal(walk(unregNotice).some(n => n.type === "link" && String(n.props?.to
   "Generic not_registered notice should not link to /quota official rates");
 assert.ok(walk(unregNotice).some(n => n.type === "link" && n.props?.to === "/ai-providers"), "Expected /ai-providers link");
 assert.equal(walk(unregNotice).some(n => n.type === "details"), false, "Should not render <details> when <= 5 models");
+assert.ok(!nodes.some(n => n.props?.to?.startsWith("/quota")), "Do not suggest allocations when no model is registered");
+
+// 6. The default and two custom GLM registrations share a protocol but have distinct rates and quotas.
+const registrations = inventoryState.data.providers;
+registrations[0].unit = "points";
+for (const id of ["openai-compatible-customglm", "openai-compatible-team&glm"]) {
+  registrations.push({...registrations[0], id, name: id});
+}
+for (const row of registrations.filter(row => row.protocol === "glm-coding-plan")) {
+  walk(render()).find(n => n.type === "select").props.onChange({target: {value: row.id}});
+  const links = walk(render()).map(n => n.props.to).filter(Boolean);
+  const target = "/quota?provider=" + encodeURIComponent(row.id);
+  assert.ok(links.includes(target), row.id);
+  assert.ok(links.includes(target + "&view=users"), row.id);
+}
+const unavailable = registrations.at(-1);
+unavailable.credentials = [];
+const ratesOnly = walk(render()).map(n => n.props.to).filter(path => path?.startsWith("/quota"));
+assert.deepEqual(ratesOnly, ["/quota?provider=" + encodeURIComponent(unavailable.id)]);
 `
 	if output, errRun := exec.Command(node, "-e", script).CombinedOutput(); errRun != nil {
 		t.Fatalf("Quick Start unavailable models & refresh UI test failed: %v\n%s", errRun, output)

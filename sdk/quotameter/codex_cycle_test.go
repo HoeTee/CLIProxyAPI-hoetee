@@ -212,3 +212,116 @@ func TestCodexCycleAdmissionAndTransitionHaveOneDurableOrder(t *testing.T) {
 		t.Fatalf("admission raced cycle selection: %s want %s", attempt.CycleID, expected)
 	}
 }
+
+func TestCodexCycleProvisionalRolloverAnchorsInPlaceWithoutForgivingUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+
+	oldStart := time.Date(2026, 12, 3, 8, 20, 26, 0, time.UTC)
+	oldEnd := oldStart.Add(7 * 24 * time.Hour)
+	if _, err := j.ConfirmCodexCycle("account", "pool", "workspace", oldStart, oldEnd, oldStart.Add(time.Minute), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	p := testPolicy(t, oldEnd.Add(time.Minute))
+	p.Provider, p.Unit, p.FiveHour, p.ClientFiveHour = "codex", "credits", 0, 0
+	p.Rates.Provider = "codex"
+	p.Weekly, p.ClientWeekly, p.Reserve = amount(t, "0.625"), amount(t, "0.625"), amount(t, "0.001")
+
+	// Before provisional confirmation, admission past oldEnd is blocked.
+	if err := j.Admit(AttemptSnapshot{AttemptID: "blocked", ExecutionID: "b", ClientID: "client", Policy: p}, oldEnd.Add(time.Minute)); err == nil {
+		t.Fatal("expired cycle admitted request before provisional confirmation")
+	}
+
+	// Post-expiry floating window opens a provisional cycle and immediately unblocks admission.
+	provStart := oldEnd.Add(time.Minute)
+	prov, err := j.ConfirmCodexCycleWithState("account", "pool", "workspace", provStart, provStart.Add(7*24*time.Hour), provStart, time.Time{}, true)
+	if err != nil || !prov.Provisional || prov.ID == oldStart.Format(time.RFC3339) {
+		t.Fatalf("provisional cycle = %+v err=%v", prov, err)
+	}
+	seqAfterProv := j.Sequence()
+
+	// Another floating observation while still idle inside the provisional cycle must not churn the ledger.
+	idleAt := provStart.Add(10 * time.Second)
+	idle, err := j.ConfirmCodexCycleWithState("account", "pool", "workspace", idleAt, idleAt.Add(7*24*time.Hour), idleAt, time.Time{}, true)
+	if err != nil || idle.ID != prov.ID || j.Sequence() != seqAfterProv {
+		t.Fatalf("idle floating poll churned provisional cycle: %+v seq=%d want=%d err=%v", idle, j.Sequence(), seqAfterProv, err)
+	}
+
+	// First request runs inside the provisional cycle and consumes the full 0.625 weekly limit.
+	firstAt := provStart.Add(15 * time.Minute)
+	p.Rates.DispatchAt = firstAt
+	if err := p.Rates.Freeze(); err != nil {
+		t.Fatal(err)
+	}
+	admit(t, j, "first-call", p, firstAt)
+	if err := j.Settle("first-call", Usage{Input: count(0), Cached: count(0), Output: count(2500), Complete: true, ToolsComplete: true, Model: "gpt-6.2-sol", Mode: "cumulative", EventID: "bill", Revision: 1}, firstAt); err != nil {
+		t.Fatal(err)
+	}
+
+	// OpenAI anchors its real 7-day window to firstAt; anchoring must update Start/End while keeping Cycle.ID.
+	anchored, err := j.ConfirmCodexCycleWithState("account", "pool", "workspace", firstAt, firstAt.Add(7*24*time.Hour), firstAt.Add(20*time.Second), time.Time{}, false)
+	if err != nil || anchored.Provisional || anchored.ID != prov.ID || !anchored.Start.Equal(firstAt) || !anchored.End.Equal(firstAt.Add(7*24*time.Hour)) {
+		t.Fatalf("anchored cycle = %+v err=%v", anchored, err)
+	}
+
+	// Reopen ledger and verify first-call liability is still enforced in the anchored cycle.
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := j.CodexCycle("account", "pool")
+	if !ok || got.Provisional || got.ID != prov.ID || !got.End.Equal(firstAt.Add(7*24*time.Hour)) {
+		t.Fatalf("reopened anchored cycle = %+v ok=%v", got, ok)
+	}
+	if err := j.Admit(AttemptSnapshot{AttemptID: "second-call", ExecutionID: "s", ClientID: "client", Policy: p}, firstAt.Add(30*time.Second)); err == nil {
+		t.Fatal("anchoring provisional cycle forgave first-call weekly usage")
+	}
+
+	// An unexpired anchored cycle must reject a provisional replacement.
+	if _, err := j.ConfirmCodexCycleWithState("account", "pool", "workspace", firstAt.Add(time.Hour), firstAt.Add(7*24*time.Hour+time.Hour), firstAt.Add(time.Hour), time.Time{}, true); err == nil {
+		t.Fatal("provisional cycle replaced an active anchored cycle")
+	}
+}
+
+func TestCodexCycleProvisionalAnchoringPreservesIDWhenConfirmedAfterOldEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+
+	provStart := time.Date(2026, 12, 10, 8, 20, 30, 0, time.UTC)
+	provEnd := provStart.Add(7 * 24 * time.Hour)
+	prov, err := j.ConfirmCodexCycleWithState("account", "pool", "workspace", provStart, provEnd, provStart, time.Time{}, true)
+	if err != nil || !prov.Provisional {
+		t.Fatalf("provisional init = %+v err=%v", prov, err)
+	}
+
+	// Survive restart while provisional.
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, ok := j.CodexCycle("account", "pool")
+	if !ok || !reloaded.Provisional || reloaded.ID != prov.ID {
+		t.Fatalf("provisional state lost across restart: %+v ok=%v", reloaded, ok)
+	}
+
+	// Request admitted 2s before provEnd; confirmation lands 10s later (after provEnd).
+	lateReq := provEnd.Add(-2 * time.Second)
+	anchored, err := j.ConfirmCodexCycleWithState("account", "pool", "workspace", lateReq, lateReq.Add(7*24*time.Hour), provEnd.Add(10*time.Second), time.Time{}, false)
+	if err != nil || anchored.Provisional || anchored.ID != prov.ID || !anchored.Start.Equal(lateReq) {
+		t.Fatalf("anchoring after old.End dropped provisional ID: got %+v want ID=%s err=%v", anchored, prov.ID, err)
+	}
+}

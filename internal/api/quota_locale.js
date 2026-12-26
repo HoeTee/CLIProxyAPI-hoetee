@@ -1,4 +1,9 @@
 consoleRegisterRows({
+  "oauth.aliasLabel": ["Custom model name", "自定义模型名称", "自訂模型名稱", "Своё имя модели"],
+  "oauth.aliasPlaceholder": ["Optional, e.g. writer", "可选，例如 writer", "選填，例如 writer", "Необязательно, например writer"],
+  "oauth.aliasHint": ["Clients use the public ID shown below. Clear the name to restore the default routing rules.", "客户端使用下方的公开 ID。清空名称可恢复默认路由规则。", "用戶端使用下方的公開 ID。清空名稱可還原預設路由規則。", "Клиенты используют указанный ниже публичный ID. Очистите имя, чтобы вернуть стандартные правила маршрутизации."],
+  "oauth.aliasInvalid": ["Choose a different name without spaces or commas.", "请输入与上游 ID 不同且不含空格或逗号的名称。", "請輸入與上游 ID 不同且不含空格或逗號的名稱。", "Введите другое имя без пробелов и запятых."],
+  "oauth.aliasDuplicate": ["Use a unique public name for each model.", "每个模型的公开名称必须唯一。", "每個模型的公開名稱必須唯一。", "Задайте уникальное публичное имя для каждой модели."],
   "oauth.globalRules": ["OAuth shared model rules", "OAuth 共享模型规则", "OAuth 共用模型規則", "Общие правила моделей OAuth"],
   "oauth.globalRulesHelp": ["Aliases and exclusions here apply to all OAuth credentials in the selected channel.", "此处的别名和排除规则应用于所选渠道中的全部 OAuth 凭证。", "此處的別名和排除規則套用至所選管道中的所有 OAuth 憑證。", "Псевдонимы и исключения действуют для всех учётных данных OAuth выбранного канала."],
   "oauth.quotaNotAvailable": ["Local quota allocation is unavailable for this protocol.", "此协议暂不支持本地额度分配。", "此協議暫不支援本機額度分配。", "Для этого протокола локальные квоты недоступны."],
@@ -14,6 +19,9 @@ consoleRegisterRows({
   "oauth.configuredProvider": ["Configured", "已配置", "已設定", "Настроен"],
   "oauth.needsProviderSetup": ["Credential saved · complete provider settings", "凭证已保存 · 待完成提供商设置", "憑證已儲存 · 待完成供應商設定", "Учётные данные сохранены · завершите настройку поставщика"],
   "oauth.completeSetup": ["Complete setup", "完成设置", "完成設定", "Завершить настройку"],
+  "oauth.refreshed": ["Credential refreshed.", "凭证已刷新。", "憑證已更新。", "Учётные данные обновлены."],
+  "oauth.unchanged": ["The credential is unchanged.", "凭证未变化。", "憑證未變更。", "Учётные данные не изменились."],
+  "oauth.refreshFailed": ["Credential refresh failed. {{reason}}", "凭证刷新失败。{{reason}}", "憑證更新失敗。{{reason}}", "Не удалось обновить учётные данные. {{reason}}"],
   "oauth.reauthorize": ["Reauthorize", "重新认证", "重新認證", "Повторная авторизация"],
   "oauth.savedProviders": ["Connected OAuth providers", "已接入的 OAuth 提供商", "已接入的 OAuth 供應商", "Подключённые поставщики OAuth"],
   "oauth.noSavedProviders": ["No OAuth credentials are saved yet. Name a provider below and start authorization.", "尚未保存 OAuth 凭证。请在下方填写提供商名称并开始授权。", "尚未儲存 OAuth 憑證。請在下方填寫供應商名稱並開始授權。", "Учётных данных OAuth пока нет. Задайте имя ниже и начните авторизацию."],
@@ -40,7 +48,7 @@ consoleRegisterRows({
   "quota.codexOtherWindowBlocked": ["Another official limit window is {{percent}}% used. The upstream still restricts requests even when weekly quota remains; local Credits cannot restore upstream capacity.", "其他官方限额窗口已用 {{percent}}%；即使周额度仍有剩余，官方仍限制调用，本地 Credits 不会恢复上游额度。", "其他官方限額視窗已用 {{percent}}%；即使週額度仍有剩餘，官方仍限制呼叫，本機 Credits 不會恢復上游額度。", "Другое окно официального лимита использовано на {{percent}}%. Остаток недельной квоты не снимает ограничение; локальные Credits не восстанавливают квоту поставщика."],
   "quota.codexPlanConnections": ["Codex connections", "Codex 连接", "Codex 連線", "Подключения Codex"],
   "quota.codexConnectionPending": ["The connection is saved but is not ready for requests. Open connection settings to complete the remaining setup, then select it when configuring quota budgets and user allocations.", "连接已保存，但尚未就绪。请打开连接设置完成剩余配置，再选择该连接设置额度预算与用户分配。", "連線已儲存，但尚未就緒。請開啟連線設定完成其餘設定，再選擇該連線設定額度預算與使用者分配。", "Подключение сохранено, но ещё не готово к запросам. Завершите настройку подключения, затем выберите его для настройки бюджета и квот пользователей."],
-  "quota.bulkClose": ["Close bulk editor", "收起批量编辑", "收合批次編輯", "Закрыть массовое редактирование"],
+
   "quota.weekly_limit_credits": [
     "Weekly limit (Credits)",
     "每周上限（Credits）",
@@ -887,47 +895,15 @@ consoleRegisterRows({
     "選擇 {{name}}",
     "Выбрать {{name}}"
   ],
-  "quota.selectPage": [
-    "Select this page",
-    "选择本页",
-    "選擇本頁",
-    "Выбрать текущую страницу"
-  ],
-  "quota.selectMatching": [
-    "Select all matching ({{count}})",
-    "选择全部匹配用户（{{count}}）",
-    "選擇全部匹配使用者（{{count}}）",
-    "Выбрать всех найденных ({{count}})"
-  ],
-  "quota.clearSelection": [
-    "Clear selection",
-    "取消选择",
-    "取消選擇",
-    "Снять выбор"
-  ],
-  "quota.includeDisabled": [
-    "Include disabled users in bulk selection",
-    "批量选择包含停用用户",
-    "批量選擇包含停用使用者",
-    "Включить отключённых пользователей"
-  ],
-  "quota.selectionCount": [
-    "{{count}} selected",
-    "已选择 {{count}} 位用户",
-    "已選擇 {{count}} 位使用者",
-    "Выбрано {{count}}"
-  ],
+  "selection.selectAll": ["Select all", "选择全部", "選擇全部", "Выбрать все"],
+  "selection.deselectAll": ["Deselect all", "取消全选", "取消全選", "Снять выбор"],
+  "selection.count": ["{{count}} / {{total}} selected", "已选 {{count}} / {{total}}", "已選 {{count}} / {{total}}", "Выбрано {{count}} из {{total}}"],
+  "quota.includeDisabled": ["Include disabled users", "包含停用用户", "包含停用使用者", "Включить отключённых пользователей"],
   "quota.bulkTitle": [
     "Bulk quota allocation",
     "批量额度分配",
     "批量額度分配",
     "Массовое распределение квот"
-  ],
-  "quota.bulkSelectFirst": [
-    "Select users below. Users need access to this provider to be included.",
-    "请在下方选择要分配额度的用户。用户需要有此供应商的访问权限。",
-    "請在下方選擇要分配額度的使用者。使用者需要有此供應商的存取權限。",
-    "Выберите пользователей ниже. Для распределения им нужен доступ к этому поставщику."
   ],
   "quota.bulkHelp": [
     "Choose the limits to edit. Equal division replaces the selected users’ allocation with the entered total.",
@@ -941,6 +917,39 @@ consoleRegisterRows({
     "分配方式",
     "Способ распределения"
   ],
+  "quota.bulkRecipients": ["{{total}} selected · {{count}} included · {{skipped}} skipped", "原选 {{total}} 人 · 参与分配 {{count}} 人 · 跳过 {{skipped}} 人", "原選 {{total}} 人 · 參與分配 {{count}} 人 · 略過 {{skipped}} 人", "Выбрано {{total}} · получат квоту {{count}} · пропущено {{skipped}}"],
+  "quota.bulkNobody": ["No eligible users. Review provider access or include disabled users in the list.", "没有可分配的用户。请检查供应商权限，或在列表勾选「包含停用用户」。", "沒有可分配的使用者。請檢查供應商權限，或在清單勾選「包含停用使用者」。", "Некому выдать квоту. Проверьте доступ или включите отключённых пользователей в списке."],
+  "quota.bulkMissing": ["Outside this list", "不在当前名单", "不在目前名單", "Вне текущего списка"],
+  "quota.preallocateRestricted": ["This user has no access to {{provider}}. Saving a quota does not grant access.", "用户没有 {{provider}} 权限。可以预设额度，保存后仍需单独授权。", "使用者沒有 {{provider}} 權限。可以預設額度，儲存後仍需另行授權。", "У пользователя нет доступа к {{provider}}. Назначение квоты не даёт доступа."],
+  "quota.preallocateDisabled": ["This user is disabled. Saving a quota will leave the account disabled.", "用户已停用，保存额度后仍需单独启用。", "使用者已停用，儲存額度後仍需另行啟用。", "Пользователь отключён. Сохранение квоты не активирует его."],
+  "quota.incomplete": ["Incomplete allocation", "分配不完整", "分配不完整", "Неполное распределение"],
+  "quota.glmBothRequired": ["GLM blocks requests unless both the 5-hour and weekly limits are greater than zero.", "GLM 的 5 小时和每周额度都必须大于 0，否则请求会被阻止。", "GLM 的 5 小時和每週額度都必須大於 0，否則請求會被阻擋。", "Для запросов GLM оба лимита, на 5 часов и на неделю, должны быть больше нуля."],
+  "quota.clearSelection": ["Clear selection", "清除带入名单", "清除帶入名單", "Снять выделение"],
+  "quota.noSharedCeiling": ["No shared ceiling", "未设置共享上限", "未設定共用上限", "Общий лимит не задан"],
+  "quota.usageUnavailable": ["Usage unavailable", "用量暂不可用", "用量暫時無法取得", "Данные об использовании недоступны"],
+  "quota.arkBlocked": ["Calls blocked", "调用已被阻止", "呼叫已被阻擋", "Вызовы заблокированы"],
+  "quota.arkBlockedHelp": ["Without IAM credentials, Ark cannot verify upstream quota. The saved deny policy blocks calls. Allow local allocations or configure IAM.", "未配置 IAM 凭证，无法核验上游额度。当前阻止策略会拦截调用。请改为按本地分配放行，或配置 IAM 凭证。", "未設定 IAM 憑證，無法驗證上游額度。目前的拒絕策略會阻擋呼叫。請改為依本機分配放行，或設定 IAM 憑證。", "Без ключей IAM нельзя проверить квоту Ark. Политика deny блокирует вызовы. Разрешите вызовы по локальным лимитам или настройте IAM."],
+  "quota.allowLocal": ["Allow under local allocations", "改为按本地分配放行", "改為依本機分配放行", "Разрешить по локальным лимитам"],
+  "quota.configureIAM": ["Configure IAM credentials", "配置 IAM 凭证", "設定 IAM 憑證", "Настроить ключи IAM"],
+  "quota.saveIAM": ["Save IAM credentials", "保存 IAM 凭证", "儲存 IAM 憑證", "Сохранить ключи IAM"],
+  "quota.arkModelRequired": ["Select a model or enter a model ID.", "请选择模型或填写模型 ID。", "請選擇模型或輸入模型 ID。", "Выберите модель или введите её идентификатор."],
+  "quota.catalogNetwork": ["Network error fetching /models", "拉取 /models 时发生网络错误", "取得 /models 時發生網路錯誤", "Ошибка сети при запросе /models"],
+  "quota.catalogQuota": ["Quota or rate limit reached for /models", "/models 额度不足或请求受限流", "/models 額度不足或請求頻率受限", "Исчерпана квота или превышена частота запросов /models"],
+  "quota.catalogAuth": ["Authorization failed for /models", "/models 鉴权失败", "/models 驗證失敗", "Отказ в авторизации для /models"],
+  "quota.catalogRestricted": ["Access to /models is restricted", "/models 目录访问受限", "/models 目錄存取受限", "Доступ к каталогу /models ограничен"],
+  "quota.catalogInvalid": ["Invalid /models response", "/models 返回格式无效", "/models 回應格式無效", "Некорректный ответ /models"],
+  "quota.catalogEmpty": ["No models returned by /models", "/models 未返回模型", "/models 未傳回模型", "Запрос /models не вернул моделей"],
+  "quota.catalogFailed": ["Upstream /models request failed", "上游 /models 请求失败", "上游 /models 請求失敗", "Ошибка запроса /models"],
+  "quota.catalogOfficial": ["Loaded {{count}} verified official Ark models", "已拉取 {{count}} 个官方已核验 Ark 模型", "已取得 {{count}} 個官方已驗證的 Ark 模型", "Загружено проверенных официальных моделей Ark — {{count}}"],
+  "quota.catalogBuiltin": ["Showing built-in Ark suggestions", "已显示内置 Ark 模型建议", "已顯示內建 Ark 模型建議", "Показаны встроенные рекомендации Ark"],
+  "quota.draftChanged": ["Quota settings changed while you were editing.", "编辑期间额度配置有更新，已保留你的输入。", "編輯期間額度設定有更新，已保留你的輸入。", "Во время редактирования настройки квоты изменились. Введённые данные сохранены в форме."],
+  "quota.draftLatest": ["Currently saved · {{latest}}", "当前已保存 · {{latest}}", "目前已儲存 · {{latest}}", "Сейчас сохранено · {{latest}}"],
+  "quota.draftKeep": ["Keep my edits", "保留我的修改", "保留我的修改", "Оставить мои изменения"],
+  "quota.draftReload": ["Load saved values", "改用已保存的值", "改用已儲存的值", "Загрузить сохранённые значения"],
+  "users.unsavedQuota": ["Save your changes before adjusting the {{provider}} quota?", "调整 {{provider}} 额度前，先保存修改吗？", "調整 {{provider}} 額度前，先儲存修改嗎？", "Сохранить изменения пользователя перед настройкой квоты {{provider}}?"],
+  "users.saveAndQuota": ["Save and continue", "保存后继续", "儲存後繼續", "Сохранить и продолжить"],
+  "users.discardAndQuota": ["Discard and continue", "放弃修改并继续", "放棄修改並繼續", "Отменить изменения и продолжить"],
+  "users.keepEditing": ["Keep editing", "继续编辑", "繼續編輯", "Продолжить редактирование"],
   "quota.bulkSame": [
     "Set the same amount per user",
     "每人设置相同额度",

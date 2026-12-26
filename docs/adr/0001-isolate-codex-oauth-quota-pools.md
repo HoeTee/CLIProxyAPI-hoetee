@@ -21,6 +21,8 @@ Keep the provider name and optional public model prefix editable. Validate names
 
 Publish the billing `unit` on the existing provider overview. Resolve it with the same gateway rule used for settlement. The usage board selects the configured unit for each provider and displays the corresponding settled charges. A provider rename does not change its unit or combine its balance with other pools.
 
+Dashboard, Quick Start and user management open rates and quotas with the registered provider ID. Quick Start carries the selected catalog provider, model and operation in the current history entry. It keeps typed addresses and manual model IDs local to the form. An empty directory offers OAuth and API upstream setup.
+
 ## Consequences
 
 Personal and Business connections can run side by side even when their labels show the same email. Renaming a provider preserves its budget and accounting history. Changing its prefix can change the public model IDs clients use.

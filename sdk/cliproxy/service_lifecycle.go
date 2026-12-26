@@ -129,6 +129,7 @@ func (s *Service) Run(ctx context.Context) error {
 	serverOptions = append(serverOptions, api.WithGLMRateStore(s.glmRateStore))
 	s.server = api.NewServer(s.cfg, s.coreManager, s.accessManager, s.configPath, serverOptions...)
 	s.server.SetCodexCatalogRefreshHook(s.RefreshCodexOAuthCatalog)
+	s.server.SetCodexCatalogLookupHook(s.CodexOAuthCatalogSnapshot)
 	s.configurePlanConnections(ctx)
 	s.syncPluginRuntimeConfig(ctx)
 	s.startCodexQuotaMonitor(ctx)

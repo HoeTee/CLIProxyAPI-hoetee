@@ -189,7 +189,26 @@ func resolveManagedCycle(cfg *config.Config, provider string, p config.ProviderQ
 		// Bind the local phase without replacing a different persisted cycle.
 		return bindings.ResolveCycleAnchor(provider, p.AccountID, p.PoolID, time.Time{}, p.WeeklyAnchor.Add(7*24*time.Hour))
 	}
+	if provider == "glm-coding-plan" {
+		return bindings.ResolveUpstreamCycleAnchor(provider, p.AccountID, p.PoolID, p.WeeklyAnchor, up.WeeklyReset, up.ObservedAt)
+	}
 	return bindings.ResolveCycleAnchor(provider, p.AccountID, p.PoolID, p.WeeklyAnchor, up.WeeklyReset)
+}
+
+// ValidateManagedUpstreamCycle validates a verified upstream weekly reset against
+// any persisted cycle binding without mutating the binding journal.
+func ValidateManagedUpstreamCycle(cfg *config.Config, provider string, p config.ProviderQuotaPolicy, up ManagedUpstreamState) (time.Time, error) {
+	if provider != "glm-coding-plan" {
+		return p.WeeklyAnchor, nil
+	}
+	if cfg == nil || strings.TrimSpace(cfg.AuthDir) == "" {
+		return time.Time{}, errors.New("auth-dir is required for managed quota cycle validation")
+	}
+	bindings, err := managedJournal(managedBindingPath(cfg, p))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return bindings.ValidateUpstreamCycleAnchor(provider, p.AccountID, p.PoolID, p.WeeklyAnchor, up.WeeklyReset, up.ObservedAt)
 }
 
 func managedBindingPath(cfg *config.Config, p config.ProviderQuotaPolicy) string {

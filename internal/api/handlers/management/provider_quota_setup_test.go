@@ -55,7 +55,10 @@ func quotaSetupFixture(t *testing.T) (*Handler, *gin.Engine, string, time.Time) 
 			Source: "isolated-test-adapter", ObservedAt: time.Now().UTC(), WeeklyReset: reset, Allowed: true,
 			FiveHourCapacity: &five, WeeklyCapacity: &weekly}, nil
 	})
-	t.Cleanup(func() { helps.RegisterManagedUpstreamRefresher("glm-coding-plan", nil) })
+	t.Cleanup(func() {
+		helps.RegisterManagedUpstreamRefresher("glm-coding-plan", nil)
+		_ = helps.CloseManagedQuotaLedgers()
+	})
 	h := NewHandler(cfg, path, manager)
 	h.SetConfigReloadHook(func(_ context.Context, next *config.Config) { h.SetConfig(next) })
 	h.SetQuotaPolicyState(func(context.Context, string, *config.Config) (QuotaRuntimeState, error) {
@@ -1101,4 +1104,50 @@ func TestQuotaSetupDeepSeekLocalCeiling(t *testing.T) {
 	if err != nil || p.LimitCNY != 0 {
 		t.Fatalf("expected LimitCNY=0 after clearing, got %+v err=%v", p, err)
 	}
+}
+
+func TestGLMQuotaSetupSyncsWeeklyAnchorAfterUpstreamReset(t *testing.T) {
+	h, router, path, initialReset := quotaSetupFixture(t)
+	setupRequest(t, router, "setup", setupBody(t, router), http.StatusOK)
+
+	// Out-of-window upstream reset (>7d from ObservedAt) must be rejected before saving config.yaml.
+	badReset := time.Now().UTC().Truncate(time.Second).Add(9 * 24 * time.Hour)
+	five, weekly := quotameter.Amount(28000*quotameter.Scale), quotameter.Amount(140000*quotameter.Scale)
+	helps.RegisterManagedUpstreamRefresher("glm-coding-plan", func(_ context.Context, _ *config.Config, _ *coreauth.Auth, p config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		return helps.ManagedUpstreamState{
+			Provider: "glm-coding-plan", AccountID: p.AccountID, PoolID: p.PoolID,
+			Source: "isolated-test-adapter", ObservedAt: time.Now().UTC(), WeeklyReset: badReset, Allowed: true,
+			FiveHourCapacity: &five, WeeklyCapacity: &weekly,
+		}, nil
+	})
+	badResp := setupRequest(t, router, "setup", setupBody(t, router), http.StatusConflict)
+	if string(badResp["code"]) != `"quota.binding_conflict"` {
+		t.Fatalf("expected quota.binding_conflict on out-of-window GLM reset, got %s", badResp["code"])
+	}
+
+	// Valid manual reset on GLM upstream console (reset started 30s ago -> WeeklyReset ~ now + 7d - 30s).
+	newReset := time.Now().UTC().Truncate(time.Second).Add(7*24*time.Hour - 30*time.Second)
+	helps.RegisterManagedUpstreamRefresher("glm-coding-plan", func(_ context.Context, _ *config.Config, _ *coreauth.Auth, p config.ProviderQuotaPolicy) (helps.ManagedUpstreamState, error) {
+		return helps.ManagedUpstreamState{
+			Provider: "glm-coding-plan", AccountID: p.AccountID, PoolID: p.PoolID,
+			Source: "isolated-test-adapter", ObservedAt: time.Now().UTC(), WeeklyReset: newReset, Allowed: true,
+			FiveHourCapacity: &five, WeeklyCapacity: &weekly,
+		}, nil
+	})
+
+	setupRequest(t, router, "setup", setupBody(t, router), http.StatusOK)
+
+	loaded, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := loaded.QuotaPolicy("glm-coding-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAnchor := newReset.Add(-7 * 24 * time.Hour)
+	if !p.WeeklyAnchor.Equal(wantAnchor) || p.WeeklyAnchor.Equal(initialReset.Add(-7*24*time.Hour)) {
+		t.Fatalf("GLM setup did not sync WeeklyAnchor after upstream reset: got=%s want=%s", p.WeeklyAnchor, wantAnchor)
+	}
+	_ = h
 }

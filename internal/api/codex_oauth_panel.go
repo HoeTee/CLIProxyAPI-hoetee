@@ -10,6 +10,14 @@ var oauthOnboardingPanelJS []byte
 
 var codexOAuthPanelPatches = []struct{ marker, replacement string }{
 	{
+		"w&&(0,H.jsx)(U,{variant:`secondary`,size:`sm`,onClick:()=>h(n),className:pA.iconButton,title:t(`auth_files.manual_refresh_button`),disabled:o||n.disabled||c[n.name]===!0||T,children:T?(0,H.jsx)(oO,{size:14}):(0,H.jsx)(Cs,{size:15})})",
+		"n.reauthorize_supported?(0,H.jsx)(OAuthCredentialAction,{file:n,disabled:o||c[n.name]===!0||T,className:pA.iconButton}):w&&(0,H.jsx)(U,{variant:`secondary`,size:`sm`,onClick:()=>h(n),className:pA.iconButton,title:t(`auth_files.manual_refresh_button`),disabled:o||n.disabled||c[n.name]===!0||T,children:T?(0,H.jsx)(oO,{size:14}):(0,H.jsx)(Cs,{size:15})})",
+	},
+	{
+		"h!==`idle`&&(b||n===`devin`)&&(0,H.jsxs)(`div`,{className:tA.quotaCardActions,children:[b,n===`devin`&&(0,H.jsxs)(U,{type:`button`,variant:`secondary`,size:`sm`,className:tA.quotaResetCreditButton,onClick:()=>void p(),disabled:!g||h===`loading`,loading:h===`loading`,title:i(`auth_files.quota_refresh_hint`),children:[h!==`loading`&&(0,H.jsx)(Cs,{size:14}),i(`auth_files.quota_refresh_single`)]})]})",
+		"h!==`idle`&&(0,H.jsx)(AuthFileQuotaActions,{file:t,status:h,errorStatus:d?.errorStatus,enabled:g,resetButton:b,onRefresh:()=>void p(),t:i,styles:tA})",
+	},
+	{
 		",[l,u]=(0,y.useState)({fileName:``,location:``,loading:!1}),d=(0,y.useRef)(vM(",
 		",d=(0,y.useRef)(vM(",
 	},
@@ -39,7 +47,7 @@ var codexOAuthPanelPatches = []struct{ marker, replacement string }{
 	},
 	{
 		"onFilesMutated:(0,y.useCallback)(e=>rj(P,e),[P])}),we=Cee(F)",
-		"onFilesMutated:(0,y.useCallback)(e=>{rj(P,e);window.dispatchEvent(new Event(`console-auth-directory-changed`))},[P])}),sync=useConsoleAuthFilesReload(B),we=Cee(F)",
+		"onFilesMutated:(0,y.useCallback)(e=>{rj(P,e);window.dispatchEvent(new Event(`console-auth-directory-changed`))},[P])}),sync=useConsoleAuthFilesReload(B),invalidateOAuthFiles=useOAuthFileInvalidation(P),we=Cee(F)",
 	},
 	{
 		"o(e?.files||[]),f(``)}catch(e){if(r!==M.current)return;",
@@ -66,16 +74,60 @@ var codexOAuthPanelPatches = []struct{ marker, replacement string }{
 		"onClick:event=>g(n,event),className:pA.iconButton+` console-auth-gear`,...oauthGearAttributes(n,t(`auth_files.prefix_proxy_button`))",
 	},
 	{
+		"function hA({fileName:e,value:t,disabled:n,onChange:r})",
+		"function hA({fileName:e,value:t,disabled:n,onChange:r,modelToOption})",
+	},
+	{
+		"Vy.getModelsForAuthFile(e).then(e=>{if(t)return;let n=new Map;",
+		"Vy.getModelsForAuthFile(e).then(e=>{if(t)return;if(modelToOption)e=e.map(modelToOption);let n=new Map;",
+	},
+	{
+		"className:yA.modelId,children:e.id}),e.display_name&&e.display_name!==e.id&&",
+		"className:yA.modelId,children:e.id}),e.upstream_id&&e.upstream_id!==e.id&&(0,H.jsxs)(`span`,{className:yA.modelDisplayName,children:[consoleText(`providers.upstreamModelID`),` `,e.upstream_id]}),e.display_name&&e.display_name!==e.id&&e.display_name!==e.upstream_id&&",
+	},
+	{
+		"if(t!==`devin`||!n||a[t]?.cancelling)return;",
+		"if(!n||a[t]?.cancelling)return;",
+	},
+	{
+		"r(e(`auth_login.devin_oauth_cancelled`),`success`)",
+		"r(consoleText(`oauth.cancelled`),`success`)",
+	},
+	{
+		"r(`${e(`auth_login.devin_oauth_cancel_error`)} ${a}`,`error`)",
+		"r(`${consoleText(`oauth.cancelFailed`)} ${a}`,`error`)",
+	},
+	{
+		"children:[e(`auth_login.devin_oauth_cancel_error`),` `,o.cancelError]",
+		"children:[consoleText(`oauth.cancelFailed`),` `,o.cancelError]",
+	},
+	{
+		"n.id===`devin`&&o.state&&(0,H.jsx)(U,{variant:`secondary`,size:`sm`,onClick:()=>C(n.id),loading:o.cancelling,children:e(`auth_login.devin_oauth_cancel`)})",
+		"o.state&&(o.polling||n.id===`devin`)&&(0,H.jsx)(U,{variant:`secondary`,size:`sm`,onClick:()=>C(n.id),loading:o.cancelling,children:consoleText(`providers.cancel`)})",
+	},
+	{
+		"if(!n?.isCurrent()||t===`devin`&&(a[t]?.cancelling||a[t]?.status!==`waiting`))return;",
+		"if(!n?.isCurrent()||a[t]?.cancelling||a[t]?.status!==`waiting`)return;",
+	},
+	{
+		"disabled:n.id===`devin`&&(o.cancelling||o.status!==`waiting`),value:o.callbackUrl",
+		"disabled:o.cancelling||o.status!==`waiting`,value:o.callbackUrl",
+	},
+	{
+		"disabled:n.id===`devin`&&(o.cancelling||o.status!==`waiting`),children:e(`auth_login.oauth_callback_button`)",
+		"disabled:o.cancelling||o.status!==`waiting`,children:e(`auth_login.oauth_callback_button`)",
+	},
+	{
 		"function RM(){let{t:e}=V(),",
 		"function RM({directory:oauthDirectory,plan}){let{t:e}=V(),",
 	},
 	{
 		"},b=e=>{d.current.get(e)?.invalidate(),o(t=>({...t,[e]:{}}))}",
-		"},oauthReauth=useOAuthReauthorization(v,oauthDirectory),b=e=>{d.current.get(e)?.invalidate(),o(t=>({...t,[e]:{}}))}",
+		"},oauthReauth=useOAuthReauthorization(v,oauthDirectory,a,protocol=>w(protocol),d.current),b=e=>{d.current.get(e)?.invalidate(),o(t=>({...t,[e]:{}}))}",
 	},
 	{
 		"w=async t=>{if(t===`devin`&&a[t]?.state)return;let n=d.current.begin(t);",
-		"w=async t=>{if(t===`devin`&&a[t]?.state)return;if(!a[t]?.providerConfigOpen){v(t,{providerConfigOpen:!0,status:`idle`,error:void 0});return}let issue=oauthProviderDraftIssue(a[t],oauthDirectory,a[t]?.authID);if(issue){v(t,{status:`error`,error:issue,polling:!1});return}let n=d.current.begin(t);",
+		"w=async t=>{if(a[t]?.polling||t===`devin`&&a[t]?.state)return;d.current.get(t)?.invalidate();v(t,{providerResult:void 0});if(!a[t]?.providerConfigOpen){v(t,{providerConfigOpen:!0,status:`idle`,error:void 0});return}let issue=!a[t]?.authID&&oauthProviderDraftIssue(a[t],oauthDirectory);if(issue){v(t,{status:`error`,error:issue,polling:!1});return}let n=d.current.begin(t);",
 	},
 	{
 		"let i=await Wy.startAuth(t,n.signal);",

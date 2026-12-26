@@ -19,9 +19,7 @@ func (h *Handler) arkEmbeddingStatus(c *gin.Context, entry *config.OpenAICompati
 	status := gin.H{"provider": entry.ProviderKey(), "provider_name": entry.Name, "base_url": entry.BaseURL,
 		"unit": arkplan.EmbeddingUnit, "disabled": entry.Disabled,
 		"allocations": entry.ArkPAYG.Allocations}
-	if monthly := h.readArkMonthlyUsage(c.Request.Context(), entry.ArkPAYG.AccountID, now); monthly != nil {
-		status["monthly_usage"] = monthly
-	}
+	h.readArkMonthlyUsage(c.Request.Context(), entry.ArkPAYG.AccountID, now, status)
 	h.mu.Lock()
 	store := h.officialRateStore
 	h.mu.Unlock()

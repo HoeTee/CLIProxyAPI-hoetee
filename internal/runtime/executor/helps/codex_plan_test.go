@@ -51,10 +51,13 @@ func TestPlanChatAdaptationPreservesToolHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for key, want := range map[string]string{"model": "gpt-6.1-sol", "instructions": "Follow these instructions", "input.1.type": "function_call", "input.1.call_id": "call1", "input.1.name": "weather", "input.2.type": "function_call_output", "input.2.output": "sunny", "tools.0.type": "function", "tools.0.name": "weather", "reasoning.effort": "high"} {
+	for key, want := range map[string]string{"model": "gpt-6.1-sol", "input.0.role": "developer", "input.0.content": "Follow these instructions", "input.1.role": "user", "input.2.type": "function_call", "input.2.call_id": "call1", "input.2.name": "weather", "input.3.type": "function_call_output", "input.3.output": "sunny", "tools.0.type": "function", "tools.0.name": "weather", "reasoning.effort": "high"} {
 		if got := gjson.GetBytes(out, key).String(); got != want {
 			t.Fatalf("%s = %q, want %q", key, got, want)
 		}
+	}
+	if gjson.GetBytes(out, "instructions").Exists() {
+		t.Fatalf("leading system message should map to developer input item rather than instructions: %s", out)
 	}
 	if gjson.GetBytes(out, "store").Bool() || !gjson.GetBytes(out, "stream").Bool() || gjson.GetBytes(out, "parallel_tool_calls").Bool() {
 		t.Fatal("store, stream or explicit parallel setting changed")
@@ -230,19 +233,21 @@ func TestPlanChatOfficialRequestFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		"instructions": "leading instruction", "max_output_tokens": "32", "text.verbosity": "low",
+		"max_output_tokens": "32", "text.verbosity": "low",
 		"text.format.type": "json_schema", "text.format.name": "example", "text.format.description": "shape",
 		"text.format.schema.type": "object", "text.format.strict": "true",
-		"input.0.role": "developer", "input.0.content": "developer rule", "input.1.role": "user",
-		"input.2.role": "developer", "input.2.content": "later rule", "input.3.role": "assistant",
-		"input.3.content.0.type": "refusal", "input.3.content.0.refusal": "declined",
+		"input.0.role": "developer", "input.0.content.0.type": "input_text", "input.0.content.0.text": "leading ",
+		"input.0.content.1.type": "input_text", "input.0.content.1.text": "instruction",
+		"input.1.role": "developer", "input.1.content": "developer rule", "input.2.role": "user",
+		"input.3.role": "developer", "input.3.content": "later rule", "input.4.role": "assistant",
+		"input.4.content.0.type": "refusal", "input.4.content.0.refusal": "declined",
 		"include.0": "message.output_text.logprobs", "top_logprobs": "3",
 	} {
 		if got := gjson.GetBytes(out, path).String(); got != want {
 			t.Errorf("%s = %q, want %q; payload: %s", path, got, want, out)
 		}
 	}
-	for _, path := range []string{"max_completion_tokens", "max_tokens", "response_format", "stream_options", "temperature", "top_p", "service_tier", "n", "modalities"} {
+	for _, path := range []string{"instructions", "max_completion_tokens", "max_tokens", "response_format", "stream_options", "temperature", "top_p", "service_tier", "n", "modalities"} {
 		if gjson.GetBytes(out, path).Exists() {
 			t.Errorf("%s leaked to Responses: %s", path, out)
 		}

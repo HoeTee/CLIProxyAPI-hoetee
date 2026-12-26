@@ -304,8 +304,8 @@ func quotaSetupPolicy(cfg *config.Config, provider, plugin string, auth *coreaut
 	if p.AccountProtection.StateTTLSeconds <= 0 {
 		p.AccountProtection.StateTTLSeconds = 60
 	}
-	if provider == "codex" && p.AccountProtection.StopUsedPercent <= 0 {
-		p.AccountProtection.StopUsedPercent = 90
+	if provider == "codex" {
+		p.AccountProtection.StopUsedPercent = 0
 	}
 	if provider == "deepseek" {
 		applyDefaultDeepSeekCalendar(&p, time.Now())
@@ -586,7 +586,14 @@ func (h *Handler) SetupProviderQuota(c *gin.Context) {
 		p.AllowedModels = append([]string{}, models...)
 	}
 	if provider != "codex" && upstreamVerified && !state.WeeklyReset.IsZero() {
-		if p.WeeklyAnchor.IsZero() {
+		if provider == "glm-coding-plan" {
+			validatedAnchor, errCycle := helps.ValidateManagedUpstreamCycle(cfg, provider, p, state)
+			if errCycle != nil {
+				quotaFailure(c, http.StatusConflict, "quota.binding_conflict", errCycle.Error())
+				return
+			}
+			p.WeeklyAnchor = validatedAnchor
+		} else if p.WeeklyAnchor.IsZero() {
 			p.WeeklyAnchor = state.WeeklyReset.Add(-7 * 24 * time.Hour)
 		} else {
 			start := quotameter.CycleStart(p.WeeklyAnchor, state.WeeklyReset)

@@ -27,6 +27,19 @@ func PublicModelName(prefix, model string) string {
 	return model
 }
 
+// ModelNamespaceKey uses the same Unicode case equivalence as strings.EqualFold.
+func ModelNamespaceKey(id string) string {
+	return strings.Map(func(r rune) rune {
+		minRune := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < minRune {
+				minRune = next
+			}
+		}
+		return minRune
+	}, strings.TrimSpace(id))
+}
+
 func ValidateProviderNamespaceRows(rows []ProviderNamespace) error {
 	names, prefixes, models := map[string]ProviderNamespace{}, map[string]ProviderNamespace{}, map[string]ProviderNamespace{}
 	for _, row := range rows {
@@ -47,12 +60,18 @@ func ValidateProviderNamespaceRows(rows []ProviderNamespace) error {
 			}
 			prefixes[row.Prefix] = row
 		}
+		local := map[string]bool{}
 		for _, model := range row.Models {
 			model = PublicModelName(row.Prefix, strings.TrimSpace(model))
-			if previous, exists := models[model]; exists && previous.ID != row.ID {
+			key := ModelNamespaceKey(model)
+			if local[key] {
+				return fmt.Errorf("duplicate public model %q on provider %q", model, row.Name)
+			}
+			local[key] = true
+			if previous, exists := models[key]; exists && previous.ID != row.ID {
 				return fmt.Errorf("public model %q is occupied by provider %q", model, previous.Name)
 			}
-			models[model] = row
+			models[key] = row
 		}
 	}
 	return nil
@@ -69,29 +88,25 @@ func (cfg *Config) ProviderNamespaces() []ProviderNamespace {
 	})
 	for _, entry := range entries {
 		row := ProviderNamespace{ID: entry.ProviderKey(), Name: strings.TrimSpace(entry.Name), Prefix: strings.TrimSpace(entry.Prefix)}
+		// Compatible providers may pool upstreams or split operations under a single route.
+		seen := map[string]bool{}
 		for _, model := range entry.Models {
 			name := strings.TrimSpace(model.Alias)
 			if name == "" {
 				name = strings.TrimSpace(model.Name)
 			}
-			if name != "" {
+			if key := ModelNamespaceKey(name); name != "" && !seen[key] {
+				seen[key] = true
 				row.Models = append(row.Models, name)
 			}
 		}
 		rows = append(rows, row)
 	}
 	add := func(id, prefix string, models []string) {
-		rows = append(rows, ProviderNamespace{ID: id, Name: id, Prefix: prefix, Models: models})
+		rows = append(rows, ProviderNamespace{ID: id, Name: id, Prefix: strings.TrimSpace(prefix), Models: models})
 	}
 	for _, entry := range cfg.CodexKey {
-		models := []string{}
-		for _, model := range entry.Models {
-			name := model.Alias
-			if name == "" {
-				name = model.Name
-			}
-			models = append(models, name)
-		}
+		models := namespaceModels(entry.Models)
 		if len(models) == 0 {
 			for _, model := range registry.GetCodexProModels() {
 				models = append(models, model.ID)
@@ -100,28 +115,41 @@ func (cfg *Config) ProviderNamespaces() []ProviderNamespace {
 		add("codex-api", entry.Prefix, models)
 	}
 	for _, entry := range cfg.ClaudeKey {
-		models := []string{}
-		for _, model := range entry.Models {
-			name := model.Alias
-			if name == "" {
-				name = model.Name
-			}
-			models = append(models, name)
-		}
-		add("claude-api", entry.Prefix, models)
+		add("claude-api", entry.Prefix, namespaceModels(entry.Models))
 	}
 	for _, entry := range cfg.GeminiKey {
-		models := []string{}
-		for _, model := range entry.Models {
-			name := model.Alias
-			if name == "" {
-				name = model.Name
-			}
-			models = append(models, name)
-		}
-		add("gemini-api", entry.Prefix, models)
+		add("gemini-api", entry.Prefix, namespaceModels(entry.Models))
+	}
+	for _, entry := range cfg.InteractionsKey {
+		add("interactions-api", entry.Prefix, namespaceModels(entry.Models))
+	}
+	for _, entry := range cfg.VertexCompatAPIKey {
+		add("vertex-api", entry.Prefix, namespaceModels(entry.Models))
+	}
+	for _, entry := range cfg.XAIKey {
+		add("xai-api", entry.Prefix, namespaceModels(entry.Models))
+	}
+	for _, entry := range cfg.MetaKey {
+		add("meta-api", entry.Prefix, namespaceModels(entry.Models))
 	}
 	return rows
+}
+
+func namespaceModels[T interface {
+	GetName() string
+	GetAlias() string
+}](models []T) []string {
+	var names []string
+	for _, m := range models {
+		name := strings.TrimSpace(m.GetAlias())
+		if name == "" {
+			name = strings.TrimSpace(m.GetName())
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func (cfg *Config) ValidateProviderNamespaces() error {
@@ -285,7 +313,7 @@ func ValidateProviderNamespaceTransition(previous, next []ProviderNamespace) err
 				out.prefixes[row.Prefix] = row
 			}
 			for _, model := range row.Models {
-				out.models[PublicModelName(row.Prefix, model)] = row
+				out.models[ModelNamespaceKey(PublicModelName(row.Prefix, model))] = row
 			}
 		}
 		return out
@@ -293,12 +321,16 @@ func ValidateProviderNamespaceTransition(previous, next []ProviderNamespace) err
 	old := index(previous)
 	seen := owners{map[string]ProviderNamespace{}, map[string]ProviderNamespace{}, map[string]ProviderNamespace{}}
 	check := func(kind, key string, row ProviderNamespace, existing, prior map[string]ProviderNamespace) error {
+		display := key
+		if kind == "public model" {
+			key = ModelNamespaceKey(key)
+		}
 		if other, ok := existing[key]; ok && other.ID != row.ID {
 			owner := other
 			if recorded, ok := prior[key]; ok && (recorded.ID == other.ID || recorded.ID == row.ID) {
 				owner = recorded
 			}
-			return fmt.Errorf("%s %q is occupied by provider %q", kind, key, owner.Name)
+			return fmt.Errorf("%s %q is occupied by provider %q", kind, display, owner.Name)
 		}
 		existing[key] = row
 		return nil

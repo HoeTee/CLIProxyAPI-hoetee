@@ -504,3 +504,21 @@ func TestApplyOAuthModelAliasWithResult_NoForceMappingPreservesRequestedModelInO
 		t.Fatalf("OriginalAlias = %q want requested model when force-mapping off", res.OriginalAlias)
 	}
 }
+
+func TestCredentialAliasOverridesGlobalAndClears(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	m.SetOAuthModelAlias(map[string][]internalconfig.OAuthModelAlias{"codex": {{Name: "raw", Alias: "global", Fork: true}}})
+	a := &Auth{Provider: "codex"}
+	SetOAuthModelAliasesAttribute(a, []internalconfig.OAuthModelAlias{{Name: "raw", Alias: "writer"}})
+	result := m.resolveOAuthModelAliasWithResult(a, "writer(high)")
+	if result.UpstreamModel != "raw(high)" || !result.ForceMapping || result.OriginalAlias != "writer" {
+		t.Fatal(result)
+	}
+	if m.resolveOAuthUpstreamModel(a, "global(high)") != "" {
+		t.Fatal("channel fork leaked")
+	}
+	SetOAuthModelAliasesAttribute(a, nil)
+	if m.resolveOAuthUpstreamModel(a, "global(high)") != "raw(high)" {
+		t.Fatal("channel rule not restored")
+	}
+}

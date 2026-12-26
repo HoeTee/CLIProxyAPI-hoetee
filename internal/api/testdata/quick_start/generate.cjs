@@ -53,7 +53,7 @@ const sampleProvider = {
     {
       disabled: false,
       model_routes: [
-        {public: "ark/doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings"]},
+        {public: "ark/doubao-embedding-vision", upstream: "doubao-embedding-vision", operations: ["embeddings", "multimodal-embeddings"]},
         {public: "text-embed-only", upstream: "text-embedding-3-small", operations: ["embeddings"]},
         {public: "ark-asr", upstream: "doubao-seed-asr-2.0", operations: ["transcription", "realtime-audio"]},
         {public: "ark-tts", upstream: "doubao-seed-tts-2.0", operations: ["speech"]},

@@ -26,6 +26,7 @@ function historyProviderID(id) {
 }
 
 function buildProviderCatalog(compatibility, planConnections = [], oauthProviders = [], runtime = []) {
+  if (!Array.isArray(runtime)) return [];
   const providers = new Map(quotaProviders.map(provider => [provider.id, {...provider, kind: provider.id, historyId: historyProviderID(provider.id), entries: []}]));
   if (planConnections.length) providers.get("codex").planConnections = planConnections;
   for (const pool of oauthProviders ?? []) {
@@ -51,14 +52,15 @@ function buildProviderCatalog(compatibility, planConnections = [], oauthProvider
     if (entry.name?.trim()) providers.get(id).name = entry.name.trim();
     providers.get(id).entries.push({
       disabled: entry.disabled, prefix: entry.prefix || "", configuredModels: entry.models || [],
-      models: (entry.models ?? []).map(model => model.alias?.trim() || model.name?.trim()).filter(Boolean),
+      models: [...new Set((entry.models ?? []).map(model => model.alias?.trim() || model.name?.trim()).filter(Boolean)
+        .map(routeID => entry.prefix?.trim() ? entry.prefix.trim() + "-" + routeID : routeID))],
       connections: keys.length ? keys.map(key => Boolean(key["auth-index"])) : [Boolean(entry["auth-index"])]
     });
   }
   return runtime.map(provider => {
     const saved = providers.get(provider.id);
     const defaults = quotaProviders.find(item => item.id === provider.protocol);
-    return {...defaults, ...saved, id: provider.id, name: provider.name || saved?.name || provider.id,
+    return {...defaults, ...saved, id: provider.id, status: provider.status, name: provider.name || saved?.name || provider.id,
       kind: provider.protocol || saved?.kind, historyId: isArkProtocol(provider.protocol) ? provider.id : saved?.historyId ?? historyProviderID(provider.id),
       billingUnit: provider.unit || "", fields: saved?.fields ?? defaults?.fields ?? [], entries: saved?.entries ?? []};
   });

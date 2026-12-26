@@ -162,3 +162,129 @@ plugins:
 		})
 	}
 }
+
+func TestGLMUpstreamResetAutoTracksCycleAndResetsFiveHourView(t *testing.T) {
+	const (
+		provider = "glm-coding-plan"
+		account  = "glm-reset-account"
+		pool     = "glm-reset-pool"
+		model    = "glm-5.3"
+	)
+	now := time.Now().UTC().Truncate(time.Second)
+	oldAnchor := now.Add(-4 * 24 * time.Hour)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	raw := fmt.Sprintf(`auth-dir: %q
+clients:
+  - id: fixture-client
+    api-key: test-client-only
+    quotas:
+      glm: {five-hour-points: "10", weekly-points: "20"}
+plugins:
+  enabled: true
+  configs:
+    glm-key-quota:
+      enabled: true
+      five-hour-points: "10"
+      weekly-points: "20"
+      allowed-models: [glm-5.3]
+      account-id: %q
+      pool-id: %q
+      ledger-path: %q
+      reservation: "1"
+      weekly-anchor: %q
+      account-protection: {state-ttl-seconds: 3600}
+`, filepath.ToSlash(filepath.Join(dir, "auth")), account, pool,
+		filepath.ToSlash(filepath.Join(dir, "journal.ndjson")), oldAnchor.Format(time.RFC3339))
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetManagedQuotaPluginLookup(func(string) pluginapi.ClientQuotaPlugin { return overcommitQuotaContract{} })
+	t.Cleanup(func() {
+		SetManagedQuotaPluginLookup(nil)
+		InvalidateManagedUpstreamState(provider, account, pool)
+		if errClose := CloseManagedQuotaLedgers(); errClose != nil {
+			t.Error(errClose)
+		}
+	})
+
+	fiveCap := quotameter.Amount(28000 * quotameter.Scale)
+	weeklyCap := quotameter.Amount(140000 * quotameter.Scale)
+	if err := ObserveManagedUpstreamState(ManagedUpstreamState{
+		Provider: provider, AccountID: account, PoolID: pool,
+		Source: "test-only", ObservedAt: now.Add(-10 * time.Minute),
+		WeeklyReset: oldAnchor.Add(7 * 24 * time.Hour), Allowed: true,
+		FiveHourCapacity: &fiveCap, WeeklyCapacity: &weeklyCap,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	auth := &cliproxyauth.Auth{ID: account}
+	options := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ClientIDMetadataKey: "fixture-client"}}
+
+	// Admit and settle one attempt, plus leave one dispatched pending attempt in the old cycle.
+	settledAttempt, err := BeginManagedAttempt(context.Background(), cfg, provider, auth, options, model)
+	if err != nil {
+		t.Fatalf("initial admission failed: %v", err)
+	}
+	if err := settledAttempt.Dispatch(); err != nil {
+		t.Fatalf("settled dispatch failed: %v", err)
+	}
+	if err := settledAttempt.ObserveJSON([]byte(`{"model":"glm-5.3","usage":{"prompt_tokens":0,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens":3000}}`), true); err != nil {
+		t.Fatalf("settle observe failed: %v", err)
+	}
+	settledAttempt.Finish()
+
+	pendingAttempt, err := BeginManagedAttempt(context.Background(), cfg, provider, auth, options, model)
+	if err != nil {
+		t.Fatalf("pending admission failed: %v", err)
+	}
+	if err := pendingAttempt.Dispatch(); err != nil {
+		t.Fatalf("pending dispatch failed: %v", err)
+	}
+	pendingAttempt.Finish()
+
+	// Simulate manual reset on GLM upstream page (new WeeklyReset shifted mid-week) while config.yaml still has oldAnchor.
+	resetStart := now.Add(-30 * time.Second)
+	newReset := resetStart.Add(7 * 24 * time.Hour)
+	if err := ObserveManagedUpstreamState(ManagedUpstreamState{
+		Provider: provider, AccountID: account, PoolID: pool,
+		Source: "test-only", ObservedAt: now,
+		WeeklyReset: newReset, Allowed: true,
+		FiveHourCapacity: &fiveCap, WeeklyCapacity: &weeklyCap,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := ReadManagedQuotaState(provider, cfg)
+	if err != nil {
+		t.Fatalf("ReadManagedQuotaState failed: %v", err)
+	}
+	if !view.Active {
+		t.Fatalf("expected Active=true after GLM upstream reset, got reason=%q", view.Reason)
+	}
+	shared := view.Summary.(map[string]QuotaWindowView)
+	individual := view.Clients["fixture-client"].(map[string]QuotaWindowView)
+	for _, rows := range []map[string]QuotaWindowView{shared, individual} {
+		for _, key := range []string{"weekly-points", "five-hour-points"} {
+			row := rows[key]
+			if row.Used != 0 || row.Reserved.String() != "1" || row.Pending.String() != "1" || row.PendingAttempts != 1 {
+				t.Fatalf("%s did not reset settled usage while retaining pending reserve: %+v", key, row)
+			}
+		}
+		if rows["weekly-points"].ResetAt == nil || !rows["weekly-points"].ResetAt.Equal(newReset) {
+			t.Fatalf("weekly ResetAt did not track new upstream reset: got=%v want=%v", rows["weekly-points"].ResetAt, newReset)
+		}
+	}
+
+	// Admission succeeds immediately in the new cycle without editing config.yaml weekly-anchor.
+	afterReset, err := BeginManagedAttempt(context.Background(), cfg, provider, auth, options, model)
+	if err != nil {
+		t.Fatalf("post-reset admission failed: %v", err)
+	}
+	afterReset.Finish()
+}

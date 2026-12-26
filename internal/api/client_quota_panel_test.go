@@ -115,6 +115,8 @@ const calls = [];
   assert.deepEqual(local(grant.changes), [{id:'bob',allowed:['codex','deepseek','glm']}]);
   const revoke = plan(permissionRows, catalog, 'revoke', ['glm']);
   assert.deepEqual(local(revoke.changes), [{id:'all',allowed:['codex','deepseek']},{id:'alice',allowed:['codex']}]);
+  assert.deepEqual(local(revoke.revoked), ['glm']);
+  assert.deepEqual(local(revoke.added), []);
   assert.equal(revoke.restricted, 1);
   assert.equal(revoke.blocked[0].id, 'charlie');
   assert.equal(plan([permissionRows[0]], [{id:'glm'},{id:'other',canAssign:false}], 'revoke', ['glm']).blocked.length, 1);
@@ -153,72 +155,409 @@ const calls = [];
 	}
 }
 
-func TestClientRemovalWhileImportResultsAreOpen(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("Node is unavailable for embedded JavaScript interaction checks")
-	}
-	fixture := `
+const clientListFixture = `
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const rows = [{id:'2',display_name:'Imported Two'},{id:'3',display_name:'Imported Three'},{id:'4',display_name:'Imported Four'}];
-const state = [];
-let index = 0, revision = 'r0';
-const calls = [];
-const context = {
-  console, URLSearchParams, E9:{page:''}, Yi:'link', ng(){}, Om:fn=>fn({connectionStatus:'connected'}),
-  consoleRegisterRows(){}, consoleText:key=>key, consoleNumber:n=>n, consoleNotify(){}, useConsoleLocale(){}, useConsoleReadNotice(){},
-  ConsolePageHeader:'header', PanelSection:'section', PanelNote:'note', ConsolePagination:'pagination',
-  window:{confirm:()=>true},
-  useProviderCatalog:()=>({providers:[],refresh(){}}),
-  usePanelRead:path=>({data:path==='/clients'?{clients:rows,revision}:{tenants:[]}, refresh:async()=>{}}),
-  op:{patch:async(path,body)=>{
-    assert.equal(body.remove,true);
-    assert.equal(body.expected_revision,revision);
-    calls.push(path);
-    rows.splice(rows.findIndex(row=>path.endsWith('/'+row.id)),1);
-    revision += 'a';
-    return {removed:true,saved_revision:revision,applied_revision:revision};
-  }},
+const rows = [], calls = [], messages = {}, providers = [
+  {id:'codex',name:'Codex',fields:[['week']]},
+  {id:'other',name:'Other',status:'disabled',canAssign:false}
+];
+const overview = {data:{providers}, pending:false, error:false};
+const tenants = [{id:'default',name:'Default'}, {id:'team',name:'Team'}];
+const hooks = new Map();
+let state, index, effects, revision = 'r0', route;
+const context = vm.createContext({
+  console, URLSearchParams, E9:{page:''}, eN:{}, Yi:'link', yT:'sheet', ng(){}, Om:fn=>fn({connectionStatus:'connected'}),
+  consoleRegisterRows:entries=>Object.assign(messages,entries),
+  consoleText:(key,args={})=>(messages[key]?.[1]??key).replace(/{{(\w+)}}/g,(_,name)=>args[name]),
+  consoleNumber:String, consoleNotify(){}, useConsoleLocale(){}, useConsoleReadNotice(){},
+  window:{confirm:()=>true}, document:{scrollingElement:{scrollTop:25}}, requestAnimationFrame(){},
+  dr:()=>({key:'clients'}), mr:()=> (path,options)=>{route={path,options};},
+  useProviderCatalog:()=>({providers:overview.data?.providers??[],runtime:overview,refresh(){}}),
+  FormData:class{constructor(form){this.form=form;}get(key){return this.form[key]??'';}getAll(key){return this.form[key]??[];}},
+  op:{
+    async post(path,body){
+      calls.push([path,body.expected_revision]);
+      assert.equal(body.expected_revision,revision);
+      const client={id:body.id,display_name:body.display_name};
+      rows.push(client);
+      revision+='a';
+      return {client,api_key:'fixture-'+client.id,saved_revision:revision};
+    },
+    async patch(path,body){
+      calls.push([path,body.expected_revision]);
+      assert.equal(body.remove,true);
+      assert.equal(body.expected_revision,revision);
+      const i=rows.findIndex(row=>path.endsWith('/'+row.id));
+      assert.ok(i>=0);
+      rows.splice(i,1);
+      revision+='a';
+      return {removed:true,saved_revision:revision,applied_revision:revision};
+    }
+  },
   y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
-    useState(initial){const key=index++;if(!(key in state))state[key]=typeof initial==='function'?initial():initial;
-      return [state[key],value=>{state[key]=typeof value==='function'?value(state[key]):value;}];},
-    useRef(value){const key=index++;return state[key]??(state[key]={current:value});},useEffect(){},useCallback:fn=>fn}
-};
-vm.createContext(context);
-for (const file of ['client_management_panel.js','client_import_panel.js'])
+    useState(initial){const slots=state, key=index++;
+      if(!(key in slots))slots[key]=typeof initial==='function'?initial():initial;
+      return [slots[key],value=>{slots[key]=typeof value==='function'?value(slots[key]):value;}];},
+    useRef(value){const key=index++;return state[key]??(state[key]={current:value});},
+    useEffect(fn,deps){const key=index++,prev=state[key];state[key]=deps;
+      if(!prev||deps.some((dep,i)=>dep!==prev[i]))effects.push(fn);},
+    useCallback:fn=>fn,useId:()=> 'form'}
+});
+const locale=fs.readFileSync('console_i18n.js','utf8');
+vm.runInContext(locale.slice(locale.indexOf('consoleRegisterRows({')),context);
+for(const file of ['quota_locale.js','client_quota_panel.js','client_management_panel.js','client_import_panel.js','tenant_management_panel.js'])
   vm.runInContext(fs.readFileSync(file,'utf8'),context);
-function walk(node){return !node||typeof node!=='object'?[]:[node,...node.props.children.flat(Infinity).flatMap(walk)];}
-function render(){index=0;return walk(vm.runInContext('PanelClientsPage()',context));}
-function button(tree,label){const found=tree.find(node=>node.type==='button'&&node.props.children[0]===label);assert.ok(found,label);return found;}
-function importPanel(tree){return tree.find(node=>node.type?.name==='PanelClientImport');}
-(async()=>{
-  button(render(),'users.import').props.onClick();
-  let tree = render();
-  let panel = importPanel(tree);
-  assert.ok(panel);
-  assert.equal(button(tree,'users.remove').props.disabled,false,'opening Excel import blocked removal');
-  panel.props.onResult({createdCount:3,issued:rows.map(({id,display_name})=>({id,displayName:display_name,key:'fixture-'+id}))});
-  panel.props.onBusy(true);
-  assert.equal(button(render(),'users.remove').props.disabled,true,'active import writes must block removal');
-  panel.props.onBusy(false);
-  await button(render(),'users.remove').props.onClick();
-  tree = render();
-  panel = importPanel(tree);
-  assert.deepEqual(Array.from(panel.props.result.issued,w=>w.id),['3','4']);
-  assert.equal(panel.props.result.createdCount,3);
-  button(tree,'users.bulkSelectFiltered').props.onClick();
-  const removal = button(render(),'users.bulkRemove');
-  assert.equal(removal.props.disabled,false,'the open import report blocked bulk removal');
-  await removal.props.onClick();
-  assert.deepEqual(calls,['/clients/2','/clients/3','/clients/4']);
-  assert.equal(importPanel(render()).props.result.issued.length,0,'revoked imported keys remained visible');
-})().catch(error=>{console.error(error);process.exitCode=1});
+context.usePanelRead=path=>({data:path==='/clients'?{clients:rows,revision}:{tenants,revision},refresh:async()=>{}});
+function walk(node){
+  if(!node||typeof node!=='object'||node.props.hidden)return [];
+  return [node,...[...node.props.children,node.props.action,node.props.footer].flat(Infinity).flatMap(walk)];
+}
+function render(type=context.PanelClientsPage,props={}){
+  if(!hooks.has(type))hooks.set(type,[]);
+  state=hooks.get(type); index=0; effects=[];
+  const tree=type(props);
+  for(const run of effects)run();
+  return walk(tree);
+}
+function child(tree,name){
+  const node=tree.find(n=>n.type?.name===name);
+  assert.ok(node,name);
+  return render(node.type,node.props);
+}
+function button(tree,label){
+  const node=tree.find(n=>n.type==='button'&&n.props.children[0]===label);
+  assert.ok(node,'missing '+label);
+  return node.props;
+}
+function change(node,value){node.props.onChange({target:{value}});}
+function byName(tree,name){return tree.find(n=>n.props['aria-label']===name);}
+function click(props){assert.ok(!props.disabled);return props.onClick({currentTarget:{focus(){}}});}
+function editor(){return child(render(),'PanelClientEditor');}
+function excel(){return child(editor(),'PanelClientImport');}
 `
-	if output, err := exec.Command(node, "-e", fixture).CombinedOutput(); err != nil {
-		t.Fatalf("client removal interaction failed: %v\n%s", err, output)
+
+func runClientListFixture(t *testing.T, script string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is unavailable for client list checks")
 	}
+	if output, err := exec.Command(node, "-e", clientListFixture+script).CombinedOutput(); err != nil {
+		t.Fatalf("client list interaction failed: %v\n%s", err, output)
+	}
+}
+
+func TestClientProviderTenantFiltering(t *testing.T) {
+	runClientListFixture(t, `
+rows.push({id:'all'}, {id:'empty',allowed_providers:[]}, {id:'gone',allowed_providers:['removed']},
+  {id:'paused',allowed_providers:['other']}, {id:'outside',allowed_providers:['codex'],display_name:'Match'},
+  {id:'team-x',tenant_id:'team',allowed_providers:['codex']},
+  ...Array.from({length:23},(_,i)=>({id:'u'+i,tenant_id:'team',display_name:'Match '+i,allowed_providers:['codex','removed']})));
+const filter=()=>byName(render(),'供应商权限');
+const pagination=()=>render().find(n=>n.type?.name==='ConsolePagination').props;
+const ids=()=>render().filter(n=>n.props['data-console-user-edit']).map(n=>n.props['data-console-user-edit']);
+const bulk=()=>render().find(n=>n.props.className?.includes('console-bulk-toolbar'));
+assert.equal(pagination().total,29);
+assert.deepEqual(walk(filter()).filter(n=>n.type==='option').map(n=>[n.props.value,n.props.children[0],!!n.props.disabled]),
+  [['','全部权限',false],['__unrestricted__','未限制',false],['codex','Codex',false],['other','Other（已停用）',false]]);
+assert.equal(walk(render().find(n=>n.type==='thead')).filter(n=>n.type==='input').length,0);
+assert.ok(!bulk());
+pagination().onChange(1);
+click(button(render(),'选择全部'));
+assert.ok(button(render(),'移除 29 位用户'));
+change(filter(),'__unrestricted__');
+assert.deepEqual(ids(),['all','empty']);
+assert.equal(pagination().page,0);
+assert.ok(!bulk());
+change(filter(),'other');
+assert.deepEqual(ids(),['paused']);
+change(filter(),'codex');
+assert.equal(pagination().total,25);
+change(byName(render(),'当前用户所属租户'),'team');
+assert.equal(pagination().total,24);
+change(render().find(n=>n.props.placeholder==='用户名或客户端 ID'),'mAtCh');
+assert.equal(pagination().total,23);
+pagination().onChange(1);
+click(button(render(),'选择全部'));
+assert.ok(button(render(),'取消全选'));
+click(button(render(),'设置供应商权限'));
+const access=render().find(n=>n.type?.name==='PanelBulkProviderEditor').props;
+assert.equal(access.providers,providers);
+assert.equal(access.rows.length,23);
+change(byName(render(),'分配额度'),'codex');
+assert.equal(route.options.state.quotaClients.length,23);
+assert.match(route.path,/tenant=team/);
+hooks.clear();
+overview.pending=true;overview.data=null;
+assert.equal(filter().props.value,'codex');
+assert.deepEqual(ids(),['u20','u21','u22']);
+assert.ok(button(render(),'移除 23 位用户'));
+overview.pending=false;overview.error=true;overview.data={providers:[]};
+assert.equal(filter().props.value,'codex');
+overview.error=false;overview.data={providers};
+rows.at(-1).allowed_providers=[];
+render();
+assert.ok(button(render(),'移除 22 位用户'));
+rows.at(-1).allowed_providers=['codex'];
+assert.ok(button(render(),'选择全部'));
+assert.ok(button(render(),'移除 22 位用户'));
+overview.data={providers:[providers[1]]};
+render();
+assert.equal(filter().props.value,'');
+assert.equal(pagination().page,0);
+assert.ok(!bulk());
+assert.deepEqual(rows[6].allowed_providers,['codex','removed']);
+click(button(render(),'租户管理'));
+click(button(render(),'新增租户'));
+assert.ok(child(render(),'PanelTenantManager').some(n=>n.props.name==='id'));
+`)
+}
+
+func TestBatchProviderCatalogPreviewAndCancel(t *testing.T) {
+	runClientListFixture(t, `
+rows.push({id:'alice',allowed_providers:['previous']});
+providers.push({id:'previous',name:'Previous'},{id:'gone',name:'Gone'},{id:'paused',name:'Paused'});
+const notices=[];
+context.consoleNotify=key=>notices.push(key);
+click(button(render(),'选择全部'));
+click(button(render(),'设置供应商权限'));
+const bulk=()=>child(render(),'PanelBulkProviderEditor');
+assert.ok(bulk().some(n=>n.type==='sheet'&&n.props.open),'bulk provider access editor should open inside the right-side Sheet');
+const toggle=name=>walk(bulk().find(n=>n.type==='label'&&n.props.children.includes(name)))
+  .find(n=>n.props.type==='checkbox').props.onChange({target:{checked:true}});
+const preview=()=>bulk().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+const summary=()=>bulk().find(n=>n.props.className==='console-bulk-confirm');
+const text=()=>walk(summary()).flatMap(n=>n.props.children.filter(c=>typeof c==='string')).join(' ');
+for(const name of ['Codex','Gone','Paused'])toggle(name);
+preview();
+assert.ok(summary());
+overview.data.providers=[providers[0],providers[1],providers[2],{...providers[4],status:'disabled'}];
+bulk();
+assert.ok(!summary());
+assert.deepEqual(notices,['users.bulkChoicesRemoved']);
+assert.equal(button(bulk(),'预览权限变更').disabled,false);
+assert.equal(bulk().filter(n=>n.props.checked).length,1);
+preview();
+assert.match(text(),/允许所选供应商.*新增权限.*Codex/);
+assert.doesNotMatch(text(),/撤销权限|Previous|Gone|Paused|显式授权/);
+const modes=bulk().find(n=>n.props.className?.includes('console-bulk-toolbar'));
+assert.equal(button(walk(modes),'允许所选供应商')['aria-pressed'],true);
+click(button(bulk(),'仅允许所选供应商'));
+assert.equal(button(bulk(),'仅允许所选供应商')['aria-pressed'],true);
+preview();
+assert.match(text(),/仅允许所选供应商.*显式授权.*移除.*新增权限.*Codex.*撤销权限.*Previous/);
+overview.data.providers=[{...providers[0],canAssign:false},providers[2]];
+bulk();
+assert.ok(!summary());
+assert.ok(button(bulk(),'预览权限变更').disabled);
+toggle('Previous');
+assert.ok(!button(bulk(),'预览权限变更').disabled);
+click(button(bulk(),'取消'));
+assert.ok(!render().some(n=>n.type?.name==='PanelBulkProviderEditor'));
+assert.ok(button(render(),'移除 1 位用户'));
+assert.equal(calls.length,0);
+`)
+}
+
+func TestClientSelectionAndBulkModeStyles(t *testing.T) {
+	data, err := os.ReadFile("console_panel.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(data)
+	checkRule := func(selector string, expected ...string) {
+		t.Helper()
+		_, after, found := strings.Cut(css, selector)
+		rule, _, _ := strings.Cut(after, "}")
+		if !found || strings.Contains(rule, "outline: none") {
+			t.Fatalf("missing rule or suppressed outline for %s", selector)
+		}
+		for _, declaration := range expected {
+			if !strings.Contains(rule, declaration) {
+				t.Errorf("%s missing %s", selector, declaration)
+			}
+		}
+	}
+	checkRule(".console-page .console-table label.console-user-check {", "display: inline-grid", "place-items: center", "min-width: 44px", "min-height: 44px")
+	checkRule(`.console-page .console-table td .console-user-check input[type="checkbox"]`, " width: 18px", " height: 18px")
+	checkRule(`.console-page .console-bulk-toolbar button[aria-pressed="true"]`, "background: var(--console-accent-soft)", "color: var(--console-accent)")
+	checkRule("summary):focus-visible", "outline: 3px solid var(--console-accent)")
+}
+
+func TestClientEditConflictRecovery(t *testing.T) {
+	runClientListFixture(t, `
+(async()=>{
+  rows.push({id:'alice',tenant_id:'team',display_name:'Original',note:'A'});
+  const originalRead=context.usePanelRead;
+  let refreshes=0,readFailed=false;
+  context.usePanelRead=path=>({...originalRead(path),error:path==='/clients'&&readFailed,refresh:async()=>{
+    if(path==='/clients')readFailed=++refreshes===1;
+  }});
+  context.op.patch=async(path,body)=>{
+    calls.push([path,body.expected_revision,body.display_name,body.note]);
+    if(calls.length<=2){
+      revision+='a';
+      rows[0]={...rows[0],display_name:'Updated',note:'B',tenant_id:'default'};
+      if(calls.length===1)throw {response:{status:409}};
+      throw {data:{error:'configuration revision changed or missing'}};
+    }
+    if(calls.length===3)throw {status:409,data:{error:'configuration is managed by Home'}};
+    return {saved_revision:'r3',applied_revision:'r3'};
+  };
+  click(button(render(),'编辑'));
+  const field=name=>editor().find(n=>n.props.name===name);
+  const submit=()=>editor().find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{
+    display_name:field('display_name').props.value,note:field('note').props.value,tenant_id:field('tenant_id').props.value}});
+  assert.equal(field('tenant_id').props.value,'team');
+  change(field('display_name'),'Draft');
+  change(field('note'),'My note');
+  await submit();
+  assert.equal(refreshes,1);
+  assert.ok(editor().some(n=>n.props.children.includes(messages['users.latestUnavailable'][1])));
+  await click(button(editor(),'刷新'));
+  assert.ok(editor().some(n=>n.props.role==='alert'&&n.props.children.includes(messages['users.editConflict'][1])));
+  assert.equal(field('display_name').props.value,'Draft');
+  assert.equal(field('tenant_id').props.value,'team');
+  await submit();
+  assert.equal(calls.length,1,'unresolved conflict resubmitted the stale revision');
+  click(button(editor(),'保留草稿'));
+  await submit();
+  assert.deepEqual(calls[1],['/clients/alice','r0a','Draft','My note']);
+  click(button(editor(),'重新加载用户资料'));
+  editor();
+  assert.equal(field('display_name').props.value,'Updated');
+  assert.equal(field('tenant_id').props.value,'default');
+  await submit();
+  assert.deepEqual(calls[2],['/clients/alice','r0aa','Updated','B']);
+  assert.ok(editor().some(n=>n.props.error&&n.props.children.includes('configuration is managed by Home')));
+  await submit();
+  assert.equal(editor()[0].props.open,false);
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestClientImportRetryPartialFailureAndKeyProtection(t *testing.T) {
+	runClientListFixture(t, `
+(async()=>{
+  click(button(render(),'新增用户'));
+  click(button(editor(),'Excel 批量导入'));
+  const file=()=>excel().find(n=>n.props.type==='file');
+  await file().props.onChange({target:{files:[{name:'users.csv',text:async()=>'id\na\nb'}]}});
+  const post=context.op.post;
+  let attempts=0;
+  context.op.post=async(path,body)=>{
+    if(++attempts===1||body.id==='b')throw {data:{error:'try again'}};
+    return post(path,body);
+  };
+  const submit=()=>excel().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+  const failed=()=>excel().find(n=>n.props.error&&n.props.children.join('').includes('try again'));
+  await submit();
+  assert.ok(file()&&failed());
+  assert.ok(!button(excel(),'创建 2 位用户').disabled);
+  assert.ok(button(editor(),'取消'));
+  assert.ok(!excel().some(n=>n.type==='textarea'));
+  await submit();
+  assert.ok(!file()&&failed());
+  assert.ok(button(editor(),'已保存，关闭'));
+  const keys=()=>excel().find(n=>n.type==='textarea').props.value;
+  assert.match(keys(),/fixture-a/);
+  let prompts=0,accepted=false;
+  context.window.confirm=message=>{assert.equal(message,messages['users.discardImportKeys'][1]);prompts++;return accepted;};
+  assert.equal(editor()[0].props.confirmClose(),false);
+  click(button(editor(),'单个新增'));
+  assert.equal(editor()[0].props.confirmClose(),false);
+  click(button(editor(),'取消'));
+  const single=()=>editor().find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{id:'c'}});
+  await single();
+  assert.equal(prompts,4);
+  assert.ok(editor()[0].props.open);
+  assert.equal(attempts,3);
+  click(button(editor(),'Excel 批量导入'));
+  assert.match(keys(),/fixture-a/);
+  click(button(editor(),'单个新增'));
+  accepted=true;
+  await single();
+  assert.equal(prompts,5);
+  assert.equal(attempts,4);
+  assert.equal(editor()[0].props.open,false);
+  assert.equal(render().find(n=>n.type?.name==='PanelClientEditor').props.importProps.result,null);
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestClientImportControlCharacters(t *testing.T) {
+	runClientListFixture(t, `
+(async()=>{
+  const fields=['id','display_name','tenant_id','note'];
+  for(const field of fields)for(const code of [0,9,10,13,31,127,133]){
+    const cells=['alice','Alice','team','OK'];
+    cells[fields.indexOf(field)]+=String.fromCharCode(code);
+    cells.line=17;
+    const [row]=context.clientImportRows([fields,cells],'default',[],tenants);
+    assert.deepEqual([row.line,row.error,row.controlField],[17,'users.importControl',field]);
+  }
+  click(button(render(),'新增用户'));
+  click(button(editor(),'Excel 批量导入'));
+  await excel().find(n=>n.props.type==='file').props.onChange({target:{files:[
+    {name:'users.csv',text:async()=>'id,note\nalice,ok\nbob,"two\nlines"'}]}});
+  assert.ok(button(excel(),'创建 2 位用户').disabled);
+  assert.ok(excel().some(n=>n.type==='li'&&/第 3 行.*note.*控制字符/.test(n.props.children.join(''))));
+  await excel().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+  assert.equal(calls.length,0);
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestClientRemovalWhileImportResultsAreOpen(t *testing.T) {
+	runClientListFixture(t, `
+(async()=>{
+  rows.push({id:'existing'});
+  assert.ok(!render().some(n=>n.props.children[0]==='Excel 批量导入'));
+  click(button(render(),'新增用户'));
+  change(editor().find(n=>n.props.name==='display_name'),'keep me');
+  click(button(editor(),'Excel 批量导入'));
+  assert.equal(byName(excel(),'管理现有用户').type,'section');
+  assert.ok(excel().some(n=>n.props.download==='users-template.csv'));
+  const upload=csv=>excel().find(n=>n.props.type==='file').props.onChange({target:{files:[{name:'users.csv',text:async()=>csv}]}});
+  await upload('id\nexisting');
+  assert.ok(button(excel(),'创建 1 位用户').disabled);
+  await click(button(excel(),'移除'));
+  assert.ok(!button(excel(),'创建 1 位用户').disabled);
+  await upload('id,display_name\n2,"Two, User"\n3,Three\n4,Four');
+  click(button(editor(),'单个新增'));
+  assert.equal(editor().find(n=>n.props.name==='display_name').props.value,'keep me');
+  click(button(editor(),'Excel 批量导入'));
+  assert.ok(button(excel(),'创建 3 位用户'));
+  const submit=excel().find(n=>n.type==='form').props.onSubmit;
+  const event={preventDefault(){}};
+  const parent=render().find(n=>n.type?.name==='PanelClientEditor').props;
+  const pending=submit(event);
+  await Promise.all([submit(event),parent.save({id:'collision'}),parent.importProps.removeUsers([{id:'2'}])]);
+  await pending;
+  assert.deepEqual(calls,[['/clients/existing','r0'],['/clients','r0a'],['/clients','r0aa'],['/clients','r0aaa']]);
+  const keys=()=>excel().find(n=>n.type==='textarea')?.props.value;
+  assert.match(keys(),/Two, User\t2\tfixture-2/);
+  click(button(editor(),'单个新增'));
+  click(button(editor(),'Excel 批量导入'));
+  assert.match(keys(),/Three\t3\tfixture-3/);
+  assert.ok(byName(excel(),'管理现有用户'));
+  const removal=click(button(excel(),'移除'));
+  assert.ok(button(excel(),'移除').disabled);
+  await removal;
+  assert.doesNotMatch(keys(),/fixture-2/);
+  assert.match(keys(),/Four\t4\tfixture-4/);
+  click(button(excel(),'选择全部'));
+  await click(button(excel(),'移除 2 位用户'));
+  assert.deepEqual(calls.slice(-3).map(([path])=>path),['/clients/2','/clients/3','/clients/4']);
+  assert.equal(keys(),undefined);
+  assert.ok(excel().some(n=>n.props.children.includes('已创建 3 位用户。')));
+  assert.ok(editor()[0].props.open);
+  click(button(editor(),'已保存，关闭'));
+  assert.equal(render().find(n=>n.type?.name==='PanelClientEditor').props.importProps.result,null);
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
 }
 
 func TestManagedQuotaNavigationAndExactEditing(t *testing.T) {
@@ -234,8 +573,8 @@ const state = []; let index = 0;
 const blank = new Proxy({}, {get: () => ''});
 const context = {Intl,URLSearchParams,BigInt,console,
   window:{location:{hash:'#/quota'}},
-  dr:()=>({search:context.window.location.hash.split('?')[1] ?? ''}),
-  mr:()=>path=>{context.window.location.hash='#'+path;},
+  dr:()=>({search:context.window.location.hash.split('?')[1] ?? '',state:context.route?.options?.state}),
+  mr:()=>(path,options)=>{context.route={path,options};if(typeof path==='string')context.window.location.hash='#'+path;},
   Om:fn=>fn({connectionStatus:'connected'}),ng(){},Yi:'link',E9:blank,eN:blank,PN:blank,tN:blank,
   y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
     useState(initial){const key=index++;if(!(key in state))state[key]=typeof initial==='function'?initial():initial;return[state[key],value=>{state[key]=typeof value==='function'?value(state[key]):value;}];},useRef:value=>({current:value}),useEffect(){},useCallback:fn=>fn}
@@ -252,6 +591,8 @@ context.useConsoleReadNotice=()=>{};
 for(const file of ['quota_locale.js','quota_bulk_panel.js','provider_catalog.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
 vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),context);
 assert.equal(vm.runInContext('buildProviderCatalog([]).length',context),0);
+assert.equal(vm.runInContext('buildProviderCatalog([],[],[],null).length',context),0);
+assert.equal(vm.runInContext('buildProviderCatalog([],[],[],[{id:"test",status:"disabled"}])[0].status',context),'disabled');
 assert.equal(vm.runInContext('buildProviderCatalog([],[{registration_id:"pending-plan",state:"deployment_pending"}]).length',context),0);
 assert.equal(vm.runInContext('buildProviderCatalog([],[{registration_id:"ready-plan",state:"ready"}],[],[{id:"codex",credentials:[{kind:"oauth"}]}]).length',context),1);
 assert.equal(vm.runInContext('buildProviderCatalog([{name:"Example Service","base-url":"https://example.test"}],[],[],[{id:"openai-compatible-example service",credentials:[]}])[0].name',context),'Example Service');
@@ -264,7 +605,16 @@ function button(tree,label){const found=walk(tree).find(n=>n.type==='button'&&n.
 context.window.location.hash='#/quota?view=users';
 walk(render()).find(n=>n.type?.name==='ManagedClientTable').props.onEdit({id:'alice'});
 assert.match(context.window.location.hash,/provider=codex.*client=alice|client=alice.*provider=codex/);
-assert.equal(walk(render()).find(n=>n.type?.name==='ManagedClientPolicyEditor').props.client.id,'alice');
+const editorFromList=()=>walk(render()).find(n=>n.type?.name==='ManagedClientPolicyEditor').props;
+assert.equal(editorFromList().client.id,'alice');
+assert.equal(context.route.options.state.quotaReturn,'users');
+editorFromList().onClose();
+assert.equal(context.route.path,-1,'closing a list edit must return to its opener without pushing another location');
+editorFromList().onClose();
+assert.equal(context.route.options.replace,true,'a direct link must close by replacing the detail entry');
+assert.ok(context.route.path.includes('view=users'));
+assert.equal(vm.runInContext('quotaProviderURL("openai-compatible-a & b",{view:"users"})',context),
+  '/quota?provider=openai-compatible-a+%26+b&view=users');
 context.window.location.hash='#/quota?provider=codex&view=overall';
 assert.ok(walk(render()).some(n=>n.type?.name==='ManagedQuotaSummary'));
 context.window.location.hash='#/quota?provider=codex&view=users';
@@ -296,14 +646,43 @@ assert.equal(table.props.clients.length,20,'large user list is not bounded');
 walk(tree).find(n=>typeof n.type==='function'&&n.type.name==='ConsolePagination').props.onChange(1);tree=render();
 table=walk(tree).find(n=>typeof n.type==='function'&&n.type.name==='ManagedClientTable');
 assert.equal(table.props.clients[0].id,'user-20');
-button(tree,'选择本页').props.onClick();tree=render();
-assert.equal(walk(tree).find(n=>n.type?.name==='ManagedClientTable').props.checked.size,20);
-button(tree,'选择全部匹配用户（45）').props.onClick();tree=render();
-assert.equal(walk(tree).find(n=>n.type?.name==='ManagedClientTable').props.checked.size,45);
+const quotaTable=()=>walk(render()).find(n=>n.type?.name==='ManagedClientTable').props;
+const bar=()=>walk(render()).find(n=>n.props.className?.includes('console-bulk-toolbar'));
+assert.ok(!bar());
+table.props.toggle('user-20',true);
+assert.equal(quotaTable().checked.size,1);
+button(render(),'选择全部').props.onClick();
+assert.equal(quotaTable().checked.size,45);
+assert.ok(walk(render()).some(n=>n.props.role==='status'&&n.props.children[0]==='已选 45 / 45'));
+assert.ok(bar());
+button(render(),'取消全选').props.onClick();
+assert.ok(!bar());
+vm.runInContext('const readLarge=usePanelRead; usePanelRead=path=>{const result=readLarge(path);result.data.clients[0].disabled=true;result.data.clients[1].allowed_providers=["other"];return result;}',context);
+button(render(),'选择全部').props.onClick();
+assert.equal(quotaTable().checked.size,43);
+assert.ok(!quotaTable().checked.has('user-0')&&!quotaTable().checked.has('user-1'));
+const include=checked=>walk(render()).find(n=>n.props.className==='console-include-disabled').props.children[0].props.onChange({target:{checked}});
+include(true);
+button(render(),'选择全部').props.onClick();
+assert.ok(quotaTable().checked.has('user-0')&&!quotaTable().checked.has('user-1'));
+include(false);
+assert.equal(walk(render()).find(n=>n.type?.name==='QuotaSelectionNotice').props.excluded[0].reason,'quota.bulkDisabled');
+assert.ok(button(render(),'取消全选'));
+quotaTable().toggle('user-20',false);
+button(render(),'选择全部').props.onClick();
+assert.ok(quotaTable().checked.has('user-20'),'excluded IDs cannot stand in for eligible IDs');
+tree=render();
 walk(tree).find(n=>n.type==='input'&&n.props.placeholder==='用户名或客户端 ID').props.onChange({target:{value:'user-44'}});tree=render();
 table=walk(tree).find(n=>typeof n.type==='function'&&n.type.name==='ManagedClientTable');
 assert.equal(table.props.clients.length,1);assert.equal(table.props.clients[0].id,'user-44','search failed to reset pagination');
 assert.equal(table.props.checked.size,0,'search retained hidden checked users');
+button(tree,'选择全部').props.onClick();
+vm.runInContext('const readEnabled=usePanelRead; usePanelRead=path=>{const result=readEnabled(path);result.data.clients[44].disabled=true;return result;}',context);
+assert.equal(quotaTable().checked.size,0);
+assert.ok(bar(),'excluded-only selections must remain reviewable');
+button(render(),'取消全选').props.onClick();
+assert.ok(!bar());
+assert.equal(button(render(),'选择全部').props.disabled,true);
 assert.equal(vm.runInContext('quotaSaveError({status:409,apiCode:"quota.revision_conflict"})[0]',context),'quota.conflict');
 assert.equal(vm.runInContext('quotaSaveError({status:409,data:{code:"quota.binding_conflict",error:"deepseek ... previous ledger is nonempty"}})[0]',context),'quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests');
 assert.equal(vm.runInContext('quotaSaveError({status:409,data:{error:"previous ledger is nonempty; verified migration is required"}})[0]',context),'quota.review_the_previous_ledger_and_confirm_migration_to_resume_requests');
@@ -313,6 +692,15 @@ assert.equal(vm.runInContext('quotaSaveError({status:503})[0]',context),'quota.u
 assert.equal(vm.runInContext("JSON.stringify(quotaSelectedRows([{id:'b',policy:{weekly:'2'}},{id:'a',policy:{weekly:'3'}},{id:'c',policy:{}}], new Set(['a','b','c']), {five:5n}, true, [['five'],['weekly']]).map(({id,policy})=>[id,policy]))",context),
  '[["a",{"weekly":"3","five":"0.000000002"}],["b",{"weekly":"2","five":"0.000000002"}],["c",{"five":"0.000000001"}]]',
  'equal division must conserve every nano-unit and retain unedited values');
+context.batch=[{id:'a'},{id:'b',disabled:true},{id:'c',allowed_providers:['deepseek']},{id:'d'}];
+const recipients=vm.runInContext('quotaSelectionBreakdown(batch,new Set(["a","b","c","d"]),"codex",false)',context);
+assert.deepEqual([...recipients.selected],['a','d']);
+assert.deepEqual(Array.from(recipients.excluded,r=>[r.id,r.reason]),[['b','quota.bulkDisabled'],['c','quota.bulkNoPermission']]);
+const paused=vm.runInContext('quotaSelectionBreakdown(batch,new Set(["b","c","deleted"]),"codex",true)',context);
+assert.deepEqual([...paused.selected],['b'],'including disabled users must never add an unauthorized user');
+assert.deepEqual(Array.from(paused.excluded,r=>r.reason),['quota.bulkNoPermission','quota.bulkMissing']);
+assert.equal(vm.runInContext('quotaDivisionText(quotaNano("40"),2)',context),'40 ÷ 2 = 20');
+assert.equal(vm.runInContext('quotaDivisionText(5n,3)',context),'0.000000005 = 2 × 0.000000002 + 1 × 0.000000001');
 assert.equal(walk(tree).some(n=>typeof n.type==='function'&&n.type.name==='ManagedQuotaHistory'),false,'history ranking leaked into quota settings');
 const priorCatalog=context.useProviderCatalog;
 state.length=0;
@@ -335,6 +723,18 @@ assert.ok(!walk(tree).some(n=>n.type?.name==='ManagedQuotaSummary'));
 context.useProviderCatalog=priorCatalog;
 async function testAmbiguousBatchSave() {
  state.length=0;
+ const glm=vm.runInContext('localizedQuotaProvider(quotaProviders[2])',context);
+ const users=[{}, {'weekly-points':'1'}, {'five-hour-points':'2','weekly-points':'0'},
+   {'five-hour-points':'0.000000001','weekly-points':'1'}].map((policy,i)=>({id:'u'+i,policy}));
+ const badges=walk(context.ManagedClientTable({provider:glm,clients:users,checked:new Set()})).filter(n=>n.props.role==='status');
+ assert.deepEqual(badges.map(n=>n.props.children.at(-1)),['quota.unallocated','quota.incomplete','quota.incomplete','quota.allocated'].map(k=>context.consoleText(k)));
+ assert.ok(badges[1].props.className.includes('console-quota-badge-warning'));
+ const single=()=>{index=0;return context.ManagedClientPolicyEditor({provider:glm,client:users[1],state:{revision:'v1',clients:users},inSheet:true});};
+ assert.ok(JSON.stringify(single()).includes(context.consoleText('quota.glmBothRequired')));
+ walk(single()).find(n=>n.props.name==='five-hour-points').props.onChange({target:{value:'4'}});
+ assert.ok(!JSON.stringify(single()).includes(context.consoleText('quota.glmBothRequired')));
+ assert.equal(context.quotaAllocationStatus({...glm,id:'custom'},users[2].policy),'incomplete');
+ state.length=0;
  let writes=0, reads=0, cleared=0, outgoing;
  context.y.useRef=value=>{const key=index++;return state[key]??(state[key]={current:value});};
  context.op={patch:async(_path,body)=>{writes++;outgoing=body;throw new Error('connection lost');}};
@@ -346,7 +746,19 @@ async function testAmbiguousBatchSave() {
  walk(bulk()).find(n=>n.type==='input'&&n.props.type==='checkbox').props.onChange({target:{checked:true}});
  walk(bulk()).find(n=>n.type==='input'&&n.props.inputMode==='decimal').props.onChange({target:{value:'5'}});
  walk(bulk()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ assert.ok(!JSON.stringify(bulk()).includes(context.consoleText('quota.glmBothRequired')));
+ const fiveHour=value=>walk(bulk()).find(n=>n.type==='input'&&n.props.inputMode==='decimal').props.onChange({target:{value}});
+ fiveHour('0');
+ walk(bulk()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ assert.ok(JSON.stringify(bulk()).includes(context.consoleText('quota.glmBothRequired')));
+ assert.ok(JSON.stringify(bulk()).includes('分配不完整'));
+ fiveHour('5');
+ walk(bulk()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ context.bulkProps.excluded=[{id:'removed',reason:'quota.bulkMissing'}];
+ assert.equal(button(bulk(),'保存批量分配').props.disabled,true,'changed recipients require a fresh preview');
+ walk(bulk()).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  const save=button(bulk(),'保存批量分配').props.onClick;
+ assert.equal(button(bulk(),'保存批量分配').props.disabled,false);
  await Promise.all([save(),save()]);
  assert.equal(writes,1,'ambiguous save was retried');
  assert.equal(reads,1,'ambiguous save was not reconciled');
@@ -355,7 +767,79 @@ async function testAmbiguousBatchSave() {
  assert.equal(outgoing.clients[0].policy['weekly-points'],'3');
  assert.equal(context.notifications.at(-1).key,'quota.saved','observed write was misreported');
 }
-testAmbiguousBatchSave().catch(error=>{console.error(error);process.exitCode=1;});
+async function testQuotaDraft() {
+ state.length=0;
+ const writes=[];
+ context.op={patch:async(path,body)=>{writes.push(body);return {saved_revision:'r3',applied_revision:'r3'};}};
+ const client={id:'a',policy:{week:'25',other:'3'}};
+ context.editProps={client,provider:{id:'custom',unit:'Points',fields:[['week','','Week'],['other','','Other']]},
+   state:{revision:'r1',policy:{},clients:[client]},inSheet:true,refresh:async()=>{}};
+ const form=()=>{index=0;return vm.runInContext('ManagedClientPolicyEditor(editProps)',context);};
+ const input=()=>walk(form()).find(n=>n.props?.name==='week').props;
+ const conflict=()=>walk(form()).find(n=>n.type?.name==='QuotaDraftConflict')?.props;
+ const submit=()=>form().props.onSubmit({preventDefault(){}});
+ input().onChange({target:{value:'17.000000009'}});
+ client.usage={week:{used:'9'}};
+ assert.equal(input().value,'17.000000009');
+ assert.ok(!conflict(),'usage refresh incorrectly invalidated the configuration');
+ context.editProps.state.revision='r2';
+ client.policy.week='29';client.policy.other='7';
+ assert.equal(input().value,'17.000000009');
+ assert.equal(conflict().draft.revision,'r1');
+ assert.match(conflict().latest,/29/);
+ await submit();
+ assert.equal(writes.length,0,'stale draft overwrote a concurrent change');
+ conflict().draft.keep();
+ await submit();
+ assert.equal(writes[0].expected_revision,'r2');
+ assert.deepEqual({...writes[0].clients[0].policy},{week:'17.000000009',other:'7'},'review must preserve the other updated field');
+ context.editProps.state.revision='r3';
+ conflict().draft.reload();
+ assert.equal(input().value,'29');
+ assert.ok(!conflict());
+ const submitted={isConnected:true};
+ let finish,closed=0;
+ context.editProps.onClose=()=>closed++;
+ context.op.patch=()=>new Promise(resolve=>{finish=resolve;});
+ const pending=form().props.onSubmit({preventDefault(){},currentTarget:submitted});
+ submitted.isConnected=false;
+ finish({saved_revision:'r4',applied_revision:'r4'});
+ await pending;
+ assert.equal(closed,0,'a late save response navigated away from the list twice');
+}
+async function testIdentityToQuota() {
+ state.length=0;
+ vm.runInContext(fs.readFileSync('client_management_panel.js','utf8'),context);
+ context.yT='sheet'; context.y.useId=()=> 'edit-user';
+ context.FormData=class{constructor(form){this.form=form;}get(key){return this.form[key]??'';}getAll(key){return this.form[key]??[];}};
+ const providers=[{id:'codex',name:'Codex'},{id:'deepseek',name:'DeepSeek'}];
+ const routes=[]; let applied=false;
+ let savedBody;
+ context.identityProps={open:true,client:{id:'a',allowed_providers:['deepseek','dormant']},tenants:[],providers,quotaProviders:providers,
+   openQuota:path=>routes.push(path),save:async body=>{savedBody=body;return applied;},remember:()=>{}};
+ const form=()=>{index=0;return vm.runInContext('PanelClientEditor(identityProps)',context);};
+ const nodes=()=>walk(form());
+ const link=()=>nodes().find(n=>n.type==='link');
+ assert.ok(!nodes().some(n=>n.type==='nav'),'editing an existing user exposed creation tabs');
+ assert.equal(link().props.to,'/quota?provider=deepseek&view=detail&client=a');
+ nodes().find(n=>n.props?.name==='note').props.onChange({target:{value:'new note'}});
+ let prevented=false;
+ link().props.onClick({preventDefault(){prevented=true;}});
+ assert.ok(prevented,'quota navigation dropped unsaved identity edits');
+ const submit=()=>nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{provider:['deepseek'],note:'new note'},
+   nativeEvent:{submitter:{value:'quota'}}});
+ await submit();
+ assert.equal(routes.length,0,'a failed or pending save must not advance to quota');
+ assert.deepEqual([...savedBody.allowed_providers].sort(),['deepseek','dormant']);
+ applied=true;
+ await submit();
+ assert.deepEqual(routes,[link().props.to]);
+ nodes().find(n=>n.type==='select'&&!n.props.name).props.onChange({target:{value:'codex'}});
+ assert.equal(nodes().find(n=>n.type?.name==='QuotaAccessNotice').props.restricted,true);
+ nodes().find(n=>n.props?.name==='provider'&&n.props.value==='codex').props.onChange({target:{checked:true}});
+ assert.equal(nodes().find(n=>n.type?.name==='QuotaAccessNotice').props.restricted,false);
+}
+testAmbiguousBatchSave().then(testQuotaDraft).then(testIdentityToQuota).catch(error=>{console.error(error);process.exitCode=1;});
 
 `
 	dir := t.TempDir()
@@ -398,7 +882,7 @@ const context = {Intl,URLSearchParams,BigInt,console,Date,counter:{unmounted:fal
      return {connection_id:body.connection_id,verified,allowed:true,manual_budget_required:path.includes('/codex/'),capacity:path.includes('/codex/')?{}:{'five-hour-points':'10','weekly-points':'30'},observed_at:new Date().toISOString(),weekly_reset:verified?new Date(Date.now()+86400000).toISOString():null};
    }
    if(deferSetup)return new Promise((resolve,reject)=>{resolveSetup=()=>{config.revision='saved-late';config.policy={...config.policy,...body.limits};resolve({revision:'saved-late',saved_revision:'saved-late',applied_revision:'saved-late',active:false});};rejectSetup=reject;});
-   config.revision='r2';return {revision:'r2',saved_revision:'r2',applied_revision:'r2',active:false,
+   config.revision='r2';config.policy={...config.policy,...body.limits};return {revision:'r2',saved_revision:'r2',applied_revision:'r2',active:false,
      assessment:{warnings:Object.values(body.limits ?? {}).includes('10.000000001') ? [{code:'quota.local_exceeds_upstream'}] : []}};
  }},
  y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
@@ -438,9 +922,20 @@ function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit(
  assert.equal(drafts.length,2,'refresh cleared the lower-limit checkbox');
  assert.equal(drafts[0].props.value,'4.123456789','refresh replaced the five-hour draft');
  assert.equal(drafts[1].props.value,'9.987654321','refresh replaced the weekly draft');
+ const review=()=>walk(render()).find(n=>n.type?.name==='QuotaDraftConflict')?.props;
+ config.revision='concurrent';config.policy['weekly-points']='23';
+ await button(render(),'读取套餐').props.onClick();
+ assert.equal(review().draft.revision,'r1');
+ assert.match(review().latest,/23/);
+ assert.equal(button(render(),'保存套餐设置').props.disabled,true);
+ await submit(render());
+ assert.ok(!calls.some(c=>c.path.endsWith('/setup')));
+ review().draft.keep();tree=render();
+ assert.equal(walk(tree).filter(n=>n.props.inputMode==='decimal')[1].props.value,'9.987654321');
  let input=walk(tree).find(n=>n.type==='input'&&n.props.inputMode==='decimal');
  input.props.onChange({target:{value:'10.000000001'}});tree=render();await submit(tree);tree=render();
  assert.equal(calls.filter(call=>call.path.endsWith('/setup')).length,1,'valid over-cap value was blocked');
+ assert.equal(calls.at(-1).body.expected_revision,'concurrent');
  assert.equal(context.notifications.at(-1).key,'quota.savedWarnings');
  assert.equal(context.notifications.at(-1).tone,'warning');
  input=walk(tree).find(n=>n.type==='input'&&n.props.inputMode==='decimal');
@@ -493,6 +988,26 @@ function submit(tree){return walk(tree).find(n=>n.type==='form').props.onSubmit(
  assert.equal(walk(tree).find(n=>n.type==='input'&&n.props.name==='weekly-credits').props.value,'123.123456789','verified status inferred a different budget');
  const resetRow=walk(tree).find(n=>n.props?.['data-quota-row']==='reset');
  assert.equal(walk(resetRow).filter(n=>n.type==='time'&&Date.parse(n.props.dateTime)>Date.now()).length,1,'Codex reset is not a semantic time value');
+ config.policy={'weekly-credits':'123.123456789','account-id':'c','pool-id':'pool'};
+ config.upstream={source:'snapshot',account_id:'c',pool_id:'pool',weekly_used_percent:'7',observed_at:'2020-01-01T00:00:00Z'};
+ const weekly=()=>walk(render()).find(n=>n.props.name==='weekly-credits').props;
+ deferPreview=true;
+ const refreshing=button(render(),'刷新上游状态').props.onClick();
+ weekly().onChange({target:{value:'42'}});
+ config.revision='other';config.policy['weekly-credits']='76';
+ resolvePreview({connection_id:'c',verified:true,weekly_used_percent:'59',observed_at:new Date().toISOString(),source:'new-preview'});
+ await refreshing;
+ assert.ok(JSON.stringify(render()).includes('new-preview'));
+ assert.equal(weekly().value,'42');
+ assert.match(review().latest,/76/);
+ assert.equal(button(render(),'保存周预算').props.disabled,true);
+ review().draft.reload();
+ assert.equal(weekly().value,'76');
+ assert.ok(!review());
+ config.upstream.observed_at='2099-01-01T00:00:00Z';
+ assert.ok(JSON.stringify(render()).includes('snapshot'));
+ delete config.upstream;
+ deferPreview=false;
  for(const outcome of ['saved','rejected']){
    hooks.length=0;index=0;config.revision='before-late-'+outcome;config.policy={'weekly-credits':'10'};
    context.counter.unmounted=false;context.counter.lateWrites=0;context.counter.refreshes=0;

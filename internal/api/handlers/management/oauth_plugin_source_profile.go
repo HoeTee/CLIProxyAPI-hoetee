@@ -16,7 +16,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
-var oauthSourceProfileFields = []string{"provider_id", "provider_name", "provider_created_order", "provider_setup_pending", "oauth_provider", "prefix", "excluded_models"}
+var oauthSourceProfileFields = []string{"provider_id", "provider_name", "provider_created_order", "provider_setup_pending", "oauth_provider", "prefix", "excluded_models", "selected_models", "model_aliases", "model-aliases"}
 
 func (h *Handler) patchOAuthPluginSourceProfile(c *gin.Context, name string, target *coreauth.Auth, fields map[string]json.RawMessage, retrySet bool) {
 	sourcePath := strings.TrimSpace(authAttribute(target, coreauth.AttributeVirtualSource))
@@ -29,8 +29,8 @@ func (h *Handler) patchOAuthPluginSourceProfile(c *gin.Context, name string, tar
 		return
 	}
 	for key := range fields {
-		if key != "provider_name" && key != "prefix" && key != "excluded_models" {
-			c.JSON(http.StatusConflict, gin.H{"error": "plugin source editing supports provider_name, prefix and excluded_models only"})
+		if key != "provider_name" && key != "prefix" && key != "excluded_models" && key != "model_aliases" {
+			c.JSON(http.StatusConflict, gin.H{"error": "plugin source editing supports provider_name, prefix, excluded_models and model_aliases only"})
 			return
 		}
 	}
@@ -72,6 +72,12 @@ func (h *Handler) patchOAuthPluginSourceProfile(c *gin.Context, name string, tar
 			}
 			value = strings.TrimSpace(text)
 			source.Prefix = value.(string)
+		case "model_aliases":
+			if err := patchModelAliases(source, raw); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			continue
 		case "excluded_models":
 			if value != nil {
 				var values []string
@@ -83,14 +89,23 @@ func (h *Handler) patchOAuthPluginSourceProfile(c *gin.Context, name string, tar
 		}
 		source.Metadata[key] = value
 	}
+	coreauth.SetOAuthModelAliasesAttribute(source, coreauth.ExtractModelAliases(source.Metadata))
+	synthesizer.ApplyAuthExcludedModelsMeta(source, h.cfg, authFileModelExclusions(source.Metadata), "oauth")
 	ctx := c.Request.Context()
 	if source.OAuthProviderName() != "" {
-		draft := &oauthProviderDraft{Name: source.OAuthProviderName(), AuthID: source.ID, Prefix: source.Prefix, PrefixSet: true}
+		draft := &oauthProviderDraft{Name: source.OAuthProviderName(), AuthID: source.ID, Prefix: source.Prefix, PrefixSet: true, ProfileEdit: true}
 		ctx = context.WithValue(ctx, oauthOnboardingDraftKey{}, draft)
 		if err := h.prepareOAuthProviderRecord(ctx, source); err != nil {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
+	}
+	h.mu.Lock()
+	errNamespace := h.validateProviderNamespaces(h.cfg, source)
+	h.mu.Unlock()
+	if errNamespace != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": errNamespace.Error()})
+		return
 	}
 	delete(source.Metadata, "provider_setup_pending")
 	previousChildren := []*coreauth.Auth{}
@@ -142,15 +157,12 @@ func (h *Handler) pluginChildWithSourceProfile(child *coreauth.Auth, metadata ma
 			next.Metadata[key] = value
 		}
 	}
+	coreauth.SetOAuthModelAliasesAttribute(next, coreauth.ExtractModelAliases(metadata))
 	next.Prefix, _ = metadata["prefix"].(string)
 	if next.Attributes == nil {
 		next.Attributes = map[string]string{}
 	}
-	excluded := []string{}
-	if raw, err := json.Marshal(metadata["excluded_models"]); err == nil {
-		_ = json.Unmarshal(raw, &excluded)
-	}
-	synthesizer.ApplyAuthExcludedModelsMeta(next, h.cfg, excluded, "oauth")
+	synthesizer.ApplyAuthExcludedModelsMeta(next, h.cfg, authFileModelExclusions(metadata), "oauth")
 	return next
 }
 
@@ -244,13 +256,7 @@ func (h *Handler) oauthNamespaceAuths(replacement *coreauth.Auth) ([]*coreauth.A
 			auths = append(auths, representative)
 			sourceModels[sourceID] = []string{}
 		}
-		for _, model := range registry.GetGlobalRegistry().GetModelsForClient(auth.ID) {
-			name := model.ID
-			if auth.Prefix != "" {
-				name = strings.TrimPrefix(strings.TrimPrefix(name, auth.Prefix+"/"), auth.Prefix+"-")
-			}
-			sourceModels[sourceID] = append(sourceModels[sourceID], name)
-		}
+		sourceModels[sourceID] = append(sourceModels[sourceID], registryUpstreamIDs(auth.ID, auth.Prefix)...)
 	}
 	if replacement != nil && !replaced {
 		auths = append(auths, replacement)

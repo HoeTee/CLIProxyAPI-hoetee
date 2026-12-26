@@ -197,7 +197,7 @@ func (f Filter) requestFacts(includeTokens, includeUnknown bool) (string, []any)
 			}
 		}
 		if f.PoolID != "" {
-			query += " AND json_extract(b.snapshot, '$.pool_id') = ?"
+			query += " AND b.pool_id = ?"
 			args = append(args, f.PoolID)
 		}
 		query += ")"
@@ -237,13 +237,15 @@ func (s *Store) ActiveTenants(ctx context.Context, f Filter, allowed []string) (
 	query += `SELECT tenant.value FROM json_each(?) AS tenant
 WHERE EXISTS (SELECT 1 FROM filtered WHERE tenant_id = tenant.value AND outcome != 'imported')
 ORDER BY tenant.value`
-	err := eachRow(ctx, s.readDB(), query, append(args, string(ids)), func(rows *sql.Rows) error {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		active = append(active, id)
-		return nil
+	err := s.withReadDB(func(db *sql.DB) error {
+		return eachRow(ctx, db, query, append(args, string(ids)), func(rows *sql.Rows) error {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			active = append(active, id)
+			return nil
+		})
 	})
 	return active, err
 }
@@ -276,11 +278,38 @@ func bucketFormat(bucket string) string {
 
 func (s *Store) Summary(ctx context.Context, f Filter) (Summary, error) {
 	result := Summary{Coverage: s.coverage(), Clients: []ClientTotals{}, Timeline: []TimeTotals{}}
-	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return result, err
-	}
-	defer rollbackQuery(tx)
+	w := s.prepareRollup(ctx, f)
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		if w.eligible {
+			ok, err := canUseRollupTx(ctx, tx, w.midStart, w.midEnd)
+			if err != nil {
+				return err
+			}
+			if ok {
+				format := bucketFormat(f.Bucket)
+				acc := newSummaryAccumulator()
+				if err := s.accumulateRollupSummary(ctx, tx, f, w.midStart, w.midEnd, format, acc); err != nil {
+					return err
+				}
+				if w.leading != nil {
+					if err := s.accumulateRawSummarySlice(ctx, tx, *w.leading, format, acc); err != nil {
+						return err
+					}
+				}
+				if w.trailing != nil {
+					if err := s.accumulateRawSummarySlice(ctx, tx, *w.trailing, format, acc); err != nil {
+						return err
+					}
+				}
+				return s.finalizeSummaryAccumulator(ctx, tx, acc, &result)
+			}
+		}
+		return s.summaryRaw(ctx, tx, f, &result)
+	})
+	return result, err
+}
+
+func (s *Store) summaryRaw(ctx context.Context, tx *sql.Tx, f Filter, result *Summary) error {
 	query, args := f.facts()
 	format := bucketFormat(f.Bucket)
 	type clientKey struct{ provider, id string }
@@ -292,7 +321,7 @@ func (s *Store) Summary(ctx context.Context, f Filter) (Summary, error) {
 	const clientsQuery = `SELECT provider, client_id,
 tenant_id,attribution,MAX(identity_conflict),MAX(printf('%020lld',at)||id), ` + sumColumns + `, ` + tokenCoverageColumns + `
 FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
-	err = eachRow(ctx, tx, query+clientsQuery, args, func(rows *sql.Rows) error {
+	err := eachRow(ctx, tx, query+clientsQuery, args, func(rows *sql.Rows) error {
 		var client clientKey
 		var counts Totals
 		var item TenantClientTotals
@@ -326,7 +355,7 @@ FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
 		return nil
 	})
 	if err != nil {
-		return result, err
+		return err
 	}
 	const timelineQuery = `SELECT strftime(?, at / 1000, 'unixepoch', '+8 hours') AS bucket_at, ` + sumColumns + ` FROM filtered GROUP BY bucket_at`
 	err = eachRow(ctx, tx, query+timelineQuery, append(args, format), func(rows *sql.Rows) error {
@@ -339,11 +368,11 @@ FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
 		return nil
 	})
 	if err != nil {
-		return result, err
+		return err
 	}
 	result.Billing, err = billingTotals(ctx, tx, f, format, tenantClients, timeline)
 	if err != nil {
-		return result, err
+		return err
 	}
 	for client, totals := range clients {
 		result.Clients = append(result.Clients, ClientTotals{Provider: client.provider, ClientID: client.id, Totals: *totals})
@@ -365,55 +394,47 @@ FROM filtered GROUP BY provider, client_id, tenant_id, attribution`
 		latestIDs[tenantGroupKey(*item)] = latest[key][20:]
 	}
 	slices.SortFunc(result.TenantClients, func(a, b TenantClientTotals) int { return strings.Compare(tenantGroupKey(a), tenantGroupKey(b)) })
-	if err := s.finishTenantSummary(ctx, tx, f, &result, latestIDs); err != nil {
-		return result, err
-	}
-	return result, tx.Commit()
+	return s.finishTenantSummary(ctx, tx, f, result, latestIDs)
 }
 
 func (s *Store) Requests(ctx context.Context, f Filter) (Requests, error) {
 	result := Requests{Coverage: s.coverage(), Rows: []Row{}, Limit: f.Limit, Offset: f.Offset}
 	query, args := f.facts()
-	tx, err := s.readDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return result, err
-	}
-	defer rollbackQuery(tx)
-	const page = `SELECT id, at, client_id, provider, model, outcome, status_code, MAX(primary_row),
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		const page = `SELECT id, at, client_id, provider, model, outcome, status_code, MAX(primary_row),
 tenant_id,tenant_name,user_name,attribution,MAX(identity_conflict),
 SUM(input_tokens), SUM(output_tokens), SUM(cached_tokens), COUNT(*) OVER ()
 FROM filtered GROUP BY id, provider ORDER BY at DESC, id DESC, provider LIMIT ? OFFSET ?`
-	err = eachRow(ctx, tx, query+page, append(args, f.Limit, f.Offset), func(rows *sql.Rows) error {
-		var item Row
-		var key string
-		var at int64
-		var primary int
-		if err := rows.Scan(&key, &at, &item.ClientID, &item.Provider, &item.Model, &item.Outcome, &item.StatusCode, &primary,
-			&item.TenantID, &item.TenantName, &item.UserName, &item.Attribution, &item.IdentityConflict,
-			&item.InputTokens, &item.OutputTokens, &item.CachedTokens, &result.Total); err != nil {
+		err := eachRow(ctx, tx, query+page, append(args, f.Limit, f.Offset), func(rows *sql.Rows) error {
+			var item Row
+			var key string
+			var at int64
+			var primary int
+			if err := rows.Scan(&key, &at, &item.ClientID, &item.Provider, &item.Model, &item.Outcome, &item.StatusCode, &primary,
+				&item.TenantID, &item.TenantName, &item.UserName, &item.Attribution, &item.IdentityConflict,
+				&item.InputTokens, &item.OutputTokens, &item.CachedTokens, &result.Total); err != nil {
+				return err
+			}
+			item.At = time.UnixMilli(at).UTC()
+			item.UsageOnly = primary == 0
+			item.RequestID, _ = strings.CutPrefix(key, "live:")
+			if item.Outcome == "imported" {
+				item.RequestID = ""
+			}
+			result.Rows = append(result.Rows, item)
+			return nil
+		})
+		if err != nil {
 			return err
 		}
-		item.At = time.UnixMilli(at).UTC()
-		item.UsageOnly = primary == 0
-		item.RequestID, _ = strings.CutPrefix(key, "live:")
-		if item.Outcome == "imported" {
-			item.RequestID = ""
+		if len(result.Rows) == 0 && f.Offset != 0 {
+			if err := tx.QueryRowContext(ctx, query+`SELECT COUNT(*) FROM (SELECT 1 FROM filtered GROUP BY id, provider)`, args...).Scan(&result.Total); err != nil {
+				return err
+			}
 		}
-		result.Rows = append(result.Rows, item)
-		return nil
+		return attachBilling(ctx, tx, &result, f)
 	})
-	if err != nil {
-		return result, err
-	}
-	if len(result.Rows) == 0 && f.Offset != 0 {
-		if err := tx.QueryRowContext(ctx, query+`SELECT COUNT(*) FROM (SELECT 1 FROM filtered GROUP BY id, provider)`, args...).Scan(&result.Total); err != nil {
-			return result, err
-		}
-	}
-	if err := attachBilling(ctx, tx, &result, f); err != nil {
-		return result, err
-	}
-	return result, tx.Commit()
+	return result, err
 }
 
 type rowQueryer interface {
@@ -426,22 +447,57 @@ type querySnapshot interface {
 	PrepareContext(context.Context, string) (*sql.Stmt, error)
 }
 
-func eachRow(ctx context.Context, db rowQueryer, query string, args []any, scan func(*sql.Rows) error) error {
+func eachRow(ctx context.Context, db rowQueryer, query string, args []any, scan func(*sql.Rows) error) (err error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := rows.Close(); err != nil {
-			log.WithError(err).Debug("usage history: close query rows")
+		if closePanic := safeCloseRows(rows); closePanic != nil {
+			// Re-panic only if the caller is not already unwinding, so withReadTx/withReadDB resets the reader pool.
+			panic(closePanic)
 		}
 	}()
 	for rows.Next() {
-		if err := scan(rows); err != nil {
+		if err = scan(rows); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
+}
+
+func safeCloseRows(rows *sql.Rows) (panicked any) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = r
+		}
+	}()
+	if err := rows.Close(); err != nil {
+		log.WithError(err).Debug("usage history: close query rows")
+	}
+	return nil
+}
+
+func safeRollback(tx *sql.Tx) (panicked any) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = r
+		}
+	}()
+	rollbackQuery(tx)
+	return nil
+}
+
+func safeCloseStmt(stmt *sql.Stmt) (panicked any) {
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = r
+		}
+	}()
+	if err := stmt.Close(); err != nil {
+		log.WithError(err).Debug("usage history: close prepared statement")
+	}
+	return nil
 }
 
 func rollbackQuery(tx *sql.Tx) {

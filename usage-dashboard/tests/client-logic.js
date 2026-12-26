@@ -54,7 +54,10 @@
     var p = shanghaiParts(iso);
     if (!p) return iso || "";
     var core = p.y + "-" + pad2(p.mo) + "-" + pad2(p.d) + " " + pad2(p.h) + ":" + pad2(p.mi);
-    if (withSeconds !== false) core += ":" + pad2(p.s);
+    if (withSeconds !== false) {
+      var fraction = String(iso).match(/:\d{2}(\.\d{1,9})(?:Z|[+-]\d{2}:?\d{2})?$/i);
+      core += ":" + pad2(p.s) + (fraction && Number(fraction[1]) ? fraction[1] : "");
+    }
     return core;
   }
 
@@ -219,6 +222,7 @@
     if (kind === "fail") return "连接失败";
     if (kind === "loading") return "加载中";
     if (kind === "unconfigured") return "未配置";
+    if (kind === "empty") return "暂无可用数据";
     return "离线快照";
   }
 
@@ -276,7 +280,7 @@
     return {
       period: periodLabel,
       dates: dates,
-      cutoff: slotTime(cutoffIso),
+      cutoff: b ? formatShanghai(cutoffIso) : "—",
       kind: statusKindLabel(kind),
       updated: updatedIso ? slotTime(updatedIso) : "—"
     };
@@ -292,8 +296,8 @@
       else consist = "一致";
     }
     return {
-      from: payload.from ? formatShanghai(payload.from, false) : "—",
-      to: toIso ? formatShanghai(toIso, false) : "—",
+      from: payload.from ? formatShanghai(payload.from) : "—",
+      to: toIso ? formatShanghai(toIso) : "—",
       fetch: slotDash(formatDurationMs(payload.upstream_ms)),
       cache: (payload.served_from_cache && payload.cache_age_ms != null && payload.cache_age_ms >= 1000)
         ? slotDash(formatDurationMs(payload.cache_age_ms))
@@ -350,9 +354,8 @@
       if (Number(bucket.calls) === 0) return "0 次";
       return formatInt(bucket.calls) + " 次";
     }
-    if ((bucket.calls || 0) === 0) return "无调用";
     var n = bucketNumeric(bucket, metric);
-    if (n == null) return "—";
+    if (n == null) return bucket.calls ? "—" : "无调用";
     return formatMetricText(metric, n);
   }
 
@@ -477,7 +480,7 @@
   function displayValue(user, key) {
     if (!user) return "";
     if (key === "calls") return formatInt(user.calls || 0) + " 次";
-    if (user.calls === 0) return "无调用";
+    if (user.calls === 0 && metricValue(user, key) == null) return "无调用";
     if (key === "points") {
       if (user.points == null) return "—";
       return formatPoints(user.points, 2) + " 积分";
@@ -608,7 +611,7 @@
     hooks = hooks || {};
     var gen = 0;
     var rafId = 0;
-    var tracks = {};
+    var tracks = Object.create(null);
     function now() {
       return hooks.now ? hooks.now() : (typeof performance !== "undefined" ? performance.now() : Date.now());
     }
@@ -763,6 +766,10 @@
       presented: presented,
       snapAll: snapAll,
       cancel: cancel,
+      reset: function () {
+        cancel();
+        Object.keys(tracks).forEach(function (key) { delete tracks[key]; });
+      },
       hasRunning: hasRunning,
       generation: function () { return gen; },
       tracks: tracks
@@ -772,13 +779,11 @@
   function reconcileIds(existingOrder, nextOrder) {
     var prev = existingOrder || [];
     var next = nextOrder || [];
-    var prevSet = {};
-    prev.forEach(function (id) { prevSet[id] = true; });
-    var nextSet = {};
-    next.forEach(function (id) { nextSet[id] = true; });
-    var kept = next.filter(function (id) { return prevSet[id]; });
-    var inserted = next.filter(function (id) { return !prevSet[id]; });
-    var removed = prev.filter(function (id) { return !nextSet[id]; });
+    var prevSet = new Set(prev);
+    var nextSet = new Set(next);
+    var kept = next.filter(function (id) { return prevSet.has(id); });
+    var inserted = next.filter(function (id) { return !prevSet.has(id); });
+    var removed = prev.filter(function (id) { return !nextSet.has(id); });
     var sameOrder = prev.length === next.length && prev.every(function (id, i) { return id === next[i]; });
     return { kept: kept, inserted: inserted, removed: removed, sameOrder: sameOrder, next: next };
   }
@@ -787,11 +792,11 @@
   function setPanelHidden(el, hidden) {
     if (!el) return;
     if (hidden) {
-      el.hidden = true;
-      if (el.setAttribute) el.setAttribute("hidden", "");
+      if (!el.hidden) el.hidden = true;
+      if (el.setAttribute && (!el.hasAttribute || !el.hasAttribute("hidden"))) el.setAttribute("hidden", "");
     } else {
-      el.hidden = false;
-      if (el.removeAttribute) el.removeAttribute("hidden");
+      if (el.hidden) el.hidden = false;
+      if (el.removeAttribute && (!el.hasAttribute || el.hasAttribute("hidden"))) el.removeAttribute("hidden");
     }
   }
 
@@ -808,20 +813,37 @@
     return !isPanelHidden(detailEl);
   }
 
+  function syncOrderedElements(parent, orderedEls, startIndex) {
+    if (!parent) return 0;
+    var offset = startIndex || 0;
+    var moves = 0;
+    for (var i = 0; i < orderedEls.length; i++) {
+      var target = orderedEls[i];
+      if (!target) continue;
+      var current = parent.children ? parent.children[offset + i] : null;
+      if (current !== target) {
+        if (current) parent.insertBefore(target, current);
+        else parent.appendChild(target);
+        moves += 1;
+      }
+    }
+    return moves;
+  }
+
   function syncBucketRowElements(host, rows, existingMap, createEl) {
     if (!host) throw new Error("hours host missing");
-    var existing = existingMap || {};
+    var existing = existingMap || Object.create(null);
     if (!existingMap) {
       var list = host.querySelectorAll ? host.querySelectorAll(".hour") : [];
       for (var i = 0; i < list.length; i++) {
         existing[list[i].getAttribute("data-key")] = list[i];
       }
     }
-    var used = {};
+    var used = Object.create(null);
     var els = [];
     (rows || []).forEach(function (row) {
       used[row.key] = true;
-      var el = existing[row.key];
+      var el = Object.hasOwn(existing, row.key) ? existing[row.key] : null;
       if (!el) el = createEl(row);
       els.push(el);
     });
@@ -832,12 +854,14 @@
     });
     // The note sits beside `.hours`, not inside it. Never insertBefore(note).
     var title = host.querySelector ? host.querySelector("h3") : null;
-    els.forEach(function (el) {
-      host.appendChild(el);
-    });
+    var offset = 0;
     if (title && title.parentNode === host) {
-      host.insertBefore(title, host.firstChild);
+      if (host.firstChild !== title) {
+        host.insertBefore(title, host.firstChild);
+      }
+      offset = 1;
     }
+    syncOrderedElements(host, els, offset);
     return els;
   }
 
@@ -1008,7 +1032,7 @@
           if (abortTimer && hooks.clearTimeout) hooks.clearTimeout(abortTimer);
           e.failed = true;
           e.failedKind = (err && err.usageKind) ? err.usageKind : "fail";
-          if (e.failedKind === "snapshot-pending") {
+          if (e.failedKind === "snapshot-pending" || e.failedKind === "unconfigured") {
             e.liveData = null;
             e.liveFetchedAtMs = null;
             e.lastLiveOkAt = null;
@@ -1121,6 +1145,7 @@
     setPanelHidden: setPanelHidden,
     isPanelHidden: isPanelHidden,
     sectionVisibleForDetail: sectionVisibleForDetail,
+    syncOrderedElements: syncOrderedElements,
     syncBucketRowElements: syncBucketRowElements
   };
 });

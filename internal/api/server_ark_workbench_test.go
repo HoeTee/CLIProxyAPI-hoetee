@@ -506,7 +506,13 @@ const alert = () => first(walk(tree).find(n => n.props?.role === 'alert') ?? {})
 let addChat = editor({resources: [plan, payg], family: 'chat', modelIndex: -1});
 tree = addChat();
 assert.ok(upstream(), 'the chat category is missing');
-assert.equal(upstream().props.value, 'doubao-seed-2.1-pro');
+assert.equal(upstream().props.value, '');
+assert.equal(upstream().props.placeholder, 'doubao-seed-2.1-pro');
+assert.equal(upstream().props.required, true);
+await submit(tree); tree = addChat();
+assert.equal(writes.length, 0);
+assert.equal(alert(), '请选择模型或填写模型 ID。');
+change(upstream(), 'doubao-seed-2.1-pro'); tree = addChat();
 assert.equal(upstream().props.list, 'ark-upstream-model-suggestions');
 assert.equal(options(walk(tree).find(n => n.type === 'datalist')).length, 14);
 assert.equal(billing(), undefined, 'chat must not ask for a billing mode');
@@ -534,10 +540,17 @@ const addEmbedding = editor({resources: [plan, payg], family: 'embedding', model
 tree = addEmbedding();
 assert.equal(billing().props.value, 'ark-agent-plan', 'embeddings default to an existing plan connection');
 assert.equal(options(walk(tree).find(n => n.props?.['data-ark-operation'])).length, 2);
-assert.equal(upstream().props.value, 'doubao-embedding-vision');
+assert.equal(upstream().props.value, '');
+assert.equal(upstream().props.placeholder, 'doubao-embedding-vision');
+walk(tree).find(n => n.props?.['data-ark-model-option'] === 'doubao-embedding-vision').props.onChange({target:{checked:true}});
+tree = addEmbedding();
+assert.equal(upstream().props.required, false);
 assert.equal(options(walk(tree).find(n => n.type === 'datalist')).length, 2);
 change(billing(), 'ark-payg'); tree = addEmbedding();
-assert.equal(upstream().props.value, 'doubao-embedding-vision-251215');
+assert.equal(upstream().props.value, '');
+assert.equal(upstream().props.required, true, 'AFP selection leaked into PAYG embeddings');
+assert.equal(upstream().props.placeholder, 'doubao-embedding-vision-251215');
+change(upstream(), upstream().props.placeholder); tree = addEmbedding();
 assert.equal(picker('连接 · 按量（CNY）').props.value, payg.id);
 await submit(tree);
 assert.equal(writes.at(-1).value.models.length, 3);
@@ -555,6 +568,8 @@ assert.ok(management(), 'a new plan connection must offer upstream quota setting
 assert.ok(walk(management()).some(n => n.type === 'a' && n.props?.href === 'https://console.volcengine.com/iam/keymanage'),
   'IAM guidance must link directly to Volcengine Console API Access Keys');
 assert.equal(quota().props.value, 'allow', 'without IAM keys the default policy is allow');
+assert.ok(options(quota()).find(n=>n.props.value==='deny').props.disabled);
+change(upstream(), upstream().props.placeholder);
 change(byLabel(tree, '名称'), 'fresh'); change(byLabel(tree, 'API Key'), 'inference-key');
 change(walk(tree).find(n => n.props?.['data-ark-access-key']), 'AKIA0000000000001234'); tree = create();
 await submit(tree); tree = create();
@@ -618,13 +633,20 @@ assert.ok(!walk(tree).some(n => n.type === 'label' && String(n.props?.children?.
   'redundant env-var inputs must stay hidden from the connection editor UI');
 await button(tree, '清除 IAM 密钥').props.onClick(); tree = clearEnv();
 await submit(tree);
-assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'clear-management-keys': true, 'access-key-env': '', 'secret-key-env': ''}});
+assert.equal(quota().props.value, 'allow');
+assert.ok(options(quota()).find(n=>n.props.value==='deny').props.disabled);
+assert.deepEqual(local(writes.at(-1).value), {'ark-plan': {'clear-management-keys': true, 'access-key-env': '', 'secret-key-env': '', 'unknown-quota':'allow'}});
+const noIAM = editor({resource: {...plan,raw:{...plan.raw,arkManagementKeySaved:false,arkPlan:{'unknown-quota':'deny'}}}});
+tree=noIAM();
+assert.equal(quota().props.value,'allow');
+await submit(tree);
+assert.deepEqual(local(writes.at(-1).value),{'ark-plan':{'unknown-quota':'allow'}});
 
 // Quotas and Allocations matches other providers (two sub-tabs, unified summary bar, OpenAI-style user rows, bulk & Sheet editors)
 // and omits upstream quota cards/errors without IAM keys.
 statusData['/clients'] = {clients: [
   {id: 'alice', display_name: 'Alice', tenant_id: 'default', tenant_name: '默认租户'},
-  {id: 'bob', display_name: 'Bob', tenant_id: 'default', tenant_name: '默认租户'},
+  {id: 'bob', display_name: 'Bob'},
 ]};
 statusData['/ark-upstreams/' + plan.id] = {state: 'unknown', observation: {}, allocations: {alice: '200'}, unknown_quota: 'allow',
   provider_name: 'plan', management_credentials_configured: false,
@@ -647,6 +669,53 @@ assert.ok(!page.some(n => JSON.stringify(n.props?.children ?? []).includes('Ark 
 assert.ok(!page.some(n => n.props?.className === 'console-quota-cards'),
   'without IAM keys the quota page must not show empty upstream quota cards');
 assert.ok(JSON.stringify(page).includes('12.5 AFP'), 'local monthly usage total must appear in local-only mode');
+{
+  const data=statusData['/ark-upstreams/'+plan.id];
+  const savedUsage=data.monthly_usage;
+  const overview=()=>expand(context.ArkQuotaOverviewEntry({provider:context.provider}));
+  for (const unavailable of [true,false]) {
+    data.monthly_usage_unavailable=unavailable;
+    if(!unavailable)delete data.monthly_usage;
+    for (const nodes of [expand(quotaPage()),overview()]) {
+      assert.ok(JSON.stringify(nodes).includes('用量暂不可用'));
+      assert.ok(!nodes.some(n=>n.type==='strong' && first(n)==='0 AFP'));
+    }
+  }
+  data.monthly_usage={total:{used:'0',pending:'0'},clients:{}};
+  assert.ok(overview().some(n=>n.type==='strong' && first(n)==='0 AFP'));
+  data.monthly_usage=savedUsage;
+  data.unknown_quota='deny';
+  const blocked=expand(quotaPage());
+  const banner=blocked.find(n=>n.props.role==='alert'&&n.props['data-tone']==='error');
+  assert.ok(banner);
+  assert.ok(!explains(blocked));
+  assert.ok(!JSON.stringify(blocked).includes('模型调用不受影响'));
+  button(banner,'配置 IAM 凭证').props.onClick({currentTarget:{}});
+  const repair=expand(quotaPage()).find(n=>n.type?.name==='ArkUpstreamEditor');
+  assert.ok(repair.props.iamOnly);
+  const savedHooks=hooks.slice();
+  const iam=mount(()=>repair.type(repair.props));
+  let form=iam();
+  assert.ok(button(form,'保存 IAM 凭证').props.disabled);
+  change(walk(form).find(n=>n.props['data-ark-access-key']),'test-ak');
+  change(walk(form).find(n=>n.props['data-ark-secret-key']),'test-sk');
+  form=iam();
+  await submit(form);
+  assert.deepEqual(local(writes.at(-1)),{method:'patch',path:'/openai-compatibility',
+    body:{provider_id:plan.id,value:{'ark-plan':{'access-key':'test-ak','secret-key':'test-sk'}}}});
+  hooks.splice(0,hooks.length,...savedHooks);
+  button(banner,'改为按本地分配放行').props.onClick({currentTarget:{}});
+  const policyEditor=expand(quotaPage()).find(n=>n.type?.name==='ArkPolicyEditor');
+  const policyHooks=hooks.slice();
+  const policy=mount(()=>policyEditor.type(policyEditor.props));
+  const select=walk(policy()).find(n=>n.type==='select');
+  assert.equal(select.props.value,'allow');
+  assert.ok(options(select).find(n=>n.props.value==='deny').props.disabled);
+  await submit(policy());
+  assert.deepEqual(local(writes.at(-1).body),{unknown_quota:'allow'});
+  hooks.splice(0,hooks.length,...policyHooks);
+  data.unknown_quota='allow';
+}
 // Opening the Plan & Policy Sheet lets the operator save unknown_quota via PATCH /policy
 // and renders the unified 2-section QuotaEditorSheet layout matching Codex/GLM/DeepSeek.
 const editPolicyBtn = page.find(n => n.type === 'button' && n.props.children[0] === '编辑上限与策略');
@@ -790,12 +859,56 @@ planSourceSheet.props.onClose();
 }
 // Switching to the User Allocations sub-tab renders OpenAI-style resource rows with monthly local usage and bulk controls.
 arkSelection.view = 'users';
+arkSelection.tenant = 'default';
 page = expand(quotaPage());
 assert.ok(page.some(n => n.props?.['data-quota-user-resources'] === plan.id),
   'Ark User Allocations must use the unified OpenAI-style resource table');
 assert.ok(JSON.stringify(page).includes('12.5 AFP'), 'Ark User Allocations must show each user monthly local usage');
-assert.ok(page.some(n => n.type === 'button' && n.props.children[0] === '批量额度分配'),
-  'Ark User Allocations must support bulk editing');
+const arkBulk = () => expand(quotaPage()).find(n => n.type === 'button' && first(n) === '批量额度分配');
+assert.ok(!arkBulk(), 'Ark bulk action appeared without a selection');
+button(quotaPage(), '选择全部').props.onClick();
+assert.deepEqual([...walk(quotaPage()).find(n => n.type?.name === 'ManagedClientTable').props.checked], ['alice','bob'],
+  'unallocated Ark users must stay selectable');
+arkBulk().props.onClick();
+const arkBatch = walk(quotaPage()).find(n => n.type?.name === 'BulkQuotaEditor');
+assert.equal(arkBatch.props.selected.size, 2);
+arkBatch.props.onClose();
+button(quotaPage(), '取消全选').props.onClick();
+assert.ok(!arkBulk());
+{
+  const row = walk(quotaPage()).find(n => n.type?.name === 'ManagedClientTable');
+  row.props.onEdit(row.props.clients[0], {});
+  const editor = expand(quotaPage()).find(n => n.type?.name === 'ArkAllocationEditor');
+  assert.equal(editor.props.current, '200');
+  const arkData=statusData['/ark-upstreams/'+plan.id];
+  arkData.monthly_usage_unavailable=true;
+  const unavailable=expand(quotaPage());
+  assert.ok(JSON.stringify(unavailable).includes('用量暂不可用'));
+  const unavailableEditor=unavailable.find(n=>n.type?.name==='ArkAllocationEditor');
+  const pageHooks=hooks.slice();
+  assert.ok(JSON.stringify(mount(()=>unavailableEditor.type(unavailableEditor.props))()).includes('用量暂不可用'));
+  hooks.splice(0,hooks.length,...pageHooks);
+  delete arkData.monthly_usage_unavailable;
+  assert.ok(page.some(n=>n.type==='span' && first(n)===context.consoleText('quota.usedShort')+' 0 AFP'),
+    'a successful ledger read with no charge should display zero');
+  Object.assign(arkSelection, {view: 'users', client: ''});
+  assert.ok(!expand(quotaPage()).some(n => n.type?.name === 'ArkAllocationEditor'),
+    'Back to the list must close the Ark editor');
+  const props = {...editor.props, current: null, onClose() {}};
+  const render = mount(() => editor.type(props));
+  const input = () => walk(render()).find(n => n.type === 'input' && n.props.inputMode === 'decimal');
+  change(input(), '0.000000005');
+  props.current = '0';
+  assert.equal(input().props.value, '0.000000005', 'a poll cleared the Ark allocation draft');
+  const conflict = walk(render()).find(n => n.type?.name === 'QuotaDraftConflict');
+  assert.ok(conflict, 'unset and zero must have distinct allocation versions');
+  const previousWrites = writes.length;
+  await submit(render());
+  assert.equal(writes.length, previousWrites, 'concurrent changes require review');
+  conflict.props.draft.keep();
+  await submit(render());
+  assert.deepEqual(local(writes.at(-1).body), {expected_allocation:'0', allocation:'0.000000005'});
+}
 assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', context)), ['chat', 'image', 'embedding', 'video', 'audio']);
 
 // Multi-select model discovery inside ArkUpstreamEditor supports cross-category batch addition,
@@ -828,6 +941,27 @@ assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', 
   };
   const optionBox = (tree, id) => walk(tree).find(n => n.type === 'input' && n.props?.['data-ark-model-option'] === id);
   const categoryBtn = (tree, cat) => expand(tree).find(n => n.type === 'button' && n.props?.['data-ark-category'] === cat);
+
+  const scoped = editor({resources:[multiPlan, plan],family:'chat',modelIndex:-1});
+  tree=scoped();
+  checkOption(tree,'doubao-seed-2.1-lite',true); tree=scoped();
+  change(picker('连接 · 套餐（AFP）'), ''); tree=scoped();
+  assert.equal(optionBox(tree,'doubao-seed-2.1-lite').props.checked,false);
+  change(walk(tree).find(n=>n.props?.['data-ark-access-key']),'partial'); tree=scoped();
+  change(picker('连接 · 套餐（AFP）'),plan.id); tree=scoped();
+  assert.equal(optionBox(tree,'doubao-seed-2.1-lite').props.checked,false);
+  checkOption(tree,'kimi-k3',true); tree=scoped();
+  writes.length=0;
+  await submit(tree);
+  assert.equal(writes.length,1,'hidden IAM draft blocked a batch save');
+  assert.equal(writes[0].reused,plan.id);
+  assert.deepEqual(local(writes[0].value.models.slice(plan.raw.arkModels.length).map(m=>m.name)),['kimi-k3']);
+  checkOption(tree,'kimi-k3',false); tree=scoped();
+  change(upstream(),'manual'); tree=scoped(); await submit(tree);
+  assert.equal(writes.at(-1).value.models.at(-1).name,'manual','hidden IAM draft blocked a manual save');
+  change(picker('连接 · 套餐（AFP）'),multiPlan.id); tree=scoped();
+  assert.equal(optionBox(tree,'doubao-seed-2.1-lite').props.checked,true);
+  assert.equal(upstream().props.value,'');
 
   // Editing an existing single model must not show the multi-select discovery section.
   const editSingle = editor({resource: multiPlan, modelIndex: 0});
@@ -901,6 +1035,7 @@ assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', 
     'select-all must never duplicate an already configured model');
 
   // Explicitly edited manual model + alias is appended alongside batch-selected models on submit.
+  change(upstream(), 'doubao-seedream-5.0-flash'); tree = multiEditor();
   change(byLabel(tree, '公开别名'), 'custom-flash');
   tree = multiEditor();
   writes.length = 0;
@@ -966,6 +1101,16 @@ assert.deepEqual(local(vm.runInContext('arkFamilies.map(([family]) => family)', 
   assert.equal(writes.length, 1);
   assert.deepEqual(local(writes[0].value.models.at(-1)), {name: 'doubao-seed-3.0-verified', alias: '', operations: ['chat']});
 
+  for (const [state,status,reason] of [['network_error',null,'网络错误'], ['quota_error',429,'限流'],
+      ['auth_error',403,'鉴权失败'], ['catalog_restricted',401,'目录访问受限'], ['invalid_response',200,'格式无效'],
+      ['upstream_error',503,'请求失败']]) {
+    replies.catalog={...replies.catalog,state,status};
+    await walk(tree).find(n=>n.props?.['data-ark-fetch-models']).props.onClick(); tree=fallbackEditor();
+    const message=first(walk(tree).find(n=>n.props?.['data-ark-catalog-status']));
+    assert.ok(message.includes(reason) && message.includes('已拉取 2 个官方已核验 Ark 模型'),message);
+    if(status)assert.ok(message.includes('HTTP '+status));
+    if(state!=='catalog_restricted')assert.ok(!message.includes('目录访问受限'));
+  }
   // Search filter narrows checklist items so Select All only picks matching unconfigured models.
   const searchEditor = editor({resources: [multiPlan, payg], family: 'chat', modelIndex: -1});
   tree = searchEditor();

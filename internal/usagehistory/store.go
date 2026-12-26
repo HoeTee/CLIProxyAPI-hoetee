@@ -47,9 +47,18 @@ CREATE INDEX IF NOT EXISTS history_tokens_request ON history_tokens (request_id)
 CREATE INDEX IF NOT EXISTS history_tokens_at ON history_tokens (at);
 `
 
+const (
+	readerMaxOpenConns = 4
+	readerMaxIdleConns = 2
+)
+
 type Store struct {
 	db                      *sql.DB
+	readerMu                sync.RWMutex
+	readerDSN               string
 	reader                  *sql.DB
+	closed                  bool
+	rollupMu                sync.Mutex
 	coverageStart           time.Time
 	incompleteSince         atomic.Int64
 	identityIncompleteSince atomic.Int64
@@ -165,11 +174,15 @@ func (s *Store) openReader(path string) error {
 	if err != nil {
 		return err
 	}
-	reader.SetMaxOpenConns(1)
+	reader.SetMaxOpenConns(readerMaxOpenConns)
+	reader.SetMaxIdleConns(readerMaxIdleConns)
 	if err := reader.Ping(); err != nil {
 		return errors.Join(fmt.Errorf("open usage history reader: %w", err), reader.Close())
 	}
+	s.readerMu.Lock()
+	s.readerDSN = dsn
 	s.reader = reader
+	s.readerMu.Unlock()
 	return nil
 }
 
@@ -195,15 +208,99 @@ func useDeleteJournal(db *sql.DB, reason string) error {
 }
 
 func (s *Store) readDB() *sql.DB {
-	if s.reader != nil {
-		return s.reader
+	s.readerMu.RLock()
+	reader := s.reader
+	s.readerMu.RUnlock()
+	if reader != nil {
+		return reader
 	}
 	return s.db
+}
+
+// resetReader replaces a reader pool after a driver panic (such as SQLite WASM OOM)
+// because a panic inside rows.Close/stmt.Reset can leak the pooled connection.
+func (s *Store) resetReader(bad *sql.DB, cause any) {
+	if bad == nil || bad == s.db {
+		return
+	}
+	s.readerMu.Lock()
+	if s.closed || s.reader != bad || s.readerDSN == "" {
+		s.readerMu.Unlock()
+		return
+	}
+	fresh, err := sql.Open("sqlite3", s.readerDSN)
+	if err != nil {
+		s.readerMu.Unlock()
+		log.WithError(err).WithField("panic", cause).Error("usage history: failed to replace reader pool after panic")
+		return
+	}
+	fresh.SetMaxOpenConns(readerMaxOpenConns)
+	fresh.SetMaxIdleConns(readerMaxIdleConns)
+	s.reader = fresh
+	s.readerMu.Unlock()
+	log.WithField("panic", cause).Warn("usage history: recovered from reader panic and replaced reader pool")
+	go func() {
+		if errClose := bad.Close(); errClose != nil {
+			log.WithError(errClose).Debug("usage history: close replaced reader pool")
+		}
+	}()
+}
+
+func (s *Store) withReadDB(fn func(*sql.DB) error) (err error) {
+	db := s.readDB()
+	defer func() {
+		if r := recover(); r != nil {
+			s.resetReader(db, r)
+			err = fmt.Errorf("usage history read recovered from panic: %v", r)
+		}
+	}()
+	return fn(db)
+}
+
+func (s *Store) withReadTx(ctx context.Context, fn func(*sql.Tx) error) (err error) {
+	db := s.readDB()
+	var tx *sql.Tx
+	defer func() {
+		if r := recover(); r != nil {
+			// Do not call tx.Rollback() after a driver panic: if rows.Close() panicked
+			// inside database/sql before releasing tx.closemu.RLock, tx.Rollback() would
+			// self-deadlock acquiring tx.closemu.Lock. Replacing the reader pool drops it.
+			s.resetReader(db, r)
+			err = fmt.Errorf("usage history read recovered from panic: %v", r)
+			return
+		}
+		if tx != nil {
+			if rbPanic := safeRollback(tx); rbPanic != nil {
+				s.resetReader(db, rbPanic)
+				if err == nil {
+					err = fmt.Errorf("usage history read rollback recovered from panic: %v", rbPanic)
+				}
+			}
+		}
+	}()
+	tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	if err = fn(tx); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	tx = nil
+	return nil
 }
 
 func openStore(db *sql.DB) (*Store, error) {
 	if _, err := db.Exec(schema + billingSchema + identitySchema + arkSchema + arkVideoSchema); err != nil {
 		return nil, fmt.Errorf("initialize usage history: %w", err)
+	}
+	if err := migrateBillingColumns(db); err != nil {
+		return nil, err
+	}
+	if err := initRollup(db); err != nil {
+		return nil, err
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO history_meta VALUES ('coverage_start', ?)`, time.Now().UnixMilli()); err != nil {
 		return nil, err
@@ -253,8 +350,13 @@ func (s *Store) Close() error {
 		close(s.stop)
 		<-s.done
 		s.persistIdentityHealth()
-		if s.reader != nil {
-			s.closeErr = s.reader.Close()
+		s.readerMu.Lock()
+		s.closed = true
+		reader := s.reader
+		s.reader = nil
+		s.readerMu.Unlock()
+		if reader != nil {
+			s.closeErr = reader.Close()
 		}
 		s.closeErr = errors.Join(s.closeErr, s.db.Close())
 	})
@@ -279,6 +381,7 @@ func (s *Store) retention() {
 
 func (s *Store) prune(now time.Time) error {
 	cutoff := now.UTC().AddDate(0, -13, 0).UnixMilli()
+	cutoffHour := floorHourMillis(cutoff)
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return err
@@ -286,6 +389,18 @@ func (s *Store) prune(now time.Time) error {
 	defer rollbackQuery(tx)
 	for _, table := range []string{"history_tokens", "history_request", "history_identity"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE at < ?", cutoff); err != nil {
+			return err
+		}
+	}
+	for _, table := range []string{"history_rollup_hour", "history_rollup_billing_hour", "history_rollup_dirty"} {
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE hour_at < ?", cutoffHour); err != nil {
+			return err
+		}
+	}
+	if cutoff != cutoffHour {
+		if _, err := tx.Exec(`INSERT INTO history_rollup_dirty (hour_at)
+SELECT ? WHERE EXISTS (SELECT 1 FROM history_rollup_hour WHERE hour_at = ?)
+ON CONFLICT(hour_at) DO NOTHING`, cutoffHour, cutoffHour); err != nil {
 			return err
 		}
 	}

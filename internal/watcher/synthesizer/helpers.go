@@ -91,6 +91,8 @@ func ApplyAuthExcludedModelsMeta(auth *coreauth.Auth, cfg *config.Config, perKey
 	if auth.Attributes == nil {
 		auth.Attributes = make(map[string]string)
 	}
+	delete(auth.Attributes, "excluded_models_hash")
+	delete(auth.Attributes, "excluded_models")
 	if hash != "" {
 		auth.Attributes["excluded_models_hash"] = hash
 	}

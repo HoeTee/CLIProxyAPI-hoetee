@@ -102,7 +102,7 @@ check("short range + status + coverage stay compact and timezone-stable", functi
   var todaySlots = L.statusSlots("snapshot", today, null);
   assert.strictEqual(todaySlots.period, "今天");
   assert.strictEqual(todaySlots.dates, "2026年11月20日");
-  assert.strictEqual(todaySlots.cutoff, "13:21");
+  assert.strictEqual(todaySlots.cutoff, "2026-11-20 13:21:36");
   assert.strictEqual(todaySlots.kind, "离线快照");
   assert.strictEqual(todaySlots.updated, "13:21");
   assert.strictEqual(todaySlots.coverage, undefined);
@@ -160,8 +160,8 @@ check("index.html keeps stable status layout and required safety copy", function
   assert.ok(html.indexOf("build-mark") !== -1 && html.indexOf(">V9<") !== -1);
   assert.ok(html.indexOf('p === "/" || p === "/index.html"') !== -1);
   assert.ok((html.match(/class="help-row"/g) || []).length === 5);
-  assert.ok(html.indexOf("grid-template-columns: 4.6em minmax(0, 1fr) minmax(6.75em, 8.5em)") !== -1);
-  assert.ok(html.indexOf(".hour > span, .hour b") === -1);
+  assert.ok(html.indexOf("grid-template-columns: 6.5em minmax(0, 1fr) minmax(6.75em, 8.5em)") !== -1);
+  assert.match(html, /\.hour > span\s*\{[^}]*white-space:\s*pre-line/);
   assert.ok(html.indexOf("<details class=\"help\"") !== -1);
   assert.ok(html.indexOf("min-height: 44px") !== -1);
   assert.ok(html.indexOf("min-height: 46px") !== -1);

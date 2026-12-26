@@ -1,6 +1,8 @@
 package openai
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -295,5 +297,18 @@ func TestCodexClientModelsResponse_DevinDisplayName(t *testing.T) {
 		t.Fatal("missing standard-model entry")
 	} else if got, _ := std["display_name"].(string); got != "Standard Model" {
 		t.Errorf("standard-model display_name = %q, want Standard Model", got)
+	}
+}
+
+func TestCodexClientExclusiveAliasHidesUpstream(t *testing.T) {
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient("alias-catalog-fixture", "codex", []*registry.ModelInfo{{ID: "team-writer", MetadataModelID: "private-upstream-fixture", RouteModelID: "writer", DisplayName: "writer"}})
+	t.Cleanup(func() { reg.UnregisterClient("alias-catalog-fixture") })
+	models := reg.GetAvailableModels("openai")
+	for _, result := range []any{models, CodexClientModelsResponse(models)} {
+		raw, err := json.Marshal(result)
+		if err != nil || strings.Contains(string(raw), "private-upstream-fixture") || !strings.Contains(string(raw), "team-writer") {
+			t.Fatalf("catalog %s: %v", raw, err)
+		}
 	}
 }

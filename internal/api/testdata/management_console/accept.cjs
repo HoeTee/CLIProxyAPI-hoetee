@@ -115,12 +115,45 @@ async function run(browser) {
 
   const search = phone.getByPlaceholder("Name or client ID", {exact: false});
   await nav(phone, "/clients", phone.getByRole("heading", {name: "Tenants and users"}));
-  const tenant = phone.locator(".console-toolbar select").first();
+  const tenant = phone.getByRole("combobox", {name: "Current tenant filter", exact: true});
   await tenant.selectOption("team");
   await search.fill("Fixture User 1");
   const usersTable = phone.getByRole("table", {name: "Users", exact: true});
   const user = id => usersTable.getByRole("row").filter({hasText: "fixture-" + id});
   assert.equal(await usersTable.locator("tbody tr").count(), 10);
+  const selectAll = phone.getByRole("button", {name: "Select all", exact: true});
+  const deselectAll = phone.getByRole("button", {name: "Deselect all", exact: true});
+  const toggleWidth = (await selectAll.boundingBox()).width;
+  await selectAll.click();
+  assert.equal(await usersTable.getByRole("checkbox", {checked: true}).count(), 10);
+  assert.equal((await deselectAll.boundingBox()).width, toggleWidth);
+  await phone.getByRole("button", {name: "Remove 10 users"}).waitFor();
+  await deselectAll.click();
+  assert.equal(await phone.locator(".console-bulk-toolbar").count(), 0);
+  const more = user("14").getByRole("button", {name: "More actions"});
+  await more.click();
+  await user("14").getByRole("button", {name: "Remove", exact: true}).waitFor();
+  await more.press("Escape");
+  assert.equal(await more.getAttribute("aria-expanded"), "false");
+  await phone.getByRole("button", {name: "Add user", exact: true}).click();
+  const addSheet = phone.getByRole("dialog");
+  const draft = addSheet.locator('[name="id"]');
+  await draft.fill("draft-user");
+  const excelTab = addSheet.getByRole("button", {name: "Bulk import from Excel"});
+  await excelTab.click();
+  assert.ok(await draft.isHidden());
+  await addSheet.getByRole("region", {name: "Manage existing users"}).waitFor();
+  await addSheet.locator('input[type="file"]').setInputFiles({
+    name: "users.csv", mimeType: "text/csv", buffer: Buffer.from("id,display_name\nnew-one,One\nnew-two,Two")
+  });
+  const createBatch = addSheet.getByRole("button", {name: "Create 2 users"});
+  await createBatch.waitFor();
+  await addSheet.getByRole("button", {name: "Add one user"}).click();
+  assert.equal(await draft.inputValue(), "draft-user");
+  await excelTab.click();
+  await createBatch.waitFor();
+  await addSheet.getByRole("button", {name: "Cancel", exact: true}).click();
+  await addSheet.waitFor({state: "hidden"});
   for (const [id, save] of [["14", false], ["15", true]]) {
     const trigger = user(id).getByRole("button", {name: "Edit", exact: true});
     await trigger.evaluate(node => node.scrollIntoView({block: "center", behavior: "instant"}));
@@ -183,23 +216,48 @@ async function run(browser) {
   await user("15").getByRole("button", {name: "Edit", exact: true}).click();
   const userEditor = phone.getByRole("dialog");
   await userEditor.locator(".console-quota-navigation select").selectOption("deepseek");
+  await userEditor.locator('[name="note"]').fill("Unsaved quota navigation check");
   await userEditor.getByRole("link", {name: "Adjust quota"}).click();
-  const quota = phone.locator(".console-quota-editor input").first();
-  await quota.fill("17.25");
-  const quotaWrite = phone.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/provider-quota-policies/deepseek"));
-  await phone.locator('.console-quota-editor button[type="submit"]').click();
-  const quotaResponse = await quotaWrite;
-  assert.equal(quotaResponse.status(), 200, await quotaResponse.text());
-  await reload(phone);
-  if (!(await quota.count())) {
-    await nav(phone, "/clients", phone.getByRole("heading", {name: "Tenants and users"}));
-    await user("15").getByRole("button", {name: "Edit", exact: true}).click();
-    const editor = phone.getByRole("dialog");
-    await editor.locator(".console-quota-navigation select").selectOption("deepseek");
-    await editor.getByRole("link", {name: "Adjust quota"}).click();
-  }
+  await userEditor.getByRole("button", {name: "Keep editing"}).click();
+  assert.equal(await userEditor.locator('[name="note"]').inputValue(), "Unsaved quota navigation check");
+  await userEditor.getByRole("link", {name: "Adjust quota"}).click();
+  await userEditor.getByRole("button", {name: "Discard and continue"}).click();
+  const quota = phone.getByRole("dialog").locator('input[name="limit-cny"]');
   await quota.waitFor();
-  assert.equal(await quota.inputValue(), "17.25");
+  assert.equal(await phone.getByRole("dialog").count(), 1, "the user editor must release its modal before the quota editor opens");
+  await quota.fill("17.25");
+  const [quotaResponse] = await Promise.all([
+    phone.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/provider-quota-policies/deepseek")),
+    phone.getByRole("button", {name: "Save user quota", exact: true}).click(),
+  ]);
+  assert.equal(quotaResponse.status(), 200, await quotaResponse.text());
+  await quota.waitFor({state: "detached"});
+  const original = user("15").getByRole("button", {name: "Edit", exact: true});
+  await original.waitFor();
+  await waitForFocus(original);
+  assert.equal(await tenant.inputValue(), "team");
+  assert.equal(await search.inputValue(), "Fixture User 1");
+  await original.click();
+  assert.equal(await userEditor.locator('[name="note"]').inputValue(), "fixture edit 15");
+  async function openSavedQuota() {
+    await userEditor.locator(".console-quota-navigation select").selectOption("deepseek");
+    await userEditor.getByRole("link", {name: "Adjust quota"}).click();
+    await quota.waitFor();
+    assert.equal(await phone.getByRole("dialog").count(), 1);
+    assert.equal(await quota.inputValue(), "17.25");
+  }
+  await openSavedQuota();
+  await reload(phone);
+  // Signing in again can return to the dashboard. Reopen the same user to check persistence.
+  if (!(await quota.isVisible())) {
+    await nav(phone, "/clients", phone.getByRole("heading", {name: "Tenants and users"}));
+    await tenant.selectOption("team");
+    await search.fill("Fixture User 1");
+    await original.click();
+    await openSavedQuota();
+  } else {
+    assert.equal(await quota.inputValue(), "17.25");
+  }
   await screenshot(phone, "phone-quota-persisted");
   console.log("DeepSeek allocation persisted after refresh");
 

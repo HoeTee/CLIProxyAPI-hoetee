@@ -22,14 +22,36 @@ func TestCodexOAuthPatchesPlacePlanLoginAfterProviderSections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read management.html: %v", err)
 	}
+	original := panel
 	for i, patch := range codexOAuthPanelPatches {
 		marker := []byte(patch.marker)
+		if count := bytes.Count(original, marker); count != 1 {
+			t.Fatalf("codexOAuthPanelPatches[%d] matched original %d times (want 1)", i, count)
+		}
 		if count := bytes.Count(panel, marker); count != 1 {
 			t.Fatalf("codexOAuthPanelPatches[%d] matched %d times (want 1)", i, count)
 		}
 		panel = bytes.Replace(panel, marker, []byte(patch.replacement), 1)
 	}
 	patched := string(panel)
+	start := strings.Index(patched, "function mA(")
+	end := strings.Index(patched, "function hA(")
+	if start < 0 || end < start {
+		t.Fatal("missing auth card")
+	}
+	card := patched[start:end]
+	if strings.Count(card, "OAuthCredentialAction") != 1 || !strings.Contains(card, "n.reauthorize_supported?(0,H.jsx)(OAuthCredentialAction") || !strings.Contains(card, "):w&&(0,H.jsx)(U,") || strings.Contains(card, "oauth.reauthorize") {
+		t.Fatal("expected one smart credential action instead of two adjacent buttons")
+	}
+	quotaStart := strings.Index(patched, "function iA(")
+	quotaEnd := strings.Index(patched, "var aA=")
+	if quotaStart < 0 || quotaEnd < quotaStart {
+		t.Fatal("missing AuthFileQuota component")
+	}
+	quotaCard := patched[quotaStart:quotaEnd]
+	if strings.Count(quotaCard, "AuthFileQuotaActions") != 1 || strings.Contains(quotaCard, "b||n===`devin`") {
+		t.Fatal("expected AuthFileQuota to render AuthFileQuotaActions for all providers instead of devin-only")
+	}
 	rmStart := strings.Index(patched, "function RM(")
 	if rmStart < 0 {
 		t.Fatal("function RM not found in patched management.html")
@@ -39,6 +61,57 @@ func TestCodexOAuthPatchesPlacePlanLoginAfterProviderSections(t *testing.T) {
 		t.Fatal("end of RM component not found in patched management.html")
 	}
 	rmBody := patched[rmStart : rmStart+rmEnd]
+	for _, fragment := range []string{
+		"o.state&&(o.polling||n.id===`devin`)", "onClick:()=>C(n.id)", "Wy.cancelSession(n,i.signal)",
+		"cancelSession:(e,t)=>op.delete(`/oauth-session`,{params:{state:e}",
+		"invalidateModels:P}=cj()", "useOAuthFileInvalidation(P)", "rj=(e,t)=>{e(t),wm.getState().clearQuotaCache(t)}",
+		"e.upstream_id&&e.upstream_id!==e.id", "consoleText(`providers.upstreamModelID`),` `,e.upstream_id",
+		"if(modelToOption)e=e.map(modelToOption)",
+	} {
+		if !strings.Contains(patched, fragment) {
+			t.Fatalf("missing pinned host behavior %q", fragment)
+		}
+	}
+	between := func(source, start, end string) string {
+		t.Helper()
+		_, after, found := strings.Cut(source, start)
+		code, complete, ok := strings.Cut(after, end)
+		if !found || !ok || complete == "" {
+			t.Fatalf("missing pinned code between %q and %q", start, end)
+		}
+		return code
+	}
+	runOAuthOnboardingUIFixture(t, `
+const assert=require("node:assert/strict");
+function vM(`+between(patched, "function vM(", "function yM(")+`
+const timers=new Map(),EM=5000,d={current:vM({
+  setTimeout(fn,ms){timers.set(fn,ms);return fn},clearTimeout(fn){timers.delete(fn)}
+})};
+let a={},cancelled;
+const o=fn=>{a=fn(a)},v=(id,patch)=>{a[id]={...a[id],...patch}},aj=()=>{},r=()=>{},consoleText=k=>k;
+const Wy={cancelSession:async state=>{cancelled=state;return {cancelled:true}}};
+const oauthDirectory={},oauthProviderDraftIssue=()=>"",startOAuthProviderAuth=async()=>({state:"next",url:"authorize"});
+const b=e=>{d.current.get(e)?.invalidate()`+between(rmBody, ",b=e=>{d.current.get(e)?.invalidate()", ",T=async t=>")+`;
+(async()=>{
+ x("codex");v("codex",{providerResult:{authID:"first.json"}});
+ const [[stale,delay]]=timers;
+ assert.equal(delay,5000);
+ await w("codex");
+ assert.equal(timers.size,0);
+ assert.equal(a.codex.providerResult,undefined);
+ v("codex",{providerName:"Second"});
+ stale();
+ assert.equal(a.codex.providerName,"Second");
+ v("codex",{providerResult:{authID:"old-setup.json"}});
+ await w("codex");
+ assert.equal(a.codex.providerResult,undefined);
+ assert.equal(a.codex.polling,true);
+ await C("codex");
+ assert.equal(cancelled,"next");
+ assert.equal(timers.size,0);
+ assert.deepEqual(a.codex,{});
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
 	featuredIdx := strings.Index(rmBody, "j.map(e=>A(e,!0))")
 	standardIdx := strings.Index(rmBody, "M.map(e=>A(e))")
 	planIdx := strings.Index(rmBody, "PlanOAuthLogin")

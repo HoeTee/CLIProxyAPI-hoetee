@@ -30,5 +30,8 @@ These records explain significant choices in CLIProxyAPI and the constraints tha
 | [0024](0024-adapt-ark-agent-plan-full-modalities.md) | Adapt the Ark Agent Plan to every personal tier and modality | Accepted | 2026-12-07 |
 | [0025](0025-bound-quota-journal-memory-and-billing-snapshots.md) | Bound quota journal memory and billing snapshots | Accepted | 2026-12-08 |
 | [0026](0026-configure-official-rate-sources.md) | Configure official rate sources with built-in defaults | Accepted | 2026-12-08 |
+| [0027](0027-structured-billing-columns-hourly-rollups-and-reader-recovery.md) | Index structured billing columns, hourly rollups, and reader panic recovery | Accepted | 2026-12-09 |
+| [0028](0028-auto-track-glm-upstream-weekly-reset.md) | Auto-track GLM upstream weekly resets and align the five-hour window | Accepted | 2026-12-11 |
+| [0029](0029-preserve-report-scope-and-cutoff.md) | Preserve report scope and cutoff across the console and usage board | Accepted | 2026-12-12 |
 
 “Recorded” is the date the decision was documented. When a decision changes, link the replacement and mark the original as superseded.

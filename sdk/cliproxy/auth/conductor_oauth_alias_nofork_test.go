@@ -154,6 +154,28 @@ func TestManager_NoForkAlias_RetainsCooldownAfterReconcile(t *testing.T) {
 	}
 }
 
+func TestCredentialRenamePreservesUpstreamCooldown(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	a := &Auth{ID: "credential-rename", Provider: "codex", Prefix: "team", Status: StatusActive, ModelStates: map[string]*ModelState{"raw": {Unavailable: true, Status: StatusError, NextRetryAfter: time.Now().Add(time.Hour)}}}
+	reg := registry.GetGlobalRegistry()
+	t.Cleanup(func() { reg.UnregisterClient(a.ID) })
+	if _, err := m.Register(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"writer", "editor"} {
+		SetOAuthModelAliasesAttribute(a, []internalconfig.OAuthModelAlias{{Name: "raw", Alias: alias}})
+		if _, err := m.Update(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+		reg.RegisterClient(a.ID, "codex", []*registry.ModelInfo{{ID: "team-" + alias, RouteModelID: alias, MetadataModelID: "raw"}})
+		m.ReconcileRegistryModelStates(t.Context(), a.ID)
+		a, _ = m.GetByID(a.ID)
+		if a.ModelStates["raw"] == nil || !reg.IsModelSuspendedForClient(a.ID, "team-"+alias) {
+			t.Fatal(alias, a.ModelStates)
+		}
+	}
+}
+
 // Test 2: requesting alias skips cooling credential and executes on available credential
 func TestManager_NoForkAlias_BypassesCoolingAuthOnSubsequentRequest(t *testing.T) {
 	const (

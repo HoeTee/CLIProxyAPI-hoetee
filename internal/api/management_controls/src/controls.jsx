@@ -7,11 +7,13 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {ManagementTheme, hostMode} from './theme-bridge.jsx';
 
 const roots = new Map();
-const periods = [['today', 'history.today'], ['7d', 'history.days7'], ['30d', 'history.days30']];
 let observer, media;
-const item = row => ({id: row.client_id, label: (row.user_name || row.display_name || row.client_id) + ' · ' + row.client_id});
+const item = row => {
+  const name = row.user_name || row.display_name;
+  return {id: row.client_id, label: name && name !== row.client_id ? name + ' · ' + row.client_id : row.client_id};
+};
 
-function Filters({filters = {}, tenants = [], selectedUser = null,
+function Filters({filters = {}, periods = [], tenants = [], selectedUser = null,
   onChange, loadUsers, scopeKey = '', contextNote = '', mode, locale, text, reportSearchError}) {
   const latest = useRef(loadUsers); latest.current = loadUsers;
   const number = new Intl.NumberFormat(locale);
@@ -39,15 +41,29 @@ function Filters({filters = {}, tenants = [], selectedUser = null,
   const selected = useMemo(() => filters.client ? item(selectedUser || {client_id: filters.client}) : null,
     [filters.client, selectedUser?.client_id, selectedUser?.user_name, selectedUser?.display_name]);
   const change = patch => onChange?.(patch);
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const narrow = matchMedia(locale.startsWith('zh') ? '(max-width: 23rem)' : '(max-width: 46rem)');
+    const update = () => setCompact(narrow.matches);
+    update();
+    narrow.addEventListener('change', update);
+    return () => narrow.removeEventListener('change', update);
+  }, [locale]);
+  const quick = periods.slice(0, compact ? 3 : 5), more = periods.slice(quick.length);
+  const quickValue = quick.some(([value]) => value === filters.preset) ? filters.preset : '';
   if (typeof CSSScopeRule === 'undefined' || !CSS.supports('color', 'light-dark(white, black)') || !('showPopover' in HTMLElement.prototype))
     return <p role="alert">{text("history.controlsUnsupported")}</p>;
   return <ManagementTheme mode={mode}><section className="ax-management-controls"
     data-astryx-theme="neutral" data-theme={mode} style={{colorScheme: mode}} aria-label={text("history.controlsLabels")}>
     <div className="ax-management-range-row">
-      <SegmentedControl value={periods.some(([v]) => v === filters.preset) ? filters.preset : undefined}
-        label={text("history.timeRange")} layout="hug" size="lg" onChange={preset => change({preset})}>
-        {periods.map(([value, label]) => <SegmentedControlItem key={value} value={value} label={text(label)} />)}
-      </SegmentedControl><span className="ax-management-range-note">{text("history.beijingTime")}</span>
+      <SegmentedControl value={quickValue} label={text("history.timeRange")} layout="hug" size="lg"
+        onChange={preset => change({preset})}>
+        {quick.map(([value, label]) => <SegmentedControlItem key={value} value={value} label={text(label)} />)}
+      </SegmentedControl>
+      <Selector label={text("history.moreDates")} isLabelHidden placeholder={text("history.moreDates")}
+        value={quickValue ? '' : filters.preset} options={more.map(([value, key]) => ({value, label: text(key)}))}
+        onChange={preset => change({preset})} variant="secondary" presentation="adaptive" size="lg" />
+      <span className="ax-management-range-note">{text("history.beijingTime")}</span>
     </div>
     <div className="ax-management-fields">
       <div className="ax-management-field"><Selector label={text("history.filterTenant")} options={tenants}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 const (
@@ -60,9 +61,10 @@ type planCredentials struct {
 }
 
 type PlanProfile struct {
-	ProviderName string `json:"provider_name,omitempty"`
-	ModelPrefix  string `json:"model_prefix,omitempty"`
-	Disabled     bool   `json:"disabled,omitempty"`
+	ModelAliases []config.OAuthModelAlias `json:"model_aliases,omitempty" yaml:"model_aliases,omitempty"`
+	ProviderName string                   `json:"provider_name,omitempty"`
+	ModelPrefix  string                   `json:"model_prefix,omitempty"`
+	Disabled     bool                     `json:"disabled,omitempty"`
 }
 
 // PlanStatus exposes verification outcomes without exposing bearer credentials.
@@ -294,6 +296,21 @@ func (s *PlanService) Begin(ctx context.Context, redirectURI, registrationID str
 	}
 	s.pending[state] = p
 	return s.authorizeURL + "?" + params.Encode(), state, nil
+}
+
+// Cancel consumes only a pending sign-in. A callback already being verified owns its state.
+func (s *PlanService) Cancel(state string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pending[state]; !ok {
+		return false
+	}
+	if flow, ok := s.flows[state]; ok && flow.Status != "waiting" {
+		return false
+	}
+	delete(s.pending, state)
+	delete(s.flows, state)
+	return true
 }
 
 // Complete consumes the attempt once, including denied and invalid callbacks.

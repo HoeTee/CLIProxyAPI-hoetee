@@ -24,7 +24,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -407,17 +407,6 @@ def _series_summary(rows: list[dict], coverage_start: str | None, unknown_usage:
 
 
 def _metrics_from_acc(acc: dict) -> dict:
-    if acc["calls"] == 0:
-        return {
-            "charged_points": None,
-            "total_tokens": None,
-            "input_tokens": None,
-            "output_tokens": None,
-            "tokens_partial": False,
-            "tokens_recorded": False,
-            "points_partial": False,
-            "points_recorded": False,
-        }
     inp, out = acc["input_sum"], acc["output_sum"]
     tokens_recorded = inp is not None or out is not None
     if tokens_recorded:
@@ -498,18 +487,6 @@ def _day_user_metrics(rec: dict | None) -> dict:
     out = rec.get("output_tokens")
     if out is None:
         out = rec.get("output")
-    if calls == 0:
-        return {
-            "calls": 0,
-            "charged_points": None,
-            "total_tokens": None,
-            "input_tokens": None,
-            "output_tokens": None,
-            "tokens_partial": False,
-            "tokens_recorded": False,
-            "points_partial": False,
-            "points_recorded": False,
-        }
     return {
         "calls": calls,
         "charged_points": format(Decimal(str(pts)), "f") if pts is not None else None,
@@ -577,9 +554,28 @@ def _billed_points(summary: dict, unit: str | None = "points") -> dict:
     return billed
 
 
-def _with_historical_users(roster: list, aggregates: dict) -> list:
-    known = {cid for cid, _ in roster}
-    return roster + [(cid, row["name"]) for cid, row in aggregates.items() if cid not in known]
+def _user_has_activity(user: dict) -> bool:
+    if (user.get("calls") or 0) > 0:
+        return True
+    if (user.get("input_tokens") or 0) + (user.get("output_tokens") or 0) > 0:
+        return True
+    charged = user.get("billed_amount", user.get("points", user.get("charged")))
+    if charged is None:
+        return False
+    try:
+        amount = Decimal(str(charged))
+    except InvalidOperation:
+        return False
+    return amount.is_finite() and amount > 0
+
+
+def _active_users(roster: list, aggregates: dict, billed: dict):
+    # The gateway authorizes historical identities. The directory only supplies names.
+    names = dict(roster)
+    for cid in dict.fromkeys([*aggregates, *billed]):
+        rec = aggregates.get(cid, {})
+        if _user_has_activity({**rec, "charged": billed.get(cid)}):
+            yield cid, names.get(cid) or rec.get("name") or cid
 
 
 def _user_tokens(rec: dict | None):
@@ -620,7 +616,7 @@ def assemble_hours(summary: dict, rows: list, roster: list, frm: str, to: str,
     hours_ok = True
     tokens_ok = True
     points_ok = True
-    for cid, name in _with_historical_users(roster, agg):
+    for cid, name in _active_users(roster, agg, billed):
         rec = agg.get(cid)
         calls = rec["calls"] if rec else 0
         hour_list = []
@@ -659,23 +655,19 @@ def assemble_hours(summary: dict, rows: list, roster: list, frm: str, to: str,
         match_tokens = hour_token_complete and ((tokens or 0) == hour_token_sum if (tokens is not None or hour_sum == 0) else False)
         if calls > 0 and not hour_token_complete:
             match_tokens = False
-        if calls == 0:
-            match_tokens = tokens is None
         match_points = False
-        if calls == 0:
-            match_points = points is None
-        elif hour_points_complete and hour_saw_points and points is not None:
+        if hour_points_complete and hour_saw_points and points is not None:
             match_points = Decimal(points) == hour_points_sum
         elif hour_points_complete and not hour_saw_points:
             match_points = points is None
         if not match_tokens:
             tokens_ok = False
-        if calls > 0 and not match_points:
+        if not match_points:
             points_ok = False
         users.append(
             {
                 "id": cid,
-                "name": rec["name"] if rec and rec.get("name") else name,
+                "name": name,
                 "calls": calls,
                 "succeeded": rec["succeeded"] if rec else 0,
                 "failed": rec["failed"] if rec else 0,
@@ -702,7 +694,6 @@ def assemble_hours(summary: dict, rows: list, roster: list, frm: str, to: str,
     totals = summary.get("totals") or {}
     tin, tout = totals.get("input_tokens"), totals.get("output_tokens")
     token_total = None if tin is None and tout is None else (tin or 0) + (tout or 0)
-    pts_sum = sum(Decimal(u["points"]) for u in users if u["points"] is not None)
     consistent = hours_ok and request_calls == int(totals.get("calls") or 0)
     cov = periods.coverage_info(start, end, summary.get("coverage_start"))
     return {
@@ -729,7 +720,7 @@ def assemble_hours(summary: dict, rows: list, roster: list, frm: str, to: str,
             "canceled": totals.get("canceled"),
             "rejected": totals.get("rejected"),
             "imported": totals.get("imported"),
-            "points": format(pts_sum, "f") if pts_sum or any(u["points"] for u in users) else None,
+            "points": format(sum(billed.values()), "f") if billed else None,
             "tokens": token_total,
             "input_tokens": tin,
             "output_tokens": tout,
@@ -847,7 +838,7 @@ def assemble_days(summary: dict, roster: list, frm: str, to: str, period: str,
         bucket_sum_all += int(item["calls"] or 0)
         public_days.append(item)
 
-    for cid, name in _with_historical_users(roster, agg):
+    for cid, name in _active_users(roster, agg, billed):
         rec = agg.get(cid)
         calls = rec["calls"] if rec else 0
         day_list = []
@@ -901,19 +892,15 @@ def assemble_days(summary: dict, roster: list, frm: str, to: str, period: str,
         match_tokens = day_token_complete and ((tokens or 0) == day_token_sum if (tokens is not None or day_sum == 0) else False)
         if calls > 0 and not day_token_complete:
             match_tokens = False
-        if calls == 0:
-            match_tokens = tokens is None
         match_points = False
-        if calls == 0:
-            match_points = points is None
-        elif day_points_complete and day_saw_points and points is not None:
+        if day_points_complete and day_saw_points and points is not None:
             match_points = Decimal(points) == day_points_sum
         elif day_points_complete and not day_saw_points:
             match_points = points is None
         users.append(
             {
                 "id": cid,
-                "name": rec["name"] if rec and rec.get("name") else name,
+                "name": name,
                 "calls": calls,
                 "succeeded": rec["succeeded"] if rec else 0,
                 "failed": rec["failed"] if rec else 0,
@@ -940,7 +927,6 @@ def assemble_days(summary: dict, roster: list, frm: str, to: str, period: str,
     totals = summary.get("totals") or {}
     tin, tout = totals.get("input_tokens"), totals.get("output_tokens")
     token_total = None if tin is None and tout is None else (tin or 0) + (tout or 0)
-    pts_sum = sum(Decimal(u["points"]) for u in users if u["points"] is not None)
     consistent = days_ok and bucket_sum_all == int(totals.get("calls") or 0)
     tokens_ok = all(u["days_match_tokens"] for u in users)
     points_ok = all(u["days_match_points"] for u in users)
@@ -968,7 +954,7 @@ def assemble_days(summary: dict, roster: list, frm: str, to: str, period: str,
             "canceled": totals.get("canceled"),
             "rejected": totals.get("rejected"),
             "imported": totals.get("imported"),
-            "points": format(pts_sum, "f") if pts_sum or any(u["points"] for u in users) else None,
+            "points": format(sum(billed.values()), "f") if billed else None,
             "tokens": token_total,
             "input_tokens": tin,
             "output_tokens": tout,
@@ -1049,7 +1035,7 @@ def _build_snapshot() -> Snapshot:
         directory = _get("/v0/management/clients", {}, key)
         for user in directory.get("clients") or []:
             if user.get("tenant_id") and user.get("id"):
-                rosters[user["tenant_id"]].append((user["id"], user.get("display_name") or user["id"]))
+                rosters[user["tenant_id"]].append((user["id"], user.get("display_name") or user.get("name")))
     activity = {provider["id"]: [] for provider in providers}
     reports = {}
     for tenant in tenants:
@@ -1173,6 +1159,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = dict(report[period])
             if (payload["tenant"], payload["provider"], payload["period"]) != (tenant, provider, period):
                 raise ValueError("snapshot report scope mismatch")
+            # Older snapshots include idle directory entries. Keep the published snapshot immutable.
+            payload["users"] = [user for user in payload["users"] if _user_has_activity(user)]
         except (KeyError, TypeError, ValueError):
             self._send_snapshot_pending()
             return
@@ -1223,7 +1211,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(200, html, "text/html; charset=utf-8")
             return
-        if path == "/brand-cow.png":
+        if path in ("/brand-cow.png", "/favicon.ico"):
             if not BRAND_PNG.is_file() or not BRAND_PNG.resolve().is_relative_to(APP_DIR.resolve()):
                 self._send(404, b"logo not found\n", "text/plain; charset=utf-8")
                 return

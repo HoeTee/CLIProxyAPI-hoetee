@@ -6,12 +6,14 @@ import (
 	"strings"
 	"time"
 
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/modelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
+	log "github.com/sirupsen/logrus"
 )
 
 func (s *Service) modelsWithVerifiedRates(a *coreauth.Auth, provider string, models []*ModelInfo) []*ModelInfo {
@@ -203,14 +205,18 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 			models = registry.GetCodexProModels()
 		case "plus":
 			models = registry.GetCodexPlusModels()
-		case "team", "business", "go":
+		case "team", "business", "enterprise", "edu", "go":
 			models = registry.GetCodexTeamModels()
 		case "free":
 			models = registry.GetCodexFreeModels()
-		default:
-			return
 		}
-		models = applyExcludedModels(models, excluded)
+		if filtered, selected := applyCodexSelectedModels(models, coreauth.SelectedModelsFromAuth(a)); selected {
+			models = filtered
+		} else if len(models) == 0 {
+			return
+		} else {
+			models = applyExcludedModels(models, excluded)
+		}
 	case "kimi", "kimi-ai", "kimi.ai", "kimi.com":
 		models = registry.GetKimiModels()
 		models = applyExcludedModels(models, excluded)
@@ -910,7 +916,7 @@ func buildConfigModels[T modelEntry](models []T, ownedBy, modelType, metadataCha
 	for i := range models {
 		model := models[i]
 		name := strings.TrimSpace(model.GetName())
-		info := buildConfiguredModelInfo(model, ownedBy, modelType, now, name, true)
+		info := buildConfiguredModelInfo(model, ownedBy, modelType, now, "", true)
 		if info == nil {
 			continue
 		}
@@ -1046,7 +1052,7 @@ func applyOAuthModelAliasForAuth(cfg *config.Config, provider, authKind string, 
 		return models
 	}
 	channel := coreauth.OAuthModelAliasChannel(provider, authKind)
-	if channel == "" {
+	if channel == "" && (authKind == coreauth.AuthKindAPIKey || authKind == "api_key") {
 		return models
 	}
 	aliases := oauthModelAliasesForAuth(cfg, channel, attributes)
@@ -1057,68 +1063,12 @@ func applyOAuthModelAliasForAuth(cfg *config.Config, provider, authKind string, 
 }
 
 func oauthModelAliasesForAuth(cfg *config.Config, channel string, attributes map[string]string) []config.OAuthModelAlias {
-	perAuthAliases := coreauth.OAuthModelAliasesFromAttributes(attributes)
-	if cfg == nil || len(cfg.OAuthModelAlias) == 0 {
-		return perAuthAliases
-	}
-	globalAliases := cfg.OAuthModelAlias[channel]
-	if len(perAuthAliases) == 0 {
-		return globalAliases
-	}
-	if len(globalAliases) == 0 {
-		return perAuthAliases
-	}
-	out := make([]config.OAuthModelAlias, 0, len(perAuthAliases)+len(globalAliases))
-	seenAlias := make(map[string]struct{}, len(perAuthAliases)+len(globalAliases))
-	add := func(aliases []config.OAuthModelAlias) {
-		for _, entry := range aliases {
-			alias := strings.TrimSpace(entry.Alias)
-			if alias == "" {
-				continue
-			}
-			key := strings.ToLower(alias)
-			if _, exists := seenAlias[key]; exists {
-				continue
-			}
-			seenAlias[key] = struct{}{}
-			out = append(out, entry)
-		}
-	}
-	add(perAuthAliases)
-	add(globalAliases)
-	return out
+	return coreauth.EffectiveOAuthAliases(cfg, channel, attributes)
 }
 
 func applyOAuthModelAliasEntries(aliases []config.OAuthModelAlias, models []*ModelInfo) []*ModelInfo {
-	type aliasEntry struct {
-		alias       string
-		displayName string
-		fork        bool
-	}
-
-	forward := make(map[string][]aliasEntry, len(aliases))
-	for i := range aliases {
-		name := strings.TrimSpace(aliases[i].Name)
-		alias := strings.TrimSpace(aliases[i].Alias)
-		if name == "" || alias == "" {
-			continue
-		}
-		if strings.EqualFold(name, alias) {
-			continue
-		}
-		key := strings.ToLower(name)
-		forward[key] = append(forward[key], aliasEntry{
-			alias:       alias,
-			displayName: strings.TrimSpace(aliases[i].DisplayName),
-			fork:        aliases[i].Fork,
-		})
-	}
-	if len(forward) == 0 {
-		return models
-	}
-
 	out := make([]*ModelInfo, 0, len(models))
-	seen := make(map[string]struct{}, len(models))
+	seen := map[string]string{}
 	for _, model := range models {
 		if model == nil {
 			continue
@@ -1127,70 +1077,32 @@ func applyOAuthModelAliasEntries(aliases []config.OAuthModelAlias, models []*Mod
 		if id == "" {
 			continue
 		}
-		key := strings.ToLower(id)
-		entries := forward[key]
-		if len(entries) == 0 {
-			if _, exists := seen[key]; exists {
-				continue
+		for _, route := range coreauth.OAuthModelRoutes(id, aliases) {
+			key := internalconfig.ModelNamespaceKey(route.Alias)
+			if previous, ok := seen[key]; ok {
+				if previous == id {
+					continue
+				}
+				log.WithField("model", route.Alias).Warn("duplicate OAuth public model")
+				return nil
 			}
-			seen[key] = struct{}{}
-			out = append(out, model)
-			continue
-		}
-
-		keepOriginal := false
-		for _, entry := range entries {
-			if entry.fork {
-				keepOriginal = true
-				break
-			}
-		}
-		if keepOriginal {
-			if _, exists := seen[key]; !exists {
-				seen[key] = struct{}{}
+			seen[key] = id
+			if route.Alias == id {
 				out = append(out, model)
-			}
-		}
-
-		addedAlias := false
-		for _, entry := range entries {
-			mappedID := strings.TrimSpace(entry.alias)
-			if mappedID == "" {
 				continue
 			}
-			if strings.EqualFold(mappedID, id) {
-				continue
-			}
-			aliasKey := strings.ToLower(mappedID)
-			if _, exists := seen[aliasKey]; exists {
-				continue
-			}
-			seen[aliasKey] = struct{}{}
 			clone := cloneModelInfoForCatalogRoute(model)
-			clone.ID = mappedID
-			if model.MetadataModelID != "" {
-				clone.MetadataModelID = model.MetadataModelID
-			} else {
+			clone.ID = route.Alias
+			if clone.MetadataModelID == "" {
 				clone.MetadataModelID = id
 			}
-			clone.ExplicitThinking = model.ExplicitThinking
-			clone.ExplicitInputModalities = model.ExplicitInputModalities
-			if entry.displayName != "" {
-				clone.DisplayName = entry.displayName
+			if display := strings.TrimSpace(route.DisplayName); display != "" {
+				clone.DisplayName = display
 			}
 			if clone.Name != "" {
-				clone.Name = rewriteModelInfoName(clone.Name, id, mappedID)
+				clone.Name = rewriteModelInfoName(clone.Name, id, clone.ID)
 			}
 			out = append(out, &clone)
-			addedAlias = true
-		}
-
-		if !keepOriginal && !addedAlias {
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			out = append(out, model)
 		}
 	}
 	return out

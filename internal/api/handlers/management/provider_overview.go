@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmrates"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -50,6 +51,12 @@ type overviewModelRoute struct {
 func (h *Handler) SetCodexCatalogRefreshHook(hook func(context.Context, string) error) {
 	h.mu.Lock()
 	h.codexCatalogRefreshHook = hook
+	h.mu.Unlock()
+}
+
+func (h *Handler) SetCodexCatalogLookupHook(hook func(string) ([]codex.CatalogModel, string, time.Time, bool)) {
+	h.mu.Lock()
+	h.codexCatalogLookupHook = hook
 	h.mu.Unlock()
 }
 
@@ -186,16 +193,24 @@ func (h *Handler) providerOverviewWithRates(cfg *config.Config, manager *coreaut
 			}
 		}
 		compatEntry := resolveOverviewCompatEntry(cfg, compatConfigs, auth, providerKey)
+		var chatProvider bool
+		switch oauthProtocol(auth) {
+		case "codex", "anthropic", "gemini", "antigravity", "kimi", "kimi-ai", "devin", "xai", "meta":
+			chatProvider = compatEntry == nil && auth.AuthKind() != coreauth.AuthKindAPIKey
+		}
 		for _, model := range reg.GetModelsForClient(auth.ID) {
 			credential.Models = append(credential.Models, model.ID)
 			upstream := model.MetadataModelID
-			if upstream == "" && auth.Provider == "codex" {
+			if upstream == "" && chatProvider {
 				upstream = model.RouteModelID
 				if upstream == "" {
 					upstream = model.ID
 				}
 			}
 			ops, compatUpstream := compatibilityModelOperations(compatEntry, auth.Prefix, model)
+			if chatProvider && len(ops) == 0 {
+				ops = []string{string(config.OperationChat)}
+			}
 			if upstream == "" && compatUpstream != "" {
 				upstream = compatUpstream
 			}

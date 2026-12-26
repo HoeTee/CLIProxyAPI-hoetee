@@ -978,7 +978,7 @@ func (j *Journal) Admit(a AttemptSnapshot, now time.Time) error {
 			}
 		}
 		fiveLiability := old.Reserved
-		if old.BillingAt.After(now.Add(-5 * time.Hour)) {
+		if old.BillingAt.After(now.Add(-5*time.Hour)) && (p.Provider == "deepseek" || old.CycleID == a.CycleID) {
 			fiveLiability = liability
 		}
 		if fiveLiability > 0 {

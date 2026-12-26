@@ -261,21 +261,20 @@ func (m *Manager) resolveOAuthUpstreamModel(auth *Auth, requestedModel string) s
 }
 
 func (m *Manager) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
-	channel := modelAliasChannel(auth)
-	if channel == "" {
+	if auth == nil || auth.AuthKind() == AuthKindAPIKey {
 		return OAuthModelAliasResult{}
 	}
-	if result := resolveUpstreamModelFromAliases(OAuthModelAliasesFromAttributes(authAttributes(auth)), requestedModel); result.UpstreamModel != "" {
+	local := OAuthModelAliasesFromAttributes(auth.Attributes)
+	if result := resolveUpstreamModelFromAliases(local, requestedModel); result.UpstreamModel != "" {
 		return result
 	}
-	return resolveUpstreamModelFromAliasTable(m, auth, requestedModel, channel)
-}
-
-func authAttributes(auth *Auth) map[string]string {
-	if auth == nil {
-		return nil
+	result := resolveUpstreamModelFromAliasTable(m, auth, requestedModel, modelAliasChannel(auth))
+	for _, entry := range local {
+		if !entry.Fork && strings.EqualFold(entry.Name, thinking.ParseSuffix(result.UpstreamModel).ModelName) {
+			return OAuthModelAliasResult{}
+		}
 	}
-	return auth.Attributes
+	return result
 }
 
 // SetOAuthModelAliasesAttribute stores sanitized per-auth OAuth model aliases on an auth entry.
@@ -283,7 +282,8 @@ func SetOAuthModelAliasesAttribute(auth *Auth, aliases []internalconfig.OAuthMod
 	if auth == nil {
 		return
 	}
-	aliases = sanitizeOAuthModelAliases(aliases)
+	aliases = internalconfig.CredentialModelAliases(aliases)
+	delete(auth.Attributes, oauthModelAliasesAttributeKey)
 	if len(aliases) == 0 {
 		return
 	}
@@ -310,24 +310,7 @@ func OAuthModelAliasesFromAttributes(attributes map[string]string) []internalcon
 	if errUnmarshal := json.Unmarshal([]byte(raw), &aliases); errUnmarshal != nil {
 		return nil
 	}
-	return sanitizeOAuthModelAliases(aliases)
-}
-
-func sanitizeOAuthModelAliases(aliases []internalconfig.OAuthModelAlias) []internalconfig.OAuthModelAlias {
-	if len(aliases) == 0 {
-		return nil
-	}
-	cfg := internalconfig.Config{
-		OAuthModelAlias: map[string][]internalconfig.OAuthModelAlias{
-			"auth": aliases,
-		},
-	}
-	cfg.SanitizeOAuthModelAlias()
-	clean := cfg.OAuthModelAlias["auth"]
-	if len(clean) == 0 {
-		return nil
-	}
-	return append([]internalconfig.OAuthModelAlias(nil), clean...)
+	return internalconfig.CredentialModelAliases(aliases)
 }
 
 func resolveUpstreamModelFromAliases(aliases []internalconfig.OAuthModelAlias, requestedModel string) OAuthModelAliasResult {
@@ -503,4 +486,44 @@ func normalizeOAuthModelAliasAuthKind(authKind string) string {
 	default:
 		return authKind
 	}
+}
+
+// EffectiveOAuthAliases combines credential and channel rules before publication.
+func EffectiveOAuthAliases(cfg *internalconfig.Config, channel string, attributes map[string]string) []internalconfig.OAuthModelAlias {
+	local := OAuthModelAliasesFromAttributes(attributes)
+	if cfg == nil || channel == "" {
+		return local
+	}
+	out := local
+	for _, global := range cfg.OAuthModelAlias[channel] {
+		suppressed := false
+		for _, entry := range local {
+			if strings.EqualFold(entry.Name, strings.TrimSpace(global.Name)) && (!entry.Fork || strings.EqualFold(entry.Alias, strings.TrimSpace(global.Alias))) {
+				suppressed = true
+				break
+			}
+		}
+		if !suppressed {
+			out = append(out, global)
+		}
+	}
+	return out
+}
+
+// OAuthModelRoutes returns the public routes for one upstream before prefixing.
+func OAuthModelRoutes(id string, aliases []internalconfig.OAuthModelAlias) []internalconfig.OAuthModelAlias {
+	var routes []internalconfig.OAuthModelAlias
+	fork := false
+	for _, entry := range aliases {
+		entry.Alias = strings.TrimSpace(entry.Alias)
+		if !strings.EqualFold(strings.TrimSpace(entry.Name), id) || entry.Alias == "" || strings.EqualFold(entry.Alias, id) {
+			continue
+		}
+		routes = append(routes, entry)
+		fork = fork || entry.Fork
+	}
+	if len(routes) == 0 || fork {
+		routes = append([]internalconfig.OAuthModelAlias{{Name: id, Alias: id}}, routes...)
+	}
+	return routes
 }

@@ -52,6 +52,27 @@ check("unchanged values do not schedule a tween", function () {
   assert.strictEqual(plan.reason, "unchanged");
 });
 
+check("a scope change forgets the previous values even if the new report reuses an ID", function () {
+  var clock = fakeClock();
+  var motion = L.createMotionRuntime(clock);
+  var observed = [];
+  function setValue(value) {
+    motion.retarget("row:member", { metric: "tokens", value: value, pct: 50 }, function (frame) {
+      observed.push(frame.value);
+    });
+  }
+  setValue(100);
+  setValue(200);
+  assert.ok(clock.pending());
+  motion.reset();
+  assert.strictEqual(clock.pending(), 0);
+  assert.strictEqual(motion.presented("row:member"), null);
+  observed = [];
+  setValue(3);
+  clock.flush();
+  assert.deepStrictEqual(observed, [3]);
+});
+
 check("reduced motion and hidden snap to the target without tweening", function () {
   var from = { metric: "calls", value: 10, pct: 10, text: "10" };
   var to = { metric: "calls", value: 20, pct: 20, text: "20" };

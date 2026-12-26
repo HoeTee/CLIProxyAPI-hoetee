@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
 // RefreshAuthFiles triggers active refresh for a single auth file or all auth files.
@@ -41,7 +43,15 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	if req.All {
-		results := h.authManager.ForceRefreshAll(ctx)
+		type refreshResult struct {
+			coreauth.ForceRefreshResult
+			RequiresRelogin bool `json:"requires_relogin,omitempty"`
+		}
+		outcomes := h.authManager.ForceRefreshAll(ctx)
+		results := make([]refreshResult, len(outcomes))
+		for i, outcome := range outcomes {
+			results[i] = refreshResult{ForceRefreshResult: outcome, RequiresRelogin: !outcome.Success && codex.RequiresRelogin(errors.New(outcome.Error))}
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"ok":      true,
 			"results": results,
@@ -61,16 +71,23 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 		return
 	}
 
+	route, silent := h.oauthCapabilities(targetAuth)
+	if route != "" && !silent {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "silent refresh unavailable; sign in again", "requires_relogin": true})
+		return
+	}
 	refreshed, err := h.authManager.ForceRefreshAuth(ctx, targetAuth.ID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
+			"error":            err.Error(),
+			"requires_relogin": codex.RequiresRelogin(err),
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"ok":   true,
-		"auth": refreshed,
+		"ok":      true,
+		"auth":    refreshed,
+		"rotated": coreauth.OAuthTokensRotated(targetAuth, refreshed),
 	})
 }

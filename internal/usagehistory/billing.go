@@ -25,11 +25,165 @@ CREATE TABLE IF NOT EXISTS history_billing (
   provider TEXT NOT NULL,
   state TEXT NOT NULL,
   unit TEXT NOT NULL,
-  snapshot TEXT NOT NULL
+  snapshot TEXT NOT NULL,
+  pool_id TEXT NOT NULL DEFAULT '',
+  charged TEXT NOT NULL DEFAULT '0',
+  reserved TEXT NOT NULL DEFAULT '0'
 );
 CREATE INDEX IF NOT EXISTS history_billing_request ON history_billing(request_id, provider);
 CREATE INDEX IF NOT EXISTS history_billing_filter ON history_billing(state, unit, at);
 `
+
+const billingStructuredIndexes = `
+CREATE INDEX IF NOT EXISTS history_billing_request_cover ON history_billing(request_id, pool_id, provider, state, unit, charged, reserved);
+CREATE INDEX IF NOT EXISTS history_billing_pool_at ON history_billing(at, provider, pool_id, state, unit);
+`
+
+// migrateBillingColumns adds structured billing columns to legacy databases and
+// backfills them in bounded Go batches so large snapshots never parse inside SQLite WASM.
+func migrateBillingColumns(db *sql.DB) error {
+	cols := map[string]bool{}
+	rows, err := db.Query(`PRAGMA table_info(history_billing)`)
+	if err != nil {
+		return fmt.Errorf("inspect history_billing schema: %w", err)
+	}
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan history_billing schema: %w", err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate history_billing schema: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close history_billing schema: %w", err)
+	}
+
+	addedColumn := false
+	for _, spec := range []struct{ name, ddl string }{
+		{"pool_id", `ALTER TABLE history_billing ADD COLUMN pool_id TEXT NOT NULL DEFAULT ''`},
+		{"charged", `ALTER TABLE history_billing ADD COLUMN charged TEXT NOT NULL DEFAULT '0'`},
+		{"reserved", `ALTER TABLE history_billing ADD COLUMN reserved TEXT NOT NULL DEFAULT '0'`},
+	} {
+		if !cols[spec.name] {
+			if _, err := db.Exec(spec.ddl); err != nil {
+				return fmt.Errorf("add history_billing.%s column: %w", spec.name, err)
+			}
+			addedColumn = true
+		}
+	}
+
+	var migrated int
+	err = db.QueryRow(`SELECT value FROM history_meta WHERE key = 'billing_columns_v1'`).Scan(&migrated)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read billing_columns_v1 marker: %w", err)
+	}
+	if addedColumn || migrated == 0 {
+		if err := backfillBillingColumns(db); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT OR REPLACE INTO history_meta (key, value) VALUES ('billing_columns_v1', 1)`); err != nil {
+			return fmt.Errorf("persist billing_columns_v1 marker: %w", err)
+		}
+	}
+	if _, err := db.Exec(billingStructuredIndexes); err != nil {
+		return fmt.Errorf("create history_billing structured indexes: %w", err)
+	}
+	return nil
+}
+
+func backfillBillingColumns(db *sql.DB) error {
+	const batchSize = 100
+	type rowUpdate struct {
+		rowID    int64
+		poolID   string
+		charged  string
+		reserved string
+	}
+	var lastRowID int64
+	for {
+		rows, err := db.Query(`SELECT rowid, snapshot FROM history_billing WHERE rowid > ? ORDER BY rowid LIMIT ?`, lastRowID, batchSize)
+		if err != nil {
+			return fmt.Errorf("query billing backfill batch: %w", err)
+		}
+		batch := make([]rowUpdate, 0, batchSize)
+		for rows.Next() {
+			var rowID int64
+			var raw string
+			if err := rows.Scan(&rowID, &raw); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan billing backfill row: %w", err)
+			}
+			poolID, charged, reserved := extractBillingScalars(raw)
+			batch = append(batch, rowUpdate{rowID: rowID, poolID: poolID, charged: charged, reserved: reserved})
+			lastRowID = rowID
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate billing backfill batch: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close billing backfill batch: %w", err)
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			return fmt.Errorf("begin billing backfill tx: %w", err)
+		}
+		stmt, err := tx.Prepare(`UPDATE history_billing SET pool_id = ?, charged = ?, reserved = ? WHERE rowid = ?`)
+		if err != nil {
+			rollbackQuery(tx)
+			return fmt.Errorf("prepare billing backfill update: %w", err)
+		}
+		for _, item := range batch {
+			if _, err := stmt.Exec(item.poolID, item.charged, item.reserved, item.rowID); err != nil {
+				_ = stmt.Close()
+				rollbackQuery(tx)
+				return fmt.Errorf("update billing backfill row %d: %w", item.rowID, err)
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			rollbackQuery(tx)
+			return fmt.Errorf("close billing backfill stmt: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit billing backfill batch: %w", err)
+		}
+	}
+}
+
+func extractBillingScalars(raw string) (poolID, charged, reserved string) {
+	var fields struct {
+		PoolID   string          `json:"pool_id"`
+		Charged  json.RawMessage `json:"charged"`
+		Reserved json.RawMessage `json:"reserved"`
+	}
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return "", "0", "0"
+	}
+	return fields.PoolID, parseScalarAmountText(fields.Charged), parseScalarAmountText(fields.Reserved)
+}
+
+func parseScalarAmountText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "0"
+	}
+	var amount quotameter.Amount
+	if err := json.Unmarshal(raw, &amount); err != nil {
+		return "0"
+	}
+	return amount.String()
+}
 
 type BillingCoverage struct {
 	IncompleteSince *time.Time `json:"incomplete_since,omitempty"`
@@ -84,8 +238,8 @@ func billingTotals(ctx context.Context, db rowQueryer, f Filter, format string, 
  FROM filtered GROUP BY id, at, client_id, tenant_id, attribution
 )
 SELECT b.provider, b.client_id, b.unit, b.state,
- COALESCE(CAST(json_extract(b.snapshot, '$.charged') AS TEXT), '0'),
- COALESCE(CAST(json_extract(b.snapshot, '$.reserved') AS TEXT), '0'),
+ b.charged,
+ b.reserved,
  r.provider, r.client_id, r.tenant_id, r.attribution,
  strftime(?, r.at / 1000, 'unixepoch', '+8 hours')
 FROM history_billing b JOIN billed_requests r ON r.id = b.request_id`
@@ -156,7 +310,7 @@ func billingFilter(f Filter) (string, []any) {
 		args = append(args, providerID(f.Provider))
 	}
 	if f.PoolID != "" {
-		conditions = append(conditions, "json_extract(b.snapshot, '$.pool_id') = ?")
+		conditions = append(conditions, "b.pool_id = ?")
 		args = append(args, f.PoolID)
 	}
 	if f.BoardProviders != nil {
@@ -227,10 +381,17 @@ func (s *Store) RecordBilling(snapshot usage.BillingSnapshot) (err error) {
 	if _, err = tx.Exec(`INSERT INTO history_execution VALUES (?, ?) ON CONFLICT(request_id) DO UPDATE SET trace_id = excluded.trace_id WHERE excluded.trace_id != ''`, key, snapshot.TraceID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO history_billing VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(attempt_id) DO UPDATE SET sequence=excluded.sequence, state=excluded.state, snapshot=excluded.snapshot
+	if _, err = tx.Exec(`INSERT INTO history_billing (attempt_id, sequence, request_id, at, client_id, provider, state, unit, snapshot, pool_id, charged, reserved)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(attempt_id) DO UPDATE SET
+  sequence=excluded.sequence,
+  state=excluded.state,
+  snapshot=excluded.snapshot,
+  pool_id=excluded.pool_id,
+  charged=excluded.charged,
+  reserved=excluded.reserved
 WHERE excluded.sequence > history_billing.sequence`, snapshot.AttemptID, snapshot.Sequence, key, at.UnixMilli(), snapshot.ClientID,
-		providerID(snapshot.Provider), snapshot.State, snapshot.Unit, string(raw)); err != nil {
+		providerID(snapshot.Provider), snapshot.State, snapshot.Unit, string(raw), snapshot.PoolID, snapshot.Charged.String(), snapshot.Reserved.String()); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO history_meta VALUES ('billing_sequence', ?) ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)`, snapshot.Sequence); err != nil {
@@ -274,7 +435,7 @@ func attachBilling(ctx context.Context, db rowQueryer, result *Requests, filter 
 			query += " AND " + where
 			args = append(args, values...)
 		} else if filter.PoolID != "" {
-			query += " AND json_extract(snapshot, '$.pool_id') = ?"
+			query += " AND b.pool_id = ?"
 			args = append(args, filter.PoolID)
 		} else {
 			query += " AND provider = ?"

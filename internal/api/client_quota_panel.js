@@ -406,7 +406,7 @@ function ProviderInventory({overview, catalog}) {
               consoleText(reasonKey));
           })),
           typeof Yi !== "undefined" && create("div", {style: {marginTop: 6}},
-            create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id), className: "ark-quota-link"}, consoleText("providers.checkOfficialRates")))),
+            create(Yi, {to: quotaProviderURL(provider.id), className: "ark-quota-link"}, consoleText("providers.checkOfficialRates")))),
         typeof Yi !== "undefined" && create("div", {className: "console-inventory-footer", style: {marginTop: 8}},
           create(Yi, {to: isOAuthOnly ? "/auth-files" : "/ai-providers", className: "ark-quota-link"}, consoleText("providers.manageModels"))),
         !provider.fields?.length && !runtimeProvider?.monitored && create(PanelNote, null, consoleText("providers.capabilityUnknown")));
@@ -541,9 +541,73 @@ function quotaUsageText(usage) {
   return consoleText("quota.used") + (usage.used ?? consoleText("quota.not_reported")) + consoleText("quota.reserved") + (usage.reserved ?? consoleText("quota.not_reported")) + consoleText("quota.pending") + (usage.pending ?? consoleText("quota.not_reported"));
 }
 
+function quotaProviderURL(id, extra = {}) {
+  return "/quota?" + new URLSearchParams({provider: id, ...extra});
+}
+
 function quotaSelection(search) {
   const params = new URLSearchParams(search);
   return {provider: params.get("provider") ?? "", view: params.get("view") ?? "overall", client: params.get("client") ?? "", tenant: params.get("tenant") ?? ""};
+}
+
+function quotaExclusion(client, providerID, includeDisabled) {
+  if (!client || client.missing) return "quota.bulkMissing";
+  if (client.allowed_providers?.length && !client.allowed_providers.includes(providerID)) return "quota.bulkNoPermission";
+  if (client.disabled && !includeDisabled) return "quota.bulkDisabled";
+  return "";
+}
+
+function quotaSelectionBreakdown(rows, checked, providerID, includeDisabled) {
+  const requested = new Map(rows.filter(row => checked.has(row.id)).map(row => [row.id, row]));
+  const selected = new Set();
+  const excluded = [];
+  for (const id of checked) {
+    const client = requested.get(id);
+    const reason = quotaExclusion(client, providerID, includeDisabled);
+    if (reason) excluded.push({id, name: client?.display_name, reason});
+    else selected.add(id);
+  }
+  return {selected, excluded};
+}
+
+function QuotaAccessNotice({client, provider, restricted = Boolean(quotaExclusion(client, provider.id, true))}) {
+  if (!client || client.missing) return null;
+  if (!restricted && !client.disabled) return null;
+  const create = y.createElement;
+  return create("div", {className: "console-status", "data-tone": "warning", role: "status"},
+    create("div", null,
+      restricted && create("p", null, consoleText("quota.preallocateRestricted", {provider: provider.name || provider.id})),
+      client.disabled && create("p", null, consoleText("quota.preallocateDisabled"))));
+}
+
+// A poll can update untouched values, but it must not silently advance the revision of an edit.
+function useQuotaDraft(revision, stored) {
+  const [draft, setDraft] = y.useState(null);
+  const stale = draft !== null && draft.revision !== revision;
+  function change(field, value, related) {
+    setDraft(previous => {
+      const changes = {...previous?.changes, ...related, [field]: value};
+      if (value === stored[field]) delete changes[field];
+      return Object.keys(changes).some(key => changes[key] !== stored[key]) ? {revision: previous ? previous.revision : revision, changes} : null;
+    });
+  }
+  return {
+    values: {...stored, ...draft?.changes}, change, stale,
+    revision: draft ? draft.revision : revision,
+    keep: () => setDraft({...draft, revision}), reload: () => setDraft(null)
+  };
+}
+
+function QuotaDraftConflict({draft, latest, busy, clearError}) {
+  if (!draft.stale) return null;
+  const create = y.createElement;
+  return create("div", {className: "console-status", "data-tone": "warning", role: "alert"},
+    create("div", null,
+      create("strong", null, consoleText("quota.draftChanged")),
+      create("p", null, consoleText("quota.draftLatest", {latest})),
+      create("div", {className: "console-toolbar"},
+        create("button", {type: "button", className: "console-button", disabled: busy, onClick: () => {clearError(); draft.keep();}}, consoleText("quota.draftKeep")),
+        create("button", {type: "button", className: "console-button", disabled: busy, onClick: () => {clearError(); draft.reload();}}, consoleText("quota.draftReload")))));
 }
 
 function quotaMessage(reason, code) {
@@ -625,11 +689,17 @@ function quotaResourcePrimitives() {
 }
 
 function QuotaEditorSheet({open, onClose, title, description, closeDisabled = false, fallbackFocus, footer, children}) {
-  if (!open) return null;
   const create = y.createElement;
+  // The native Sheet restarts its close animation if its callback changes during a poll.
+  const closeRef = y.useRef(onClose);
+  closeRef.current = onClose;
+  const close = y.useCallback(() => closeRef.current(), []);
   if (typeof yT !== "undefined") {
-    return create(yT, {open, onClose, closeDisabled, fallbackFocus, className: "console-editor-sheet", title, description, footer}, children);
+    return create(yT, {open, onClose: close, closeDisabled, returnFocus: () => fallbackFocus?.current,
+      fallbackFocus: () => document.querySelector(".console-page .console-tabs button[aria-pressed=true]"),
+      className: "console-editor-sheet", title, description, footer}, children);
   }
+  if (!open) return null;
   return create("div", {role: "dialog", "aria-label": title, className: "console-editor-sheet console-section"},
     create("div", {className: "console-section-head"},
       create("h2", null, title),
@@ -660,6 +730,41 @@ function QuotaSummaryBar({statusLabel, statusTone = "neutral", modeLabel, connec
     alert && create("div", {className: "console-quota-summary-alert"}, alert));
 }
 
+function quotaHasGLMWindows(provider) {
+  return quotaProviderKind(provider) === "glm-coding-plan" ||
+    ["five-hour-points", "weekly-points"].every(key => provider.fields.some(([field]) => field === key));
+}
+
+function quotaAllocationStatus(provider, policy) {
+  const positive = field => (quotaNano(policy?.[field]) ?? 0n) > 0n;
+  const windows = ["five-hour-points", "weekly-points"];
+  if (quotaHasGLMWindows(provider)) {
+    if (windows.every(positive)) return "allocated";
+    return windows.some(positive) ? "incomplete" : "unallocated";
+  }
+  const ark = isArkProtocol(provider.kind);
+  const allocated = provider.fields.some(([field]) => ark ? policy?.[field] != null && policy[field] !== "" : positive(field));
+  return allocated ? "allocated" : "unallocated";
+}
+
+function quotaAllocationBadge(status) {
+  const ui = quotaResourcePrimitives();
+  const s = ui.styles;
+  const active = status === "allocated";
+  const warning = status === "incomplete";
+  const icon = active ? ui.ActiveIcon : ui.DisabledIcon;
+  const tone = warning ? "console-quota-badge-warning" : active ? s.statusActive : s.statusDisabled;
+  const labels = {allocated: "quota.allocated", incomplete: "quota.incomplete", unallocated: "quota.unallocated",
+    disabled: "quota.disabled", noAccess: "quota.noAccess"};
+  return y.createElement("span", {role: "status", className: s.statusBadge + " " + tone},
+    icon && y.createElement(icon, {size: 14}), consoleText(labels[status]));
+}
+
+function quotaGLMWarning() {
+  return y.createElement("div", {className: "console-status", "data-tone": "warning", role: "alert"},
+    consoleText("quota.glmBothRequired"));
+}
+
 function ManagedClientTable({provider, clients, onEdit, checked, toggle, canSelect = () => true}) {
   const create = y.createElement;
   const ui = quotaResourcePrimitives();
@@ -669,7 +774,7 @@ function ManagedClientTable({provider, clients, onEdit, checked, toggle, canSele
   const historyKey = isArk ? provider.id : quotaPolicyKey(provider);
   const cols = ["44px", "24%", "38%", "14%", "128px"].map((width, index) => create("col", {key: index, style: {width}}));
   const fieldShortLabel = (field, label) => {
-    if (isArk) return provider.fields.length === 1 ? (unit === "CNY" ? consoleText("quota.allocated") : consoleText("quota.allocated")) : label;
+    if (isArk) return provider.fields.length === 1 ? consoleText("quota.allocated") : label;
     if (field === "five-hour-points") return consoleText("quota.card.rolling5h");
     if (field === "weekly-credits" || field === "weekly-points") return consoleText("quota.card.weekly");
     if (field === "limit-cny") return consoleText("quota.lifetime_usage");
@@ -687,17 +792,7 @@ function ManagedClientTable({provider, clients, onEdit, checked, toggle, canSele
       create(ui.Tbody, null, clients.map(client => {
         const tenantName = client.tenant_name || client.tenant_id || consoleText("quota.default_tenant");
         const noAccess = client.allowed_providers?.length > 0 && !client.allowed_providers.includes(provider.id);
-        const hasAllocation = provider.fields.some(([field]) => {
-          const val = client.policy?.[field];
-          if (isArk) return val != null && val !== "";
-          const nano = val == null ? 0n : (quotaNano(val) ?? 0n);
-          return nano > 0n;
-        });
-        const statusTone = client.disabled || noAccess ? "disabled" : hasAllocation ? "active" : "unallocated";
-        const statusText = client.disabled ? consoleText("quota.disabled") :
-          noAccess ? consoleText("quota.noAccess") :
-          hasAllocation ? consoleText("quota.allocated") : consoleText("quota.unallocated");
-        const StatusIcon = statusTone === "active" ? ui.ActiveIcon : ui.DisabledIcon;
+        const status = client.disabled ? "disabled" : noAccess ? "noAccess" : quotaAllocationStatus(provider, client.policy);
         const editLabel = consoleText("quota.allocate_quota_to") + (client.display_name || client.id);
         const historyLabel = consoleText("quota.view_this_user_s_request_history");
         return create(ui.Row, {key: client.id, "data-client": client.id},
@@ -725,14 +820,13 @@ function ManagedClientTable({provider, clients, onEdit, checked, toggle, canSele
                     create("span", {className: s.metricLabel}, fieldShortLabel(field, label)),
                     create("span", {className: s.metricValue}, allocText)),
                   create("span", {className: s.chip},
+                    isArk && usedVal == null ? consoleText("quota.usageUnavailable") :
                     consoleText("quota.usedShort") + " " + (usedVal != null ? quotaPretty(usedVal) + (unit ? " " + unit : "") : consoleText("quota.pending_confirmation"))),
                   pendingNano > 0n && create("span", {className: s.chip},
                     consoleText("quota.pendingShort") + " " + quotaPretty(pendingVal) + (unit ? " " + unit : "")));
               }))),
           create(ui.Td, {"data-label": consoleText("quota.card.status")},
-            create("div", {className: s.statusCell},
-              create("span", {role: "status", className: s.statusBadge + " " + (statusTone === "active" ? s.statusActive : s.statusDisabled)},
-                StatusIcon && create(StatusIcon, {size: 14}), statusText))),
+            create("div", {className: s.statusCell}, quotaAllocationBadge(status))),
           create(ui.Td, {alignRight: true, className: s.actionsCell, "data-label": consoleText("quota.actions")},
             create("div", {className: s.actions},
               create("button", {type: "button", className: s.iconBtn, "aria-label": editLabel, title: editLabel,
@@ -761,6 +855,66 @@ function resolveQuotaConnection(provider, data) {
   return {configuredList, selectedConn, availableConn, hasCatalogConn, isBound, connectionDisplay};
 }
 
+function toggleSelectedID(setChecked, id, on) {
+  setChecked(current => {
+    const next = new Set(current);
+    if (on) next.add(id); else next.delete(id);
+    return next;
+  });
+}
+
+function selectionToggle(eligible, checked, setChecked, clear, disabled = false) {
+  const complete = eligible.length ? eligible.every(row => checked.has(row.id)) : checked.size > 0;
+  return y.createElement("button", {type: "button", className: "console-button console-select-all",
+    disabled: disabled || (!eligible.length && !checked.size),
+    onClick: complete ? clear : () => setChecked(new Set(eligible.map(row => row.id)))},
+  consoleText(complete ? "selection.deselectAll" : "selection.selectAll"));
+}
+
+function selectionCount(count, total) {
+  return y.createElement("span", {className: "console-help", role: "status"},
+    consoleText("selection.count", {count: consoleNumber(count), total: consoleNumber(total)}));
+}
+
+function useQuotaBulkSelection(providerID, selection, carriedClients, filtered, loaded = true) {
+  const create = y.createElement;
+  const [checked, setChecked] = y.useState(() => new Set());
+  const [includeDisabled, setIncludeDisabled] = y.useState(false);
+  const [expanded, setExpanded] = y.useState(false);
+  const bulkOpener = y.useRef(null);
+  const closeBulk = () => setExpanded(false);
+  function clearSelection() {setChecked(new Set()); closeBulk();}
+  // Consume a handoff when entering the list, never when returning from an individual editor.
+  y.useEffect(() => {
+    setIncludeDisabled(false);
+    if (loaded && providerID && providerID === selection?.provider && selection.view === "users" && Array.isArray(carriedClients) && carriedClients.length) {
+      const carried = new Set(carriedClients);
+      setChecked(carried);
+      setExpanded(quotaSelectionBreakdown(filtered, carried, providerID, false).selected.size > 0);
+    } else clearSelection();
+  }, [providerID, selection?.tenant, selection?.view === "overall", loaded]);
+  const canSelect = client => !quotaExclusion(client, providerID, includeDisabled);
+  const {selected, excluded} = quotaSelectionBreakdown(filtered, checked, providerID, includeDisabled);
+  const eligible = filtered.filter(canSelect);
+  function toggleUser(id, on) {
+    toggleSelectedID(setChecked, id, on);
+  }
+  const showBulk = expanded && selected.size > 0 && selection?.view === "users";
+  const selectionControls = create(y.Fragment, null,
+    create("label", {className: "console-include-disabled"}, create("input", {type: "checkbox", checked: includeDisabled,
+      onChange: event => setIncludeDisabled(event.target.checked)}), consoleText("quota.includeDisabled")),
+    selectionCount(selected.size, eligible.length),
+    selectionToggle(eligible, checked, setChecked, clearSelection));
+  const toolbar = checked.size > 0 && create(y.Fragment, null,
+    create("div", {className: "console-toolbar console-bulk-toolbar"},
+      selected.size > 0
+        ? create("button", {type: "button", className: "console-primary", ref: bulkOpener, "aria-haspopup": "dialog",
+            onClick: () => setExpanded(true)}, consoleText("quota.bulkTitle"))
+        : create("button", {type: "button", className: "console-button", onClick: clearSelection}, consoleText("quota.clearSelection"))),
+    !showBulk && excluded.length > 0 && create(QuotaSelectionNotice, {selected, excluded}));
+  return {selected, excluded, canSelect, toggleUser, clearSelection, selectionControls, toolbar, showBulk, closeBulk, bulkOpener};
+}
+
 function PanelManagedQuotaPage() {
   const create = y.createElement;
   useConsoleLocale();
@@ -770,18 +924,13 @@ function PanelManagedQuotaPage() {
   const location = dr();
   const selection = quotaSelection(location.search);
   const navigate = mr();
-  const editor = y.useRef(null);
   const [search, setSearch] = y.useState("");
   const [page, setPage] = y.useState(0);
-  const [checked, setChecked] = y.useState(() => new Set());
-  const [includeDisabled, setIncludeDisabled] = y.useState(false);
-  const [showBulk, setShowBulk] = y.useState(false);
   const [policySheetOpen, setPolicySheetOpen] = y.useState(false);
   const [refreshingUpstream, setRefreshingUpstream] = y.useState(false);
   const [upstreamNotice, setUpstreamNotice] = y.useState(null);
   const sheetOpener = y.useRef(null);
   const activeProviderRef = y.useRef("");
-  function clearSelection() {setChecked(new Set()); setShowBulk(false);}
   const providers = catalog.providers;
   const item = selection.provider ? providers.find(provider => provider.id === selection.provider) : providers[0];
   const providerID = item?.id || "";
@@ -789,13 +938,17 @@ function PanelManagedQuotaPage() {
   const carriedClients = location.state?.quotaClients;
   y.useEffect(() => {setUpstreamNotice(null);}, [providerID]);
   y.useEffect(() => {
-    setPage(0); setIncludeDisabled(false); setPolicySheetOpen(false);
-    if (providerID && providerID === selection.provider && selection.view === "users" && Array.isArray(carriedClients)) {
-      setChecked(new Set(carriedClients)); setShowBulk(true);
-    } else clearSelection();
-  }, [providerID, selection.tenant, selection.view === "overall", carriedClients]);
+    setPage(0); setPolicySheetOpen(false);
+  }, [providerID, selection.tenant, selection.view === "overall"]);
   function select(next) {
-    navigate("/quota?" + new URLSearchParams({...selection, provider: providerID, ...next}));
+    const closing = selection.view === "detail" && next.view === "users" && !next.client;
+    if (closing && location.state?.quotaReturn) {
+      navigate(-1);
+      return;
+    }
+    const {provider, ...params} = {...selection, provider: providerID, ...next};
+    const fromList = selection.view === "users" && next.view === "detail";
+    navigate(quotaProviderURL(provider, params), {replace: closing, state: fromList ? {quotaReturn: "users"} : null});
   }
   const provider = item ? localizedQuotaProvider(item) : null;
   const ark = isArkProtocol(provider?.kind);
@@ -813,31 +966,17 @@ function PanelManagedQuotaPage() {
   const clients = state.data?.clients ?? [];
   const tenantOptions = [...new Map(clients.map(client => [client.tenant_id || "default", client.tenant_name || client.tenant_id || consoleText("quota.default_tenant")])).entries()];
   const filtered = clients.filter(client => (!selection.tenant || (client.tenant_id || "default") === selection.tenant) && [client.id, client.display_name].join(" ").toLowerCase().includes(search.toLowerCase()));
-  const selectedClient = clients.find(client => client.id === selection.client);
-  const editingClient = selection.view === "detail" ? selectedClient?.id : null;
-  y.useEffect(() => {
-    if (!editingClient || !editor.current) return;
-    editor.current.focus({preventScroll: true});
-    editor.current.scrollIntoView({block: "start"});
-  }, [providerID, editingClient]);
+  const selectedClient = selection.view === "detail" && clients.find(client => client.id === selection.client);
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 20) - 1));
   const pageRows = filtered.slice(currentPage * 20, currentPage * 20 + 20);
-  const canSelect = client => (includeDisabled || !client.disabled) &&
-    (!client.allowed_providers?.length || client.allowed_providers.includes(provider?.id));
-  const eligible = rows => rows.filter(canSelect);
-  const selected = new Set(eligible(filtered).filter(client => checked.has(client.id)).map(client => client.id));
-  const chooseRows = rows => setChecked(previous => new Set([...previous,...eligible(rows).map(client => client.id)]));
-  function toggleUser(id, on) {
-    const next = new Set(selected);
-    if (on) next.add(id); else next.delete(id);
-    setChecked(next);
-  }
+  const {selected, excluded, canSelect, toggleUser, clearSelection, selectionControls, toolbar, showBulk, closeBulk, bulkOpener} =
+    useQuotaBulkSelection(providerID, selection, ark ? null : carriedClients, filtered, Boolean(state.data));
   const button = (label, active, onClick) => create("button", {type: "button", className: "console-button", onClick, "aria-pressed": active}, label);
-  const memberFilters = create("div", {className: "console-toolbar"},
+  const memberFilters = create("div", {className: "console-toolbar console-list-filters"},
     create("label", {className: "console-field"}, consoleText("quota.tenant"), create("select", {className: "input", value: selection.tenant, "aria-label": consoleText("quota.tenant_for_quota_users"), onChange: event => select({tenant: event.target.value, client: ""})},
       create("option", {value: ""}, consoleText("quota.all_tenants")), tenantOptions.map(([id,name]) => create("option", {key:id,value:id}, name)))),
     create("label", {className: "console-field"}, consoleText("quota.search_users"), create("input", {className: "input", value: search, onChange: event => {setSearch(event.target.value); setPage(0); clearSelection();}, placeholder: consoleText("quota.name_or_client_id")})),
-    create("span", {className: "console-help"}, consoleText("quota.userCount",{count:consoleNumber(filtered.length)})));
+    selectionControls);
   const kind = provider ? quotaProviderKind(provider) : "";
   const modeLabel = kind === "codex" ? consoleText("quota.local_allocation") :
     kind === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan");
@@ -891,13 +1030,15 @@ function PanelManagedQuotaPage() {
   if (upstreamNotice?.message) {
     summaryAlerts.push(create("div", {key: "upstream-refresh", className: "console-status", "data-tone": upstreamNotice.tone === "warning" ? "warning" : "error", role: "status"}, upstreamNotice.message));
   }
+  let inactiveAlert;
   if (state.data && !state.data.active) {
     const inactiveMessage = needsBind
       ? consoleText("quota.readyToBindHelp")
       : codexNeedsBudget
         ? consoleText("quota.codexBudgetRequired")
         : quotaMessage(Object.keys(state.data.policy || {}).length ? state.data.reason : "quota policy is not configured", state.data.reason_code);
-    summaryAlerts.push(create("div", {key: "inactive", className: "console-status", "data-tone": "warning", role: "status"}, inactiveMessage));
+    inactiveAlert = create("div", {key: "inactive", className: "console-status", "data-tone": "warning", role: "status"}, inactiveMessage);
+    summaryAlerts.push(inactiveAlert);
   }
   if (state.data?.assessment?.warnings?.length) {
     summaryAlerts.push(create(ProviderQuotaWarnings, {key: "warnings", provider, warnings: state.data.assessment.warnings}));
@@ -958,21 +1099,11 @@ function PanelManagedQuotaPage() {
           }, policySheetOpen && create(ManagedPolicyEditor, {key: provider.id + ":sheet", provider, state: state.data, refresh: state.refresh, disabled: !connected,
             inSheet: true, onClose: () => setPolicySheetOpen(false)}))),
         selection.view !== "overall" && create(PanelSection, {title: consoleText("quota.user_allocation"), action: create(Yi, {to: "/clients"}, consoleText("quota.manage_tenants_and_users"))},
+          inactiveAlert && create("div", {className: "console-quota-setup"}, inactiveAlert,
+            create(Yi, {to: quotaProviderURL(provider.id)}, consoleText("quota.plan_limits"))),
           memberFilters,
-          filtered.length > 0 && create("div", {className:"console-toolbar console-bulk-toolbar"},
-            button(consoleText("quota.selectPage"), false, () => chooseRows(pageRows)),
-            button(consoleText("quota.selectMatching", {count:eligible(filtered).length}), false, () => chooseRows(filtered)),
-            selected.size > 0 && button(consoleText("quota.clearSelection"), false, clearSelection),
-            button(consoleText(showBulk ? "quota.bulkClose" : "quota.bulkTitle"), showBulk, event => {
-              sheetOpener.current = event.currentTarget; setShowBulk(!showBulk);
-            }),
-            create("label", null, create("input", {type:"checkbox", checked:includeDisabled, onChange:event => {
-              setIncludeDisabled(event.target.checked);
-              if (!event.target.checked) setChecked(new Set(clients.filter(client => !client.disabled && selected.has(client.id)).map(client => client.id)));
-            }}), consoleText("quota.includeDisabled")),
-            create("span", {className:"console-help", role:"status"}, consoleText("quota.selectionCount",{count:selected.size}))),
+          toolbar,
           create("p", {className: "console-help"}, consoleText("quota.zero_or_missing_quota_prevents_requests_disabled_users_retain_their_allocation_until_it_is_lowered")),
-          showBulk && selected.size === 0 && create(PanelNote, null, consoleText("quota.bulkSelectFirst")),
           selection.view === "detail" && !selectedClient && create(PanelNote, {error: true}, consoleText("quota.clientNotFound")),
           !filtered.length ? create("div", {className: "console-empty"}, consoleText("quota.no_users_match_change_the_tenant_or_search_criteria")) :
             create(ManagedClientTable, {provider, clients: pageRows, checked:selected, toggle:toggleUser, canSelect, onEdit: openEditUser}),
@@ -983,19 +1114,19 @@ function PanelManagedQuotaPage() {
             fallbackFocus: sheetOpener,
             title: selectedClient ? consoleText("quota.edit") + (selectedClient.display_name || selectedClient.id) : consoleText("quota.edit_user_allocation")
           }, selectedClient && create(ManagedClientPolicyEditor, {
-            key: provider.id + ":" + selectedClient.id + ":" + state.data.revision,
+            key: provider.id + ":" + selectedClient.id,
             provider, client: selectedClient, state: state.data, refresh: state.refresh, disabled: !connected || state.error,
             inSheet: true, onClose: closeEditUser
           })),
           create(QuotaEditorSheet, {
-            open: showBulk && selected.size > 0,
-            onClose: () => setShowBulk(false),
-            fallbackFocus: sheetOpener,
+            open: showBulk,
+            onClose: closeBulk,
+            fallbackFocus: bulkOpener,
             title: consoleText("quota.bulkTitle") + " · " + provider.name
-          }, showBulk && selected.size > 0 && create(BulkQuotaEditor, {
+          }, showBulk && create(BulkQuotaEditor, {
             key: provider.id + ":" + selection.tenant + ":" + search, provider, clients,
-            selected, state: state.data, refresh: refreshAndNotify, clearSelection, disabled: !connected || state.error,
-            inSheet: true, onClose: () => setShowBulk(false)
+            selected, excluded, state: state.data, refresh: refreshAndNotify, clearSelection, disabled: !connected || state.error,
+            inSheet: true, onClose: closeBulk
           }))),
         create("details", {className: "console-diagnostics"}, create("summary", null, consoleText("quota.diagnostics")),
           create("p", null, consoleText("quota.saved_revision") + (state.data.saved_revision || state.data.revision || consoleText("quota.not_saved"))),
@@ -1072,8 +1203,7 @@ function quotaLocalCards(provider, state) {
   return provider.fields.map(([field, , title]) => {
     const allocated = (state.clients || []).reduce((sum, client) => sum + (quotaNano(client.policy?.[field]) ?? 0n), 0n);
     const rawLimit = state.policy?.[field];
-    const hasDeepSeekLimit = quotaProviderKind(provider) === "deepseek" && rawLimit != null && rawLimit !== "" && (quotaNano(rawLimit) ?? 0n) > 0n;
-    const configured = quotaProviderKind(provider) === "deepseek" ? (hasDeepSeekLimit ? rawLimit : quotaDecimal(allocated)) : rawLimit;
+    const noSharedCeiling = quotaProviderKind(provider) === "deepseek" && (quotaNano(rawLimit) ?? 0n) <= 0n;
     const usage = state.summary?.[field] ?? {};
     const assessed = state.assessment?.dimensions?.find(row => row.dimension === field);
     const reset = quotaProviderKind(provider) === "deepseek" ? consoleText("quota.card.noReset") : field === "five-hour-points" ?
@@ -1084,7 +1214,7 @@ function quotaLocalCards(provider, state) {
         {id: "connection", label: "quota.card.connection", value: connectionValue},
         {id: "status", label: "quota.card.status", value: consoleText(state.active === true ? "quota.card.active" : "quota.card.pending"), tone: state.active === true ? "success" : "warning"},
         {id: "upstream", label: "quota.card.upstream", value: state.assessment?.upstream_verified === false ? consoleText("quota.not_provided") : quotaCardUpstream(provider, field, state.upstream, assessed)},
-        {id: "limit", label: "quota.card.local", value: quotaCardAmount(configured, provider.unit)},
+        {id: "limit", label: "quota.card.local", value: noSharedCeiling ? consoleText("quota.noSharedCeiling") : quotaCardAmount(rawLimit, provider.unit)},
         {id: "allocated", label: "quota.card.allocated", value: quotaCardAmount(quotaDecimal(allocated), provider.unit)},
         {id: "used", label: "quota.card.used", value: quotaCardAmount(usage.used, provider.unit)},
         {id: "pending", label: "quota.card.pendingUsage", value: quotaCardAmount(usage.pending, provider.unit)},
@@ -1119,7 +1249,7 @@ function ProviderQuotaOverviewEntry({provider}) {
   const state = usePanelRead("/provider-quota-policies/" + encodeURIComponent(provider.id), connected, 10000);
   const create = y.createElement, localized = localizedQuotaProvider(provider);
   return create("section", {className: "console-quota-provider", "aria-label": provider.name},
-    create("header", null, create("h3", null, provider.name), create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id)}, consoleText("nav.quota"))),
+    create("header", null, create("h3", null, provider.name), create(Yi, {to: quotaProviderURL(provider.id)}, consoleText("nav.quota"))),
     state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
     state.pending && !state.data ? create(PanelNote, null, consoleText("quota.loading_quota_status")) :
       create(QuotaCards, {cards: quotaLocalCards(localized, state.data || {})}));
@@ -1142,14 +1272,14 @@ function ArkQuotaOverviewEntry({provider}) {
     return quotaDecimal(total);
   })();
   const formatAmount = value => value == null ? consoleText("quota.not_provided") : quotaPretty(value) + " " + unit;
-  const monthlyUsage = data?.monthly_usage;
+  const monthlyUsage = data?.monthly_usage_unavailable ? null : data?.monthly_usage;
   const resetText = monthlyUsage?.month_reset
     ? (typeof arkStamp === "function" ? arkStamp(monthlyUsage.month_reset) : quotaCardStamp(monthlyUsage.month_reset))
     : consoleText("quota.monthlyResetDefault");
   return create("section", {className: "console-quota-provider", "data-ark-quota-overview": provider.id, "aria-label": provider.name},
     create("header", null,
       create("h3", null, provider.name),
-      create(Yi, {to: "/quota?provider=" + encodeURIComponent(provider.id)}, consoleText("nav.quota"))),
+      create(Yi, {to: quotaProviderURL(provider.id)}, consoleText("nav.quota"))),
     state.error && create(PanelNote, {error: true}, consoleText("quota.readFailed")),
     state.pending && !data ? create(PanelNote, null, consoleText("quota.loading_quota_status")) :
       data && hasUpstream && typeof ArkQuotaWindows === "function"
@@ -1160,10 +1290,10 @@ function ArkQuotaOverviewEntry({provider}) {
               create("strong", null, formatAmount(allocatedTotal))),
             create("div", {className: "console-metric"},
               create("span", {className: "console-help"}, consoleText("quota.monthlyUsed")),
-              create("strong", null, formatAmount(monthlyUsage?.total?.used ?? "0"))),
+              create("strong", null, monthlyUsage ? formatAmount(monthlyUsage.total?.used ?? "0") : consoleText("quota.usageUnavailable"))),
             create("div", {className: "console-metric"},
               create("span", {className: "console-help"}, consoleText("quota.monthlyPending")),
-              create("strong", null, formatAmount(monthlyUsage?.total?.pending ?? "0"))),
+              create("strong", null, monthlyUsage ? formatAmount(monthlyUsage.total?.pending ?? "0") : consoleText("quota.usageUnavailable"))),
             create("div", {className: "console-metric"},
               create("span", {className: "console-help"}, consoleText("quota.monthlyReset")),
               create("time", {dateTime: monthlyUsage?.month_reset || undefined}, resetText))));
@@ -1191,7 +1321,7 @@ function ManagedQuotaSummary({provider, state}) {
     ? Number(upstream.used_percent) : NaN;
   const otherWindowPercent = Number.isFinite(otherUsedPercent) && Number.isFinite(weeklyPercent) &&
     otherUsedPercent > weeklyPercent && otherUsedPercent <= 100 ? otherUsedPercent : null;
-  return create(PanelSection, {title: consoleText("quota.current_local_quotas"), action: create(Yi, {to: "/quota?provider=" + provider.id + "&view=users"}, consoleText("quota.allocate_to_users"))},
+  return create(PanelSection, {title: consoleText("quota.current_local_quotas"), action: create(Yi, {to: quotaProviderURL(provider.id, {view: "users"})}, consoleText("quota.allocate_to_users"))},
     create(QuotaCards, {cards: quotaLocalCards(provider, state)}),
     upstream?.codex_no_weekly_window && create(PanelNote, null, consoleText("quota.codexLocalWeek")),
     otherWindowPercent !== null && create("p", {className: "console-help"}, consoleText("quota.codexOtherWindow") + ": " + consoleText("quota.codexUsedPct", {percent: quotaAmount.format(otherWindowPercent)})),
@@ -1564,16 +1694,29 @@ function OfficialProviderRatesCard({provider, rates, calendarValidUntil, refresh
 
 function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = false, onClose}) {
   const create = y.createElement;
-  const manualBudget = quotaProviderKind(provider) === "codex";
+  const kind = quotaProviderKind(provider);
+  const manualBudget = kind === "codex";
   const sources = usePanelRead("/provider-quota-policies/" + provider.id + "/connections", !disabled);
   const [connectionID, setConnectionID] = y.useState("");
   const [preview, setPreview] = y.useState({status: "idle", data: null});
-  const [limits, setLimits] = y.useState(() => Object.fromEntries(provider.fields.map(([field]) => [field, state.policy?.[field] ?? ""])));
-  const [customLimit, setCustomLimit] = y.useState(false);
+  const existing = connectionID && sources.data?.selected_connection_id === connectionID;
+  const capacity = preview.capacity || {};
+  const stored = Object.fromEntries(provider.fields.map(([field]) => {
+    const saved = existing ? state.policy?.[field] : null;
+    if (kind === "deepseek") return [field, quotaNano(saved) > 0n ? saved : capacity["balance-cny"] ?? ""];
+    return [field, saved ?? capacity[field] ?? ""];
+  }));
+  stored.customLimit = Boolean(existing && !manualBudget && provider.fields.some(([field]) => {
+    const saved = quotaNano(state.policy?.[field]);
+    return saved > 0n && (kind === "deepseek" || saved !== quotaNano(capacity[field]));
+  }));
+  const draft = useQuotaDraft(state.revision, stored);
+  const limits = draft.values;
+  const customLimit = limits.customLimit;
   const [errors, setErrors] = y.useState({});
   const [notice, setNotice] = y.useState(null);
   const [saving, setSaving] = y.useState(false);
-  const sequence = y.useRef(0), selected = y.useRef(""), revision = y.useRef(state.revision), initialized = y.useRef(""), autoPreviewed = y.useRef("");
+  const sequence = y.useRef(0), selected = y.useRef(""), autoPreviewed = y.useRef("");
   const unavailable = y.useRef(false);
   const scope = y.useRef(provider.id);
   if (scope.current !== provider.id) {scope.current = provider.id; sequence.current++; selected.current = ""; autoPreviewed.current = "";}
@@ -1584,9 +1727,8 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
   const selectable = connections.filter(item => !item.disabled);
   const boundConnectionID = provider.connectionId || sources.data?.selected_connection_id || "";
   function choose(id) {
-    sequence.current++; selected.current = id; initialized.current = "";
-    setConnectionID(id); setPreview({status: "idle", data: null}); setNotice(null); setErrors({}); setCustomLimit(false);
-    if (manualBudget) setLimits({"weekly-credits": sources.data?.selected_connection_id === id ? state.policy?.["weekly-credits"] ?? "" : ""});
+    sequence.current++; selected.current = id; draft.reload();
+    setConnectionID(id); setPreview({status: "idle", data: null}); setNotice(null); setErrors({});
   }
   y.useEffect(() => {
     if (!sources.data) return;
@@ -1610,42 +1752,30 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
     automatic = automatic === true;
     if (!connection || connection.disabled || unavailable.current) return;
     const request = ++sequence.current, id = connection.id, providerID = provider.id;
-    setPreview(old => ({status: "loading", data: automatic && old.data?.connection_id === id ? old.data : null}));
+    setPreview(old => ({...old, status: "loading", data: automatic && old.data?.connection_id === id ? old.data : null}));
     if (!automatic) {setNotice(null); setErrors({});}
     try {
       const data = await op.post("/provider-quota-policies/" + provider.id + "/preview", {connection_id: id});
       if (request !== sequence.current || selected.current !== id || scope.current !== providerID) return;
       if (data.connection_id !== id) throw new Error("connection mismatch");
-      setPreview({status: data.verified ? "ready" : "unavailable", data});
+      setPreview(old => ({status: data.verified ? "ready" : "unavailable", data,
+        capacity: data.verified ? data.capacity : old.capacity}));
       if (!data.verified && !automatic) consoleNotify("quota.upstream_status_is_unverified_refresh_the_status_or_check_the_connection", {}, "warning");
-      if (!automatic) revision.current = state.revision;
-      if (!manualBudget && data.verified && initialized.current !== id) {
-        const existing = sources.data.selected_connection_id === id;
-        const kind = quotaProviderKind(provider);
-        if (kind === "deepseek") {
-          const existingLimit = existing && state.policy?.["limit-cny"] != null && (quotaNano(state.policy["limit-cny"]) ?? 0n) > 0n;
-          setLimits({"limit-cny": existingLimit ? state.policy["limit-cny"] : (data.capacity?.["balance-cny"] ?? "")});
-          setCustomLimit(existingLimit);
-        } else {
-          const values = Object.fromEntries(provider.fields.map(([field]) => [field, existing && state.policy?.[field] != null ? state.policy[field] : data.capacity?.[field] ?? ""]));
-          setLimits(values);
-          setCustomLimit(existing && provider.fields.some(([field]) => {
-            const value = quotaNano(values[field]), cap = quotaNano(data.capacity?.[field]);
-            return value != null && cap != null && value !== cap;
-          }));
-        }
-        initialized.current = id;
-      }
+      // The preview describes upstream capacity. Only the policy read can supply a reviewable revision.
+      if (!automatic || data.revision != null && data.revision !== state.revision) await refresh();
     } catch (error) {
       if (request !== sequence.current || selected.current !== id || scope.current !== providerID) return;
       if (!automatic) consoleNotify("quota.readFailed", {}, "error");
-      setPreview({status: "error", data: null});
+      setPreview(old => ({...old, status: "error", data: null}));
       if (!automatic || !manualBudget) setNotice({error: true, key: manualBudget ? "quota.could_not_refresh_upstream_status_you_can_still_save_the_weekly_budget" : "quota.could_not_read_the_package_check_the_upstream_connection_and_retry", detail: error?.data?.error || error?.response?.data?.error || error?.message});
     }
   }
   const matches = preview.status === "ready" && preview.data?.connection_id === connectionID;
-  const quotaData = manualBudget ? codexQuotaSnapshot(state, sources.data?.selected_connection_id, connectionID) ||
-    (preview.data?.connection_id === connectionID ? preview.data : null) : preview.data;
+  const snapshot = manualBudget && codexQuotaSnapshot(state, sources.data?.selected_connection_id, connectionID);
+  const observation = preview.data?.connection_id === connectionID ? preview.data : null;
+  const newerPreview = observation && (observation.verified || observation.weekly_used_percent != null) &&
+    Date.parse(observation.observed_at) >= Date.parse(snapshot?.observed_at);
+  const quotaData = snapshot && !newerPreview ? snapshot : observation;
   const weeklyPercent = manualBudget && quotaData?.weekly_used_percent != null && quotaData.weekly_used_percent !== ""
     ? Number(quotaData.weekly_used_percent) : NaN;
   const hasWeeklyPercent = Number.isFinite(weeklyPercent) && weeklyPercent >= 0 && weeklyPercent <= 100;
@@ -1655,8 +1785,7 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
     otherUsedPercent > weeklyPercent && otherUsedPercent <= 100 ? otherUsedPercent : null;
   const observed = Date.parse(preview.data?.observed_at || "");
   const fresh = Number.isFinite(observed) && Date.now() - observed <= 60000;
-  const changed = revision.current !== state.revision;
-  const ready = Boolean(connection) && !connection.disabled && !changed && (manualBudget || matches && fresh);
+  const ready = Boolean(connection) && !connection.disabled && !draft.stale && (manualBudget || matches && fresh);
   async function submit(event) {
     event.preventDefault();
     if (!ready || disabled || saving) return;
@@ -1672,11 +1801,11 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
     setSaving(true); setNotice(null);
     try {
       const submittedLimits = Object.fromEntries(provider.fields.map(([field]) => [field, limits[field] ?? ""]));
-      const body = {expected_revision: revision.current, connection_id: connectionID,
+      const body = {expected_revision: draft.revision, connection_id: connectionID,
         ...((manualBudget || customLimit) && {limits: submittedLimits})};
       const result = await op.post("/provider-quota-policies/" + provider.id + "/setup", body);
       if (!current()) return;
-      revision.current = result.revision;
+      draft.reload();
       quotaSaveFeedback(result);
       setNotice({key: manualBudget ? result.active ? "quota.weekly_budget_saved_and_quota_enforcement_is_active" : "quota.weekly_budget_saved_requests_remain_paused_while_upstream_status_is_unavailable" : result.active ? "quota.package_settings_saved_and_quota_enforcement_is_active" : "quota.package_settings_saved_requests_still_depend_on_upstream_status_and_user_allocation"});
       const pending = refresh();
@@ -1692,12 +1821,10 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
       await refresh();
     } finally {if (current()) setSaving(false);}
   }
-  const kind = quotaProviderKind(provider);
   const modeChip = manualBudget ? consoleText("quota.local_allocation") : kind === "deepseek" ? consoleText("quota.account_balance") : consoleText("quota.shared_plan");
   const packageVerified = Boolean(quotaData?.verified || hasWeeklyPercent);
   const supportsCustomCeiling = ["glm-coding-plan", "deepseek"].includes(kind);
-  const isExistingConnection = Boolean(connectionID && sources.data?.selected_connection_id === connectionID);
-  const hasConfiguredLocalLimit = supportsCustomCeiling && isExistingConnection &&
+  const hasConfiguredLocalLimit = supportsCustomCeiling && existing &&
     provider.fields.some(([field]) => state.policy?.[field] != null && state.policy[field] !== "" && (quotaNano(state.policy[field]) ?? 0n) > 0n);
   const showCustomToggle = supportsCustomCeiling && (packageVerified || customLimit || hasConfiguredLocalLimit);
   const formBody = create("form", {onSubmit: submit, className: "console-editor-form"},
@@ -1735,8 +1862,14 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
           create("p", {className: "console-help"}, consoleText("rates.inherited")),
           create(Yi, {to: "/ai-providers"}, consoleText("rates.manageModels")),
           create("p", null, (connection?.models || []).join(" · "))),
-        !manualBudget && matches && (!fresh || changed) && create(PanelNote, {error: true}, changed ? consoleText("quota.configuration_changed_read_the_package_again_before_confirming") : consoleText("quota.package_information_expired_read_it_again_before_saving"))),
-      manualBudget && changed && create(PanelNote, {error: true}, consoleText("quota.configuration_changed_refresh_upstream_status_before_confirming_the_budget"))),
+        !manualBudget && matches && !fresh && create(PanelNote, {error: true}, consoleText("quota.package_information_expired_read_it_again_before_saving")))),
+    draft.stale && !saving && create(QuotaDraftConflict, {draft, busy: saving, clearError: () => {setNotice(null); setErrors({});},
+      latest: provider.fields.map(([field,,label]) => {
+        const saved = state.policy?.[field];
+        const value = kind === "deepseek" && !(quotaNano(saved) > 0n) ? consoleText("quota.noSharedCeiling") :
+          saved == null ? consoleText("quota.not_provided") : quotaPretty(saved) + " " + provider.unit;
+        return label + " " + value;
+      }).join(" · ")}),
     create("section", {className: "console-editor-section", "data-editor-section": "limits"},
       create("div", {className: "console-editor-section-head"},
         create("h3", null, consoleText("quota.editorSectionLimits"))),
@@ -1745,7 +1878,7 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
           create("label", {className: "console-field"}, consoleText("quota.local_weekly_budget_credits"),
             create("input", {className: "input", name: "weekly-credits", required: true, value: limits["weekly-credits"] || "", inputMode: "decimal", disabled: saving || disabled,
               "aria-invalid": Boolean(errors["weekly-credits"]), "aria-describedby": errors["weekly-credits"] ? "quota-error-weekly-credits" : "codex-weekly-budget-help",
-              onChange: event => setLimits({"weekly-credits": event.target.value})}),
+              onChange: event => draft.change("weekly-credits", event.target.value)}),
             errors["weekly-credits"] && create("span", {id: "quota-error-weekly-credits", className: "console-inline-error"}, consoleText(errors["weekly-credits"])))),
         create("div", {className: "console-editor-hints"},
           create("p", {id: "codex-weekly-budget-help", className: "console-help"}, consoleText("quota.set_your_own_weekly_budget_in_credits_the_subscription_price_and_usage_percentage_do_not_determine_this_amount")),
@@ -1754,14 +1887,14 @@ function ManagedPolicyEditor({provider, state, refresh, disabled, inSheet = fals
         : showCustomToggle ? create(y.Fragment, null,
           create("label", {className: "console-editor-toggle"},
             create("input", {type: "checkbox", checked: customLimit, disabled: saving || !packageVerified,
-              onChange: event => {setCustomLimit(event.target.checked); setErrors({});}}),
+              onChange: event => {draft.change("customLimit", event.target.checked); setErrors({});}}),
             consoleText("quota.set_a_custom_local_ceiling")),
           customLimit
             ? create("div", {className: "console-form-grid"}, provider.fields.map(([field, , label]) =>
                 create("label", {key: field, className: "console-field"}, consoleText("quota.local") + label,
                   create("input", {className: "input", value: limits[field] || "", inputMode: "decimal", disabled: saving,
                     "aria-invalid": Boolean(errors[field]), "aria-describedby": errors[field] ? "quota-error-" + field : undefined,
-                    onChange: event => setLimits({...limits, [field]: event.target.value})}),
+                    onChange: event => draft.change(field, event.target.value, {customLimit: true})}),
                   errors[field] && create("span", {id: "quota-error-" + field, className: "console-inline-error"}, consoleText(errors[field])))))
             : create("div", {className: "console-editor-hints"},
                 create("p", {className: "console-help"}, consoleText(packageVerified ? "quota.followUpstreamDefault" : "quota.verifyPackageForLimits"))))
@@ -1781,6 +1914,8 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, 
   const create = y.createElement;
   const [notice, setNotice] = y.useState("");
   const [busy, setBusy] = y.useState(false);
+  const stored = Object.fromEntries(provider.fields.map(([field]) => [field, String(client.policy?.[field] ?? "0")]));
+  const draft = useQuotaDraft(state.revision, stored);
   const limits = Object.fromEntries(provider.fields.map(([field]) => {
     const rawBudget = state.policy?.[field];
     const budget = quotaProviderKind(provider) === "deepseek"
@@ -1791,23 +1926,24 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, 
   }));
   async function submit(event) {
     event.preventDefault();
-    if (disabled || busy) return;
-    const form = new FormData(event.currentTarget);
+    if (disabled || busy || draft.stale) return;
+    const submitted = event.currentTarget;
     const policy = {};
     for (const [field] of provider.fields) {
-      const value = String(form.get(field) || "0");
+      const value = String(draft.values[field] || "0");
       if (quotaNano(value) == null) {setNotice(consoleText("quota.enter_a_nonnegative_amount_with_up_to_9_decimal_places")); return;}
       policy[field] = value;
     }
     setBusy(true);
     try {
-      const result = await op.patch("/provider-quota-policies/" + provider.id, {expected_revision: state.revision, clients: [{id: client.id, policy}]});
+      const result = await op.patch("/provider-quota-policies/" + encodeURIComponent(provider.id), {expected_revision: draft.revision, clients: [{id: client.id, policy}]});
       quotaSaveFeedback(result);
       setNotice("");
       const pending = refresh();
       notifyQuotaChanged();
       await pending;
-      if (inSheet && onClose) onClose();
+      // Browser Back may already have closed the editor while the save was in flight.
+      if (inSheet && submitted?.isConnected !== false) onClose?.();
     } catch (error) {
       const [key] = quotaSaveError(error);
       setNotice(error?.data?.error || error?.response?.data?.error || consoleText(key));
@@ -1815,6 +1951,7 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, 
     }
     finally {setBusy(false);}
   }
+  const allocation = quotaAllocationStatus(provider, draft.values);
   const usageSummary = create("div", {className: "console-quota-sheet-meta"},
     create("span", {className: "console-help"}, [client.id, client.tenant_name || client.tenant_id || consoleText("quota.default_tenant")].filter(Boolean).join(" · ")),
     provider.fields.map(([field, , label]) => {
@@ -1826,15 +1963,21 @@ function ManagedClientPolicyEditor({provider, client, state, refresh, disabled, 
     }));
   const form = create("form", {onSubmit: submit, className: inSheet ? "console-editor-form" : undefined, style: inSheet ? undefined : {...quotaControls, alignItems: "end"}},
     inSheet && usageSummary,
+    quotaHasGLMWindows(provider) && quotaAllocationBadge(allocation),
+    allocation === "incomplete" && quotaGLMWarning(),
+    create(QuotaAccessNotice, {client, provider}),
     provider.fields.map(([field, , label]) => create("label", {key: field, className: "console-field"}, label,
-      create("input", {className: "input", name: field, defaultValue: client.policy?.[field] ?? "0", inputMode: "decimal", disabled: disabled || busy,
+      create("input", {className: "input", name: field, value: draft.values[field], inputMode: "decimal", disabled: disabled || busy,
+        onChange: event => {draft.change(field, event.target.value); setNotice("");},
         style: inSheet ? undefined : {display: "block", width: "11em"}}),
       limits[field] !== null && create("small", {className: "console-help"}, consoleText("quota.maxForUser", {amount: quotaPretty(quotaDecimal(limits[field])), unit: provider.unit})))),
-    notice && create(PanelNote, {error:true}, notice),
+    draft.stale && !busy && create(QuotaDraftConflict, {draft, busy, clearError: () => setNotice(""), latest: provider.fields.map(([field,,label]) =>
+      label + " " + quotaPretty(stored[field]) + " " + provider.unit).join(" · ")}),
+    notice && !draft.stale && create(PanelNote, {error:true}, notice),
     create("div", {className: inSheet ? "console-editor-actions" : undefined},
       inSheet && onClose && create("button", {className: "console-button", type: "button", disabled: busy, onClick: onClose}, consoleText("providers.cancel")),
-      create("button", {className: "console-primary", type: "submit", disabled: disabled || busy}, busy ? consoleText("quota.copy_137") : consoleText("quota.save_user_quota"))),
+      create("button", {className: "console-primary", type: "submit", disabled: disabled || busy || draft.stale}, busy ? consoleText("quota.copy_137") : consoleText("quota.save_user_quota"))),
     inSheet && create("div", {className: "console-quota-navigation"},
-      create(Yi, {to: "/usage-history?provider=" + quotaPolicyKey(provider) + "&client=" + encodeURIComponent(client.id)}, consoleText("quota.view_this_user_s_request_history"))));
+      create(Yi, {to: "/usage-history?" + new URLSearchParams({provider: quotaPolicyKey(provider), client: client.id})}, consoleText("quota.view_this_user_s_request_history"))));
   return inSheet ? form : create(PanelSection, {title: consoleText("quota.edit_user_allocation")}, form);
 }

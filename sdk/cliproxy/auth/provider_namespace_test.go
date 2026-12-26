@@ -31,12 +31,13 @@ func TestProviderPrefixMapsRawModelAndPublicResponse(t *testing.T) {
 
 func TestProviderPrefixRoundTripResponseAndStream(t *testing.T) {
 	const provider = "public-prefix-fixture"
-	const public = "rewardee-gpt-6.2-sol"
+	const public = "rewardee-writer"
 	m := NewManager(nil, nil, nil)
 	m.SetConfig(&config.Config{})
 	e := &forceMappingExecutor{id: provider}
 	m.RegisterExecutor(e)
 	a := &Auth{ID: "prefix-round-trip", Provider: provider, Prefix: "rewardee", Status: StatusActive}
+	SetOAuthModelAliasesAttribute(a, []config.OAuthModelAlias{{Name: "gpt-6.2-sol", Alias: "writer"}})
 	if _, err := m.Register(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}
@@ -74,5 +75,19 @@ func TestProviderPublishedRouteSurvivesRejectedRefresh(t *testing.T) {
 	a := &Auth{ID: id, Prefix: "new-prefix"}
 	if got := rewriteModelForAuth("previous-main(high)", a); got != "main(high)" {
 		t.Fatalf("published route lost after namespace refresh failed: %q", got)
+	}
+}
+
+func TestUnprefixedAPIKeyAliasHidesRawResponse(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	m.SetConfig(&config.Config{GeminiKey: []config.GeminiKey{{APIKey: "fixture", Models: []config.GeminiModel{{Name: "raw", Alias: "writer"}}}}})
+	a := &Auth{ID: "gemini-alias", Provider: "gemini", Attributes: map[string]string{"api_key": "fixture"}}
+	models, _, result, routing := m.preparedExecutionModelsWithAlias(a, "writer")
+	if len(models) != 1 || models[0] != "raw" {
+		t.Fatal(models)
+	}
+	result = resolveAttemptAliasResult(routing, a, "writer", models[0], result)
+	if !result.ForceMapping || result.OriginalAlias != "writer" {
+		t.Fatal(result)
 	}
 }

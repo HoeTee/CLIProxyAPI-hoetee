@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	claudeauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/claude"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/credentialweight"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
@@ -386,8 +387,91 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		} else if rootAuthFileField(fieldPath) == coreauth.AttributeWeight {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "weight does not support nested fields"})
 			return
+		} else if fieldPath == "priority" {
+			if value == nil {
+				delete(targetAuth.Metadata, "priority")
+			} else {
+				priority, okInt := authFileIntValue(value)
+				if !okInt {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "priority must be an integer"})
+					return
+				}
+				targetAuth.Metadata["priority"] = priority
+			}
+		} else if rootAuthFileField(fieldPath) == "priority" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "priority does not support nested fields"})
+			return
+		} else if fieldPath == "disable_cooling" {
+			if value == nil {
+				delete(targetAuth.Metadata, "disable_cooling")
+			} else {
+				flag, okBool := authFileBoolValue(value)
+				if !okBool {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "disable_cooling must be a boolean"})
+					return
+				}
+				targetAuth.Metadata["disable_cooling"] = flag
+			}
+		} else if rootAuthFileField(fieldPath) == "disable_cooling" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "disable_cooling does not support nested fields"})
+			return
+		} else if fieldPath == "disabled" {
+			flag, okBool := authFileBoolValue(value)
+			if !okBool {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "disabled must be a boolean"})
+				return
+			}
+			targetAuth.Metadata["disabled"] = flag
+		} else if rootAuthFileField(fieldPath) == "disabled" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "disabled does not support nested fields"})
+			return
 		} else if fieldPath == "headers" {
 			applyAuthFileHeadersPatch(targetAuth, value)
+		} else if rootAuthFileField(fieldPath) == "model_aliases" {
+			if fieldPath != "model_aliases" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "model_aliases does not support nested fields"})
+				return
+			}
+			if err := patchModelAliases(targetAuth, rawValue); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+		} else if fieldPath == "selected_models" {
+			if !strings.EqualFold(strings.TrimSpace(targetAuth.Provider), "codex") || targetAuth.AuthKind() == coreauth.AuthKindAPIKey {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "selected_models is only supported for Codex OAuth credentials"})
+				return
+			}
+			if value == nil {
+				delete(targetAuth.Metadata, "selected_models")
+			} else {
+				list, ok := value.([]any)
+				if !ok {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "selected_models must be a list of model names"})
+					return
+				}
+				if len(list) == 0 {
+					delete(targetAuth.Metadata, "selected_models")
+				} else {
+					rawModels := make([]string, 0, len(list))
+					for _, item := range list {
+						str, okStr := item.(string)
+						if !okStr {
+							c.JSON(http.StatusBadRequest, gin.H{"error": "selected_models must be a list of model names"})
+							return
+						}
+						validated, errModel := coreauth.ValidateSelectedModelID(str)
+						if errModel != nil {
+							c.JSON(http.StatusBadRequest, gin.H{"error": errModel.Error()})
+							return
+						}
+						rawModels = append(rawModels, validated)
+					}
+					targetAuth.Metadata["selected_models"] = coreauth.NormalizeModelSelection(rawModels)
+				}
+			}
+		} else if rootAuthFileField(fieldPath) == "selected_models" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "selected_models does not support nested fields"})
+			return
 		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, value); errSet != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errSet.Error()})
 			return
@@ -410,6 +494,9 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 	if changed {
 		syncAuthFileMetadataFields(targetAuth, touchedRoots)
+		if _, ok := touchedRoots["excluded_models"]; ok {
+			synthesizer.ApplyAuthExcludedModelsMeta(targetAuth, h.cfg, authFileModelExclusions(targetAuth.Metadata), "oauth")
+		}
 	}
 
 	if !changed {
@@ -423,7 +510,7 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 
 	if _, named := req["provider_name"]; named || targetAuth.OAuthProviderName() != "" {
 		name, _ := targetAuth.Metadata["provider_name"].(string)
-		draft := &oauthProviderDraft{Name: strings.TrimSpace(name), AuthID: targetAuth.ID, Prefix: targetAuth.Prefix}
+		draft := &oauthProviderDraft{Name: strings.TrimSpace(name), AuthID: targetAuth.ID, Prefix: targetAuth.Prefix, ProfileEdit: true}
 		ctx = context.WithValue(ctx, oauthOnboardingDraftKey{}, draft)
 		if err := h.prepareOAuthProviderRecord(ctx, targetAuth); err != nil {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
@@ -672,9 +759,8 @@ func syncAuthFileMetadataFields(auth *coreauth.Auth, touchedRoots map[string]str
 		return
 	}
 	if _, ok := touchedRoots["prefix"]; ok {
-		if prefix, okString := auth.Metadata["prefix"].(string); okString {
-			auth.Prefix = strings.TrimSpace(prefix)
-		}
+		prefix, _ := auth.Metadata["prefix"].(string)
+		auth.Prefix = strings.TrimSpace(prefix)
 	}
 	if _, ok := touchedRoots["proxy_url"]; ok {
 		if proxyURL, okString := auth.Metadata["proxy_url"].(string); okString {
@@ -704,6 +790,27 @@ func syncAuthFileMetadataFields(auth *coreauth.Auth, touchedRoots map[string]str
 	} else if _, ok := touchedRoots["id_token"]; ok {
 		syncAuthFilePlanTypeAttribute(auth)
 	}
+	if _, ok := touchedRoots["model_aliases"]; ok {
+		coreauth.SetOAuthModelAliasesAttribute(auth, coreauth.ExtractModelAliases(auth.Metadata))
+	}
+	if _, ok := touchedRoots["selected_models"]; ok {
+		syncAuthFileSelectedModelsAttribute(auth)
+	}
+}
+
+func syncAuthFileSelectedModelsAttribute(auth *coreauth.Auth) {
+	if auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") || auth.AuthKind() == coreauth.AuthKindAPIKey {
+		return
+	}
+	if auth.Attributes == nil {
+		auth.Attributes = make(map[string]string)
+	}
+	selected := coreauth.ExtractSelectedModels(auth.Metadata)
+	if len(selected) == 0 {
+		delete(auth.Attributes, "selected_models")
+		return
+	}
+	auth.Attributes["selected_models"] = strings.Join(selected, ",")
 }
 
 func syncAuthFilePlanTypeAttribute(auth *coreauth.Auth) {
@@ -1002,6 +1109,8 @@ func (h *Handler) mergeExistingAuthFileMetadata(record *coreauth.Auth) {
 
 	if len(existingMap) > 0 {
 		coreauth.MergeExistingAuthMetadata(record, existingMap)
+		coreauth.NormalizeCredentialMetadata(record.Metadata)
+		coreauth.SetOAuthModelAliasesAttribute(record, coreauth.ExtractModelAliases(record.Metadata))
 	}
 }
 
@@ -1011,24 +1120,40 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
 	}
-	h.mergeExistingAuthFileMetadata(record)
+	draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft)
+	targeted := draft != nil && draft.AuthID != ""
+	var errProviderSetup error
+	if targeted {
+		errProviderSetup = h.prepareOAuthProviderRecord(ctx, record)
+		if errors.Is(errProviderSetup, errOAuthTargetMismatch) {
+			return "", errProviderSetup
+		}
+	} else {
+		h.mergeExistingAuthFileMetadata(record)
+	}
 	store := h.tokenStoreWithBaseDir()
 	if store == nil {
 		return "", fmt.Errorf("token store unavailable")
 	}
-	legacyClaudeCredential, errLegacy := claudeauth.FindMatchingLegacyCredential(ctx, store, record)
-	if errLegacy != nil {
-		return "", errLegacy
-	}
-	if legacyClaudeCredential != nil {
-		coreauth.MergeExistingAuthMetadata(record, legacyClaudeCredential.Metadata)
+	var legacyClaudeCredential *coreauth.Auth
+	if !targeted {
+		var errLegacy error
+		legacyClaudeCredential, errLegacy = claudeauth.FindMatchingLegacyCredential(ctx, store, record)
+		if errLegacy != nil {
+			return "", errLegacy
+		}
+		if legacyClaudeCredential != nil {
+			coreauth.MergeExistingAuthMetadata(record, legacyClaudeCredential.Metadata)
+		}
 	}
 	if h.postAuthHook != nil {
 		if err := h.postAuthHook(ctx, record); err != nil {
 			return "", fmt.Errorf("post-auth hook failed: %w", err)
 		}
 	}
-	errProviderSetup := h.prepareOAuthProviderRecord(ctx, record)
+	if !targeted {
+		errProviderSetup = h.prepareOAuthProviderRecord(ctx, record)
+	}
 	var previousProfile *coreauth.Auth
 	if h.authManager != nil {
 		previousProfile, _ = h.authManager.GetByID(record.ID)
@@ -1127,4 +1252,18 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 		recordOAuthProviderResult(ctx, persistedRecord)
 	}
 	return savedPath, nil
+}
+
+func patchModelAliases(auth *coreauth.Auth, raw json.RawMessage) error {
+	aliases, err := config.ParseCredentialModelAliases(raw)
+	if err != nil {
+		return err
+	}
+	delete(auth.Metadata, "model-aliases")
+	if len(aliases) == 0 {
+		delete(auth.Metadata, "model_aliases")
+	} else {
+		auth.Metadata["model_aliases"] = aliases
+	}
+	return nil
 }

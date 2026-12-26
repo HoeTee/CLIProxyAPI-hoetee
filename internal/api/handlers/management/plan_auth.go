@@ -129,6 +129,27 @@ func (h *Handler) StartPlanSignIn(c *gin.Context) {
 	c.JSON(http.StatusOK, flow)
 }
 
+func (h *Handler) CancelPlanSignIn(c *gin.Context) {
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.State) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing state"})
+		return
+	}
+	service, err := h.PlanService()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+		return
+	}
+	cancelled := service.Cancel(body.State)
+	if cancelled {
+		releaseOAuthProviderReservation(body.State)
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"cancelled": cancelled})
+}
+
 func (h *Handler) CompletePlanSignIn(c *gin.Context) {
 	var body struct {
 		State       string `json:"state"`
@@ -229,17 +250,23 @@ func (h *Handler) RefreshPlanConnection(c *gin.Context) {
 }
 
 type planProfilePatch struct {
-	ProviderName *string `json:"provider_name"`
-	ModelPrefix  *string `json:"model_prefix"`
-	Disabled     *bool   `json:"disabled"`
+	ModelAliases  json.RawMessage `json:"model_aliases"`
+	LegacyAliases json.RawMessage `json:"model-aliases"`
+	ProviderName  *string         `json:"provider_name"`
+	ModelPrefix   *string         `json:"model_prefix"`
+	Disabled      *bool           `json:"disabled"`
 }
 
 func (h *Handler) UpdatePlanConnection(c *gin.Context) {
 	var patch planProfilePatch
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&patch) != nil || (patch.ProviderName == nil && patch.ModelPrefix == nil && patch.Disabled == nil) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "provide provider_name, model_prefix, or disabled"})
+	errDecode := decoder.Decode(&patch)
+	if patch.ModelAliases == nil {
+		patch.ModelAliases = patch.LegacyAliases
+	}
+	if errDecode != nil || (patch.ModelAliases == nil && patch.ProviderName == nil && patch.ModelPrefix == nil && patch.Disabled == nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "provide provider_name, model_prefix, model_aliases or disabled"})
 		return
 	}
 	service, err := h.PlanService()
@@ -268,6 +295,14 @@ func (h *Handler) updatePlanConnection(c *gin.Context, service *codex.PlanServic
 		return
 	}
 	profile := status.PlanProfile
+	if patch.ModelAliases != nil {
+		aliases, errAliases := config.ParseCredentialModelAliases(patch.ModelAliases)
+		if errAliases != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errAliases.Error()})
+			return
+		}
+		profile.ModelAliases = aliases
+	}
 	if patch.ProviderName != nil {
 		profile.ProviderName = strings.TrimSpace(*patch.ProviderName)
 	}
@@ -277,7 +312,7 @@ func (h *Handler) updatePlanConnection(c *gin.Context, service *codex.PlanServic
 	if patch.Disabled != nil {
 		profile.Disabled = *patch.Disabled
 	}
-	if patch.ProviderName != nil || patch.ModelPrefix != nil || (status.Disabled && !profile.Disabled) {
+	if patch.ModelAliases != nil || patch.ProviderName != nil || patch.ModelPrefix != nil || (status.Disabled && !profile.Disabled) {
 		name := profile.ProviderName
 		if patch.ProviderName == nil && name == "" {
 			name = planAuthID(id)
@@ -291,7 +326,7 @@ func (h *Handler) updatePlanConnection(c *gin.Context, service *codex.PlanServic
 			return
 		}
 	}
-	if profile != status.PlanProfile {
+	if !profile.Equal(status.PlanProfile) {
 		updated, errSave := service.UpdateProfile(id, profile)
 		if errSave != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not save the Plan provider settings"})
@@ -402,13 +437,9 @@ func (h *Handler) validatePlanProfile(status codex.PlanStatus, profile codex.Pla
 		name = planAuthID(status.RegistrationID)
 	}
 	target := config.ProviderNamespace{ID: id, Name: name, Prefix: profile.ModelPrefix}
-	for _, model := range registry.GetGlobalRegistry().GetModelsForClient(planAuthID(status.RegistrationID)) {
-		upstream := model.RouteModelID
-		if upstream == "" {
-			upstream = strings.TrimPrefix(model.ID, status.ModelPrefix+"-")
-		}
-		target.Models = append(target.Models, upstream)
-	}
+	auth := &coreauth.Auth{ID: planAuthID(status.RegistrationID), Provider: "codex", Attributes: map[string]string{"connection_type": codex.PlanConnectionType}}
+	coreauth.SetOAuthModelAliasesAttribute(auth, profile.ModelAliases)
+	target.Models = oauthNamespaceModels(h.cfg, auth, registryUpstreamIDs(auth.ID, status.ModelPrefix))
 	if err := config.ValidateProviderNamespaceRows([]config.ProviderNamespace{target}); err != nil {
 		return err
 	}

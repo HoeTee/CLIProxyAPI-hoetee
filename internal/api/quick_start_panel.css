@@ -1,5 +1,20 @@
 .quick-start .quick-start-header {
   margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+
+.quick-start-connections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .625rem;
+}
+
+.quick-start .quick-start-connections .console-button {
+  display: inline-flex;
+  align-items: center;
+  font-size: 1rem;
+  white-space: normal;
+  text-decoration: none;
 }
 
 .quick-start-steps {
@@ -21,6 +36,8 @@
 .quick-start-steps li {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 10px;
   min-height: 36px;
   counter-increment: quick-start-step;
@@ -57,6 +74,7 @@
 .quick-start .quick-start-steps a {
   display: inline-flex;
   align-items: center;
+  min-height: 2.75rem;
   color: var(--console-text);
   font-weight: 600;
   text-decoration: none;

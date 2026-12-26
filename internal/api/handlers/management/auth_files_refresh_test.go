@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 type refreshRecordExecutor struct {
 	provider   string
 	refreshCnt atomic.Int32
+	failure    error
 }
 
 func (e *refreshRecordExecutor) Identifier() string {
@@ -29,6 +31,9 @@ func (e *refreshRecordExecutor) Identifier() string {
 
 func (e *refreshRecordExecutor) Refresh(ctx context.Context, auth *coreauth.Auth) (*coreauth.Auth, error) {
 	e.refreshCnt.Add(1)
+	if e.failure != nil {
+		return nil, e.failure
+	}
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
@@ -106,9 +111,6 @@ func TestRefreshAuthFiles_AllAndSpecific(t *testing.T) {
 		t.Fatalf("expected ok=true, got %v", resp)
 	}
 
-	// Wait briefly for refresh to execute
-	time.Sleep(50 * time.Millisecond)
-
 	if cnt := exec.refreshCnt.Load(); cnt < 2 {
 		t.Fatalf("expected at least 2 refreshes, got %d", cnt)
 	}
@@ -162,5 +164,47 @@ func TestRefreshAuthFiles_AllAndSpecific(t *testing.T) {
 
 	if wBadJSON.Code != http.StatusBadRequest {
 		t.Fatalf("expected malformed JSON to return 400, got %d", wBadJSON.Code)
+	}
+}
+
+func TestRefreshAuthFilesReloginAndRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, failure string
+		relogin, rotated     bool
+	}{
+		{"missing", "", "", true, false}, {"permanent", "old", "refresh_token_invalidated", true, false},
+		{"temporary", "old", "temporary outage", false, false}, {"noop", "refresh-token", "", false, false}, {"rotation", "old", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := coreauth.NewManager(nil, nil, nil)
+			exec := &refreshRecordExecutor{provider: "codex"}
+			if tc.failure != "" {
+				exec.failure = errors.New(tc.failure)
+			}
+			manager.RegisterExecutor(exec)
+			rotations := 0
+			manager.SetCredentialRotationHook(func(*config.Config, *coreauth.Auth) { rotations++ })
+			auth := &coreauth.Auth{ID: "test.json", Provider: "codex", Metadata: map[string]any{"access_token": "refreshed-token", "refresh_token": tc.token}}
+			if _, err := manager.Register(t.Context(), auth); err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: t.TempDir()}, manager)
+			r := gin.New()
+			r.POST("/refresh", h.RefreshAuthFiles)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/refresh?name=test.json", nil))
+			var resp struct {
+				Relogin bool `json:"requires_relogin"`
+				Rotated bool
+				Error   string
+			}
+			status := 200
+			if tc.failure != "" || tc.relogin {
+				status = 500
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != status || resp.Relogin != tc.relogin || resp.Rotated != tc.rotated || (rotations == 1) != tc.rotated || status == 500 && resp.Error == "" {
+				t.Fatalf("status=%d response=%+v rotations=%d", w.Code, resp, rotations)
+			}
+		})
 	}
 }

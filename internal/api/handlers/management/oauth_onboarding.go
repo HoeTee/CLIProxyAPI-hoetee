@@ -3,10 +3,13 @@ package management
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,14 +19,15 @@ import (
 	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
 type oauthProviderDraft struct {
-	Name, Prefix, AuthID, Reservation string
-	PrefixSet                         bool
-	ExpiresAt                         time.Time
+	Name, Prefix, AuthID, Reservation    string
+	PrefixSet, PreserveName, ProfileEdit bool
+	ExpiresAt                            time.Time
 }
 
 type oauthProviderResult struct {
@@ -67,12 +71,27 @@ func (h *Handler) oauthOnboardingRequest(c *gin.Context) (context.Context, func(
 		return ctx, func() {}, nil
 	}
 	name, present := c.GetQuery("provider_name")
-	if !present {
+	if !present && strings.TrimSpace(c.Query("auth_id")) == "" {
 		return ctx, func() {}, nil
 	}
 	draft := &oauthProviderDraft{Name: strings.TrimSpace(name), AuthID: strings.TrimSpace(c.Query("auth_id")), ExpiresAt: time.Now().Add(oauthSessionTTL)}
 	draft.Prefix, draft.PrefixSet = c.GetQuery("prefix")
 	draft.Prefix = strings.TrimSpace(draft.Prefix)
+	if draft.AuthID != "" {
+		target := h.oauthTarget(draft.AuthID)
+		if target == nil {
+			return ctx, func() {}, errOAuthTargetMismatch
+		}
+		if route, ok := pluginAuthProviderFromPath(c.Request.URL.Path); ok {
+			if supported, _ := h.oauthCapabilities(target); supported != route {
+				return ctx, func() {}, errOAuthTargetMismatch
+			}
+		}
+		if draft.Name == "" {
+			draft.Name = h.targetProviderName(target)
+			draft.PreserveName = true
+		}
+	}
 	if err := config.ValidateProviderNamespaceRows([]config.ProviderNamespace{{ID: "draft", Name: draft.Name, Prefix: draft.Prefix}}); err != nil {
 		return ctx, func() {}, &oauthOnboardingInputError{err}
 	}
@@ -85,11 +104,14 @@ func (h *Handler) oauthOnboardingRequest(c *gin.Context) (context.Context, func(
 	}
 	draft.Reservation = reservation
 	oauthProviderReservations.Lock()
-	defer oauthProviderReservations.Unlock()
-	if err := checkOAuthProviderReservations(*draft); err != nil {
+	supersededStates, err := reserveOAuthProviderDraftLocked(*draft)
+	oauthProviderReservations.Unlock()
+	if err != nil {
 		return ctx, func() {}, err
 	}
-	oauthProviderReservations.drafts[reservation] = *draft
+	for _, oldState := range supersededStates {
+		oauthSessions.Cancel(oldState)
+	}
 	ctx = context.WithValue(ctx, oauthOnboardingDraftKey{}, draft)
 	return ctx, func() {
 		oauthProviderReservations.Lock()
@@ -100,13 +122,47 @@ func (h *Handler) oauthOnboardingRequest(c *gin.Context) (context.Context, func(
 	}, nil
 }
 
-func checkOAuthProviderReservations(draft oauthProviderDraft) error {
+func sameTargetedOAuthDraft(a, b oauthProviderDraft) bool {
+	return a.AuthID != "" && b.AuthID != "" && strings.EqualFold(a.AuthID, b.AuthID)
+}
+
+func reserveOAuthProviderDraftLocked(draft oauthProviderDraft) ([]string, error) {
+	now := time.Now()
+	var superseded []string
 	for id, existing := range oauthProviderReservations.drafts {
-		if time.Now().After(existing.ExpiresAt) {
+		if now.After(existing.ExpiresAt) {
 			delete(oauthProviderReservations.drafts, id)
 			continue
 		}
 		if id == draft.Reservation {
+			continue
+		}
+		if sameTargetedOAuthDraft(existing, draft) {
+			superseded = append(superseded, id)
+			continue
+		}
+		if strings.EqualFold(existing.Name, draft.Name) {
+			return nil, fmt.Errorf("provider name %q is reserved by another authorization", draft.Name)
+		}
+		if draft.Prefix != "" && existing.Prefix == draft.Prefix {
+			return nil, fmt.Errorf("model prefix %q is reserved by provider %q", draft.Prefix, existing.Name)
+		}
+	}
+	for _, id := range superseded {
+		delete(oauthProviderReservations.drafts, id)
+	}
+	oauthProviderReservations.drafts[draft.Reservation] = draft
+	return superseded, nil
+}
+
+func checkOAuthProviderReservations(draft oauthProviderDraft) error {
+	now := time.Now()
+	for id, existing := range oauthProviderReservations.drafts {
+		if now.After(existing.ExpiresAt) {
+			delete(oauthProviderReservations.drafts, id)
+			continue
+		}
+		if id == draft.Reservation || sameTargetedOAuthDraft(existing, draft) {
 			continue
 		}
 		if strings.EqualFold(existing.Name, draft.Name) {
@@ -126,22 +182,9 @@ func (h *Handler) validateOAuthProviderDraft(draft oauthProviderDraft, replaceme
 		return errors.New("configuration unavailable")
 	}
 	if draft.AuthID != "" && replacement == nil {
-		if h.authManager == nil {
-			return errors.New("OAuth connection unavailable")
-		}
-		var exists bool
-		replacement, exists = h.authManager.GetByID(draft.AuthID)
-		if !exists {
-			grouped, _ := h.oauthNamespaceAuths(nil)
-			for _, source := range grouped {
-				if source.ID == draft.AuthID {
-					replacement, exists = source, true
-					break
-				}
-			}
-		}
-		if !exists || coreauth.IsProtectedPlanAuth(replacement) || replacement.AuthKind() == coreauth.AuthKindAPIKey || replacement.AuthSourceKind() == coreauth.AuthSourceConfig {
-			return errors.New("select an existing OAuth credential for reauthorization")
+		replacement = h.oauthTarget(draft.AuthID)
+		if replacement == nil {
+			return errOAuthTargetMismatch
 		}
 		candidate := replacement.Clone()
 		if draft.PrefixSet {
@@ -181,6 +224,19 @@ func (h *Handler) registerOAuthSession(ctx context.Context, state, provider stri
 
 func attachOAuthOnboardingSession(ctx context.Context, state string) context.Context {
 	if draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft); draft != nil {
+		oauthProviderReservations.Lock()
+		_, stillReserved := oauthProviderReservations.drafts[draft.Reservation]
+		if stillReserved {
+			delete(oauthProviderReservations.drafts, draft.Reservation)
+			reserved := *draft
+			reserved.Reservation = state
+			oauthProviderReservations.drafts[state] = reserved
+		}
+		oauthProviderReservations.Unlock()
+		if !stillReserved {
+			oauthSessions.Cancel(state)
+			return context.WithValue(ctx, oauthOnboardingStateKey{}, state)
+		}
 		oauthSessions.mu.Lock()
 		session, exists := oauthSessions.sessions[state]
 		if exists {
@@ -189,10 +245,6 @@ func attachOAuthOnboardingSession(ctx context.Context, state string) context.Con
 			oauthSessions.sessions[state] = session
 		}
 		oauthSessions.mu.Unlock()
-		oauthProviderReservations.Lock()
-		delete(oauthProviderReservations.drafts, draft.Reservation)
-		oauthProviderReservations.drafts[state] = oauthProviderDraft{Name: draft.Name, Prefix: draft.Prefix, AuthID: draft.AuthID, Reservation: state, PrefixSet: draft.PrefixSet, ExpiresAt: draft.ExpiresAt}
-		oauthProviderReservations.Unlock()
 	}
 	return context.WithValue(ctx, oauthOnboardingStateKey{}, state)
 }
@@ -256,13 +308,209 @@ func oauthOnboardingStatusResponse(state, status, message string) gin.H {
 	return out
 }
 
+var errOAuthTargetMismatch = errors.New("OAuth target missing or authorized account, workspace or member does not match the selected credential")
+
+func (h *Handler) oauthTarget(id string) *coreauth.Auth {
+	if h.authManager == nil {
+		return nil
+	}
+	target, ok := h.authManager.GetByID(id)
+	if !ok {
+		sources, _ := h.oauthNamespaceAuths(nil)
+		for _, source := range sources {
+			if source.ID == id {
+				target = source
+				break
+			}
+		}
+	}
+	if target == nil || coreauth.IsProtectedPlanAuth(target) || target.AuthKind() == coreauth.AuthKindAPIKey || target.AuthSourceKind() == coreauth.AuthSourceConfig || isRuntimeOnlyAuth(target) {
+		return nil
+	}
+	return target
+}
+
+func (h *Handler) targetProviderName(target *coreauth.Auth) string {
+	h.preserveLegacyOAuthProviderIdentity(target)
+	if name := target.OAuthProviderName(); name != "" {
+		return name
+	}
+	return strings.TrimSuffix(filepath.Base(target.ID), ".json")
+}
+
+// Only read tokens obtained directly from the Kimi device exchange or the
+// stored credential. Decoding the payload alone does not authenticate a token.
+func kimiDeviceClaims(token string) map[string]any {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[2] == "" {
+		return nil
+	}
+	header, err := base64.RawURLEncoding.DecodeString(parts[0])
+	var info struct{ Alg string }
+	if err != nil || json.Unmarshal(header, &info) != nil || info.Alg == "" || strings.EqualFold(info.Alg, "none") {
+		return nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var payload map[string]any
+	if err != nil || json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	return payload
+}
+
+func kimiAccountClaims(metadata map[string]any) map[string]string {
+	token, _ := metadata["access_token"].(string)
+	payload := kimiDeviceClaims(token)
+	claims := make(map[string]string)
+	identified := false
+	for _, key := range []string{"account_id", "account_uuid", "user_id", "uid", "sub", "email", "member_id", "workspace_id", "organization_uuid", "iss"} {
+		for _, source := range []map[string]any{metadata, payload} {
+			if source[key] == nil {
+				continue
+			}
+			value, ok := source[key].(string)
+			if !ok {
+				return nil
+			}
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			if existing := claims[key]; existing != "" && existing != value {
+				return nil
+			}
+			claims[key] = value
+			if key != "workspace_id" && key != "organization_uuid" && key != "iss" {
+				identified = true
+			}
+		}
+	}
+	if !identified {
+		return nil
+	}
+	return claims
+}
+
+func matchesOAuthTarget(target, record *coreauth.Auth) bool {
+	protocol := oauthProtocol(target)
+	if protocol == "" || protocol != oauthProtocol(record) {
+		return false
+	}
+	if protocol == "codex" {
+		before, errBefore := savedCodexOAuthIdentity(target)
+		after, errAfter := savedCodexOAuthIdentity(record)
+		return errBefore == nil && errAfter == nil && before == after
+	}
+	if protocol == "kimi" || protocol == "kimi-ai" {
+		before, after := kimiAccountClaims(target.Metadata), kimiAccountClaims(record.Metadata)
+		for key, value := range before {
+			if after[key] != value {
+				return false
+			}
+		}
+		return len(before) > 0
+	}
+	// Check provider identities before any old metadata can fill in missing claims.
+	matched := false
+	for _, key := range []string{"account_id", "workspace_id", "member_id", "user_id", "account_uuid", "organization_uuid", "sub", "email"} {
+		old, _ := target.Metadata[key].(string)
+		if old == "" {
+			continue
+		}
+		fresh, _ := record.Metadata[key].(string)
+		if old != fresh && !(key == "email" && strings.EqualFold(old, fresh)) {
+			return false
+		}
+		matched = true
+	}
+	return matched || record.ID == target.ID || record.FileName != "" && record.FileName == target.FileName
+}
+
+func oauthTargetMismatch(record *coreauth.Auth) error {
+	if protocol := oauthProtocol(record); protocol == "kimi" || protocol == "kimi-ai" {
+		return fmt.Errorf("%w. Kimi account identity could not be verified. Connect as a new credential instead", errOAuthTargetMismatch)
+	}
+	return errOAuthTargetMismatch
+}
+
+func (h *Handler) bindOAuthTarget(draft *oauthProviderDraft, record *coreauth.Auth) error {
+	target := h.oauthTarget(draft.AuthID)
+	if target == nil || !matchesOAuthTarget(target, record) {
+		return oauthTargetMismatch(record)
+	}
+	path := authAttribute(target, coreauth.AttributePath)
+	if coreauth.IsPluginVirtualAuth(target) {
+		path = authAttribute(target, coreauth.AttributeVirtualSource)
+		if path == "" || target.ID != filepath.Base(path) {
+			return errOAuthTargetMismatch
+		}
+	}
+	if path != "" {
+		// A watcher may still hold a removed or replaced file. Use the source
+		// profile rather than copying runtime-only plugin child metadata.
+		data, err := os.ReadFile(path)
+		var metadata map[string]any
+		if err != nil || json.Unmarshal(data, &metadata) != nil || metadata == nil {
+			return errOAuthTargetMismatch
+		}
+		target.Metadata = metadata
+		if !matchesOAuthTarget(target, record) {
+			return oauthTargetMismatch(record)
+		}
+		if prefix, ok := metadata["prefix"].(string); ok {
+			target.Prefix = prefix
+		}
+		if disabled, ok := metadata["disabled"].(bool); ok {
+			target.Disabled = disabled
+		}
+	}
+	record.ID, record.FileName = target.ID, target.FileName
+	delete(record.Attributes, coreauth.AttributePath)
+	if path != "" {
+		if record.Attributes == nil {
+			record.Attributes = map[string]string{}
+		}
+		record.Attributes[coreauth.AttributePath] = path
+	}
+	if draft.PreserveName || draft.Name == "" {
+		draft.Name = h.targetProviderName(target)
+	}
+	coreauth.MergeExistingAuthMetadata(record, target.Metadata)
+	coreauth.RestoreOAuthSourceProfile(record, target.Metadata)
+	record.Prefix, record.Disabled = target.Prefix, target.Disabled
+	for _, key := range []string{"prefix", "priority", "disabled", "disable_cooling"} {
+		if value, ok := target.Metadata[key]; ok {
+			record.Metadata[key] = value
+		}
+	}
+	if target.Prefix != "" {
+		record.Metadata["prefix"] = target.Prefix
+	}
+	return nil
+}
+
 func (h *Handler) prepareOAuthProviderRecord(ctx context.Context, record *coreauth.Auth) error {
 	draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft)
 	if draft == nil {
 		return nil
 	}
+	if storage, ok := record.Storage.(*codexauth.CodexTokenStorage); ok && storage != nil {
+		if record.Metadata == nil {
+			record.Metadata = map[string]any{}
+		}
+		record.Metadata["id_token"], record.Metadata["account_id"] = storage.IDToken, storage.AccountID
+	}
 	if record.AuthSourceKind() == coreauth.AuthSourceConfig || record.AuthKind() == coreauth.AuthKindAPIKey || coreauth.IsProtectedPlanAuth(record) {
+		if draft.AuthID != "" {
+			return errOAuthTargetMismatch
+		}
 		return errors.New("provider setup requires an OAuth credential")
+	}
+	if draft.AuthID != "" && !draft.ProfileEdit {
+		copyDraft := *draft
+		draft = &copyDraft
+		if err := h.bindOAuthTarget(draft, record); err != nil {
+			return err
+		}
 	}
 	if err := config.ValidateProviderNamespaceRows([]config.ProviderNamespace{{ID: "draft", Name: draft.Name, Prefix: draft.Prefix}}); err != nil {
 		return &oauthOnboardingInputError{err}
@@ -277,31 +525,20 @@ func (h *Handler) prepareOAuthProviderRecord(ctx context.Context, record *coreau
 	if errReservation != nil {
 		return errReservation
 	}
-	if record.Provider == "codex" {
-		if storage, ok := record.Storage.(*codexauth.CodexTokenStorage); ok {
-			if record.Metadata == nil {
-				record.Metadata = map[string]any{}
-			}
-			record.Metadata["id_token"], record.Metadata["account_id"] = storage.IDToken, storage.AccountID
-		}
+	if record.Provider == "codex" && draft.AuthID == "" {
 		if identity, err := savedCodexOAuthIdentity(record); err == nil && h.authManager != nil {
 			for _, existing := range h.authManager.List() {
 				if !ordinaryCodexOAuth(existing) {
 					continue
 				}
 				if previous, errPrevious := savedCodexOAuthIdentity(existing); errPrevious == nil && previous == identity {
-					if draft.AuthID != "" && draft.AuthID != existing.ID {
-						return errors.New("the authorized account does not match the selected credential")
-					}
 					record.ID, record.FileName = existing.ID, existing.FileName
 					coreauth.MergeExistingAuthMetadata(record, existing.Metadata)
+					coreauth.SetOAuthModelAliasesAttribute(record, coreauth.ExtractModelAliases(record.Metadata))
 					break
 				}
 			}
 		}
-	}
-	if draft.AuthID != "" && draft.AuthID != record.ID && draft.AuthID != record.FileName {
-		return errors.New("the authorized account does not match the selected credential")
 	}
 	if err := h.validateOAuthProviderDraft(*draft, record); err != nil {
 		return err
@@ -401,7 +638,7 @@ func (h *Handler) ensureOAuthProviderUnderClientLock(ctx context.Context, auth *
 				return errors.New("persistent OAuth provider identity unavailable")
 			}
 			pool.ProviderQuotaPolicy = config.ProviderQuotaPolicy{CreatedOrder: oauthProviderCreatedOrder(auth.Metadata["provider_created_order"]), AccountID: account, PoolID: id, BindingNamespace: id, LedgerPath: filepath.Join(next.AuthDir, "managed-quota", id+".ndjson"), Reservation: quotameter.Amount(quotameter.Scale)}
-			pool.AccountProtection.StopUsedPercent, pool.AccountProtection.StateTTLSeconds = 90, 60
+			pool.AccountProtection.StateTTLSeconds = 60
 		}
 		pool.Name = name
 		pools[id] = pool
@@ -431,6 +668,9 @@ func (h *Handler) ensureOAuthProviderUnderClientLock(ctx context.Context, auth *
 }
 
 func oauthProviderSaveError(ctx context.Context, err error) string {
+	if errors.Is(err, errOAuthTargetMismatch) {
+		return err.Error()
+	}
 	state, _ := ctx.Value(oauthOnboardingStateKey{}).(string)
 	if session, ok := oauthSessions.Get(state); ok && len(session.Results) > 0 {
 		return "Credentials saved; provider setup requires attention: " + err.Error()
@@ -448,13 +688,16 @@ func (h *Handler) recoverOAuthProviderProfile(ctx context.Context, store coreaut
 	}
 	restore := previous != nil && !previous.OAuthProviderSetupPending()
 	if restore {
-		for _, key := range []string{"provider_id", "provider_name", "provider_created_order", "prefix", "provider_setup_pending"} {
+		for _, key := range []string{"provider_id", "provider_name", "provider_created_order", "prefix", "provider_setup_pending", "model_aliases", "model-aliases", "selected_models", "selected-models", "excluded_models", "excluded-models"} {
 			delete(record.Metadata, key)
 			if value, exists := previous.Metadata[key]; exists {
 				record.Metadata[key] = value
 			}
 		}
 		record.Prefix, record.Disabled = previous.Prefix, previous.Disabled
+		coreauth.SetOAuthModelAliasesAttribute(record, coreauth.ExtractModelAliases(record.Metadata))
+		syncAuthFileSelectedModelsAttribute(record)
+		synthesizer.ApplyAuthExcludedModelsMeta(record, h.cfg, authFileModelExclusions(record.Metadata), "oauth")
 	} else {
 		record.Metadata["provider_setup_pending"] = true
 	}

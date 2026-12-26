@@ -155,7 +155,7 @@ ON CONFLICT(key) DO UPDATE SET value=value+1 RETURNING value`).Scan(&b.Sequence)
 		return err
 	}
 	key := "live:" + b.ExecutionID
-	raw, err := json.Marshal(b)
+	raw, err := json.Marshal(projectBillingSnapshot(b))
 	if err != nil {
 		return err
 	}
@@ -163,10 +163,17 @@ ON CONFLICT(key) DO UPDATE SET value=value+1 RETURNING value`).Scan(&b.Sequence)
 		key, b.AdmittedAt.UnixMilli(), b.ClientID, providerID(b.Provider), b.Usage.Model); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO history_billing VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(attempt_id) DO UPDATE SET sequence=excluded.sequence, state=excluded.state, snapshot=excluded.snapshot
+	if _, err = tx.ExecContext(ctx, `INSERT INTO history_billing (attempt_id, sequence, request_id, at, client_id, provider, state, unit, snapshot, pool_id, charged, reserved)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(attempt_id) DO UPDATE SET
+  sequence=excluded.sequence,
+  state=excluded.state,
+  snapshot=excluded.snapshot,
+  pool_id=excluded.pool_id,
+  charged=excluded.charged,
+  reserved=excluded.reserved
 WHERE excluded.sequence>history_billing.sequence`, b.AttemptID, b.Sequence, key, b.AdmittedAt.UnixMilli(), b.ClientID,
-		providerID(b.Provider), b.State, b.Unit, string(raw)); err != nil {
+		providerID(b.Provider), b.State, b.Unit, string(raw), b.PoolID, b.Charged.String(), b.Reserved.String()); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

@@ -35,7 +35,8 @@ assert.ok(walk(modelLists).some(n=>n.type==='li'&&n.props.children[0]==='gpt-ups
 const known=vm.runInContext('CodexOAuthPlanDetails({file:{id_token:{plan_type:"team"}}})',context);
 assert.equal(known.props['data-oauth-plan'],'team');assert.ok(known.props.children.join('').includes('providers.seatUnknown'));
 assert.equal(vm.runInContext('CodexOAuthPlanDetails({}).props["data-oauth-plan"]',context),'unknown');
-const projected=vm.runInContext('buildProviderCatalog([{name:"Renamed account","base-url":"https://api.deepseek.com/v1",prefix:"business",models:[{name:"deepseek-chat"}]}],[],[],[{id:"openai-compatible-original",name:"Renamed account"}]).find(p=>p.name==="Renamed account")',context);
+const projected=vm.runInContext('buildProviderCatalog([{name:"Renamed account","base-url":"https://api.deepseek.com/v1",prefix:"business",models:[{name:"deepseek-chat"},{name:"raw",alias:"writer"}]}],[],[],[{id:"openai-compatible-original",name:"Renamed account"}]).find(p=>p.name==="Renamed account")',context);
+assert.deepEqual([...projected.entries[0].models],["business-deepseek-chat","business-writer"]);
 assert.equal(projected.id,'openai-compatible-original');assert.equal(projected.kind,'deepseek');assert.equal(projected.fields.length,1);assert.equal(projected.historyId,'openai-compatible-original','named API history used shared billing type');
 assert.equal(vm.runInContext('quickStartDefaultModel("codex-pool-business",["business-auto-review","business-gpt-6.2-sol"])',context),'business-gpt-6.2-sol');
 assert.equal(vm.runInContext('quickStartDefaultModel("codex",["auto-review","gpt-6.2-sol"])',context),'gpt-6.2-sol');
@@ -78,12 +79,19 @@ func TestOAuthProviderCompactEditing(t *testing.T) {
 	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
  context.file={id:'personal.json',provider_id:'codex',provider_name:'My OAuth',protocol:'codex',label:'member@example.test'};
  context.onCancel=()=>{context.cancelled=true};
- const tree=render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
+ let tree=render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
  assert.equal(tree.type,'sheet');
+ assert.equal(tree.props.size,'lg');
  assert.ok(!walk(tree).some(node=>node.type?.name==='OAuthProviderModelLists'));
- assert.equal(walk(tree).find(node=>node.type==='excluded-model-picker').props.fileName,'personal.json');
+ assert.ok(walk(tree).some(node=>node.type?.name==='CodexOAuthModelSelector'));
+ assert.ok(!walk(tree).some(node=>node.type==='excluded-model-picker'));
  assert.ok(!walk(tree).some(node=>node.type==='button'&&node.props.children[0]==='providers.clearPrefix'));
  walk(tree).find(node=>node.type==='button'&&node.props.children[0]==='providers.cancel').props.onClick();assert.equal(context.cancelled,true);assert.ok(!calls.some(call=>call.method==='PATCH'));
+ hooks=[];effects=[];
+ context.file={id:'claude.json',provider_id:'oauth-claude-fixture',provider_name:'Company Claude',protocol:'claude',label:'member@example.test'};
+ tree=render('OAuthProviderProfileForm({file,directory,open:true,close:onCancel})');
+ assert.equal(tree.props.size,'lg');
+ assert.equal(walk(tree).find(node=>node.type==='excluded-model-picker').props.fileName,'claude.json');
  `)
 }
 
@@ -189,7 +197,7 @@ assert.ok(links.some(n=>n.props.to==='/auth-files'&&n.props.children[0]==='管�
 	}
 }
 
-func TestDeepSeekLocalCeilingUI(t *testing.T) {
+func TestQuotaDeepSeekLocalCeilingUI(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node unavailable")
@@ -239,6 +247,8 @@ function renderEditor(){index=0;effects=[];const out=vm.runInContext('ManagedPol
  await walk(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  const setCall=posts.filter(p=>p.path.endsWith('/setup')).at(-1);
  assert.deepEqual(JSON.parse(JSON.stringify(setCall.body.limits)),{'limit-cny':'95'});
+ // Start from the post-save render so the toggle captures the applied revision.
+ tree=renderEditor();
  // Unchecking custom local ceiling omits limits to clear limit-cny.
  walk(tree).find(n=>n.type==='input'&&n.props.type==='checkbox').props.onChange({target:{checked:false}});
  tree=renderEditor();
@@ -246,7 +256,24 @@ function renderEditor(){index=0;effects=[];const out=vm.runInContext('ManagedPol
  const setupCalls=posts.filter(p=>p.path.endsWith('/setup'));
  assert.equal(setupCalls.length,2,'expected two setup submissions');
  const clearCall=setupCalls.at(-1);
+ assert.equal(clearCall.body.expected_revision,'r2');
  assert.equal(clearCall.body.limits,undefined,'unchecking local ceiling must omit limits to clear limit-cny');
+
+ // A concurrent removal must not silently turn a retained amount into another removal.
+ tree=renderEditor();
+ walk(tree).find(n=>n.props.inputMode==='decimal').props.onChange({target:{value:'101'}});
+ context.editorProps.state={revision:'r3',policy:{}};
+ tree=renderEditor();
+ const conflict=walk(tree).find(n=>n.type?.name==='QuotaDraftConflict');
+ assert.ok(conflict.props.latest.includes('未设置共享上限'));
+ assert.equal(conflict.props.draft.revision,'r2');
+ assert.ok(walk(tree).find(n=>n.props.type==='submit').props.disabled);
+ conflict.props.draft.keep();
+ tree=renderEditor();
+ assert.equal(walk(tree).find(n=>n.props.inputMode==='decimal').props.value,'101');
+ await walk(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ assert.equal(posts.at(-1).body.expected_revision,'r3');
+ assert.equal(posts.at(-1).body.limits['limit-cny'],'101');
 
  // ManagedClientPolicyEditor computes remaining budget from DeepSeek limit-cny when set.
  hooks=[];index=0;effects=[];
@@ -269,6 +296,11 @@ function renderEditor(){index=0;effects=[];const out=vm.runInContext('ManagedPol
  assert.ok(summaryBar.props.policySummary.includes('本地上限: 80 CNY'),'QuotaSummaryBar must display DeepSeek local ceiling: '+summaryBar.props.policySummary);
  assert.ok(summaryBar.props.policySummary.includes('120.5 CNY'),'QuotaSummaryBar must keep upstream balance alongside local ceiling: '+summaryBar.props.policySummary);
  const cards=vm.runInContext('quotaLocalCards(editorProps.provider,{active:true,policy:{"limit-cny":"80"},clients:[{policy:{"limit-cny":"30"}}],summary:{"limit-cny":{used:"10",pending:"0"}},upstream:{remaining:"120.5"}})',context);
+ for(const ceiling of [undefined,'0','-1']){
+   const [card]=context.quotaLocalCards(dsProvider,{policy:{'limit-cny':ceiling},clients:[{policy:{'limit-cny':'30'}}]});
+   assert.equal(card.rows.find(r=>r.id==='limit').value,'未设置共享上限');
+   assert.equal(card.rows.find(r=>r.id==='allocated').value,'30 CNY');
+ }
  assert.equal(cards[0].rows.find(r=>r.id==='limit').value,'80 CNY','DeepSeek local card must show configured limit-cny rather than client sum');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 `
@@ -292,6 +324,11 @@ func TestQuotaEditorSheetUniformLayoutAndCSS(t *testing.T) {
 		".console-editor-toggle {",
 		"flex-direction: row !important;",
 		".console-editor-section .console-quota-card {",
+		".console-editor-sheet .console-editor-form[hidden] { display: none; }",
+		".console-toolbar .console-select-all {",
+		".console-toolbar.console-list-filters > label.console-include-disabled",
+		".console-page .console-bulk-toolbar .console-allocate",
+		".console-import-users li label",
 	} {
 		if !strings.Contains(css, snippet) {
 			t.Fatalf("console_panel.css missing required unified Sheet style %q", snippet)
@@ -344,7 +381,11 @@ vm.runInContext('usePanelRead = () => ({data: currentConnections, pending: false
 context.currentConnections = currentConnections;
 
 // Verify all new i18n keys provide all 4 locales (en, zh-CN, zh-TW, ru).
-for (const key of ['quota.editorSectionConnection', 'quota.editorSectionLimits', 'quota.followUpstreamDefault', 'quota.verifyPackageForLimits']) {
+for (const key of ['quota.editorSectionConnection', 'quota.editorSectionLimits', 'quota.followUpstreamDefault', 'quota.verifyPackageForLimits',
+  'quota.incomplete','quota.glmBothRequired','quota.noSharedCeiling','quota.clearSelection','quota.usageUnavailable',
+  'quota.arkBlocked','quota.arkBlockedHelp','quota.allowLocal','quota.configureIAM','quota.saveIAM','quota.arkModelRequired',
+  'quota.catalogNetwork','quota.catalogQuota','quota.catalogAuth','quota.catalogRestricted','quota.catalogInvalid',
+  'quota.catalogEmpty','quota.catalogFailed','quota.catalogOfficial','quota.catalogBuiltin']) {
   assert.equal(registered[key]?.length, 4, key + ' must provide 4 locale entries');
   assert.ok(registered[key].every(entry => typeof entry === 'string' && entry.trim().length > 0), key + ' has empty translation');
 }
@@ -356,6 +397,46 @@ function renderEditor() {
   const pending = effects; effects = [];
   for (const fn of pending) fn();
   return out;
+}
+
+for (const provider of ['codex','glm-coding-plan','deepseek','ark-test']) {
+  hooks = []; effects = [];
+  const rows = [{id:'a'}, {id:'b'}, {id:'c',disabled:true}, {id:'d',allowed_providers:['different']}];
+  const selection = {provider,view:'users'};
+  const renderSelection = () => {
+    index = 0;
+    return context.useQuotaBulkSelection(provider,selection,['a','c','d','missing'],rows);
+  };
+  renderSelection();
+  effects.shift()();
+  const carried = renderSelection();
+  assert.ok(carried.showBulk);
+  assert.deepEqual([...carried.selected],['a']);
+  assert.deepEqual(Array.from(carried.excluded,row=>row.id),['c','d','missing']);
+  carried.closeBulk();
+  const closed = renderSelection();
+  assert.ok(!closed.showBulk);
+  assert.ok(walk(closed.toolbar).some(n=>n.type?.name==='QuotaSelectionNotice'));
+  assert.deepEqual(walk(closed.toolbar).filter(n=>n.type==='button').map(n=>n.props.children[0]),['批量额度分配']);
+  const toggle = () => walk(renderSelection().selectionControls).find(n=>n.type==='button').props;
+  assert.equal(toggle().children[0],'选择全部');
+  toggle().onClick();
+  assert.deepEqual([...renderSelection().selected],['a','b']);
+  assert.equal(toggle().children[0],'取消全选');
+  toggle().onClick();
+  assert.ok(!renderSelection().toolbar);
+
+  hooks=[]; effects=[];
+  const skipped=()=>{index=0;return context.useQuotaBulkSelection(provider,selection,['c','d','missing'],rows);};
+  skipped();effects.shift()();
+  const none=skipped();
+  assert.equal(none.showBulk,false);
+  assert.deepEqual(Array.from(none.excluded,x=>x.reason),['quota.bulkDisabled','quota.bulkNoPermission','quota.bulkMissing']);
+  assert.ok(walk(none.toolbar).some(n=>n.type?.name==='QuotaSelectionNotice'));
+  const buttons=walk(none.toolbar).filter(n=>n.type==='button');
+  assert.deepEqual(buttons.map(n=>n.props.children[0]),['清除带入名单']);
+  buttons[0].props.onClick();
+  assert.ok(!skipped().toolbar);
 }
 
 (async () => {

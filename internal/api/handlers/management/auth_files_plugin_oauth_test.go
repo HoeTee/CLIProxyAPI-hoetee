@@ -362,3 +362,32 @@ func TestServePluginAuthURLPassesQueryParamsAsMetadata(t *testing.T) {
 		t.Fatalf("capturedReq.Metadata = %#v, want nil for request without query", capturedReq.Metadata)
 	}
 }
+
+func TestTargetedPluginLoginRejectsMultipleFilesBeforeSave(t *testing.T) {
+	store := &pluginLoginRollbackStore{}
+	h := &Handler{tokenStore: store}
+	ctx := context.WithValue(t.Context(), oauthOnboardingDraftKey{}, &oauthProviderDraft{AuthID: "target.json"})
+	err := h.savePluginLoginRecords(ctx, []*coreauth.Auth{{ID: "target.json"}, {ID: "second.json"}})
+	if !errors.Is(err, errOAuthTargetMismatch) || len(store.saved) != 0 || len(store.deleted) != 0 {
+		t.Fatalf("err=%v writes=%v deletes=%v", err, store.saved, store.deleted)
+	}
+}
+
+func TestOAuthCardLegacyAndPluginCapabilities(t *testing.T) {
+	host := pluginhost.New()
+	host.RegisterPluginForTest("fixture", pluginapi.Plugin{Capabilities: pluginapi.Capabilities{AuthProvider: &testAuthProvider{identifier: "custom-sso"}}})
+	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: t.TempDir()}, nil)
+	h.SetPluginHost(host)
+	path := filepath.Join(h.cfg.AuthDir, "legacy.json")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for provider, want := range map[string]string{"claude": "anthropic", "openai": "codex", "kimi.ai": "kimi-ai", "grok": "xai", "cognition": "devin", "custom-sso": "custom-sso", "unavailable": ""} {
+		auth := &coreauth.Auth{ID: "legacy.json", Provider: provider, Attributes: map[string]string{"path": path}, Metadata: map[string]any{"refresh_token": "fixture"}}
+		entry := h.buildAuthFileEntryLocked(auth)
+		route, _ := entry["oauth_provider"].(string)
+		if route != want || entry["reauthorize_supported"] != (want != "") || entry["refresh_supported"] != (want != "" && want != "devin") {
+			t.Errorf("unexpected capabilities for %s: %v", provider, entry)
+		}
+	}
+}

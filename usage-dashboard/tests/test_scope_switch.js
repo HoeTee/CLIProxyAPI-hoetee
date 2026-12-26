@@ -51,7 +51,7 @@ async function testTenantOptionsFollowProvider() {
   const requests = [];
   const scopes = [];
   const retries = new Map();
-  const providers = ["codex", "glm", "deepseek"].map(id => ({id, name: id}));
+  const providers = ["codex", "glm", "deepseek"].map((id, i) => ({id, name: id, unit: ["credits", "points", "CNY"][i]}));
   const ui = vm.createContext({
     providerSelect, tenantSelect, AbortController, URLSearchParams,
     L: context.UsageLiveLogic, updateStatus: () => {},
@@ -59,7 +59,7 @@ async function testTenantOptionsFollowProvider() {
     location: {origin: "http://localhost"}, visible: true, language: "zh",
     scopeOptions: null, selectedScope: null, optionsPending: null, optionsRetry: null, pendingScope: null, scopeNotice: "",
     scopeStatus: {}, openId: null, detailUserId: null, metric: "calls", tr: zh => zh,
-    motion: {snapAll() {}}, board: {setScope: scope => scopes.push(scope)},
+    motion: {snapAll() {}, reset() {}}, board: {setScope: scope => scopes.push(scope)},
     setTimeout: (run, delay) => {
       const id = Symbol();
       retries.set(id, {run, delay});
@@ -83,9 +83,17 @@ async function testTenantOptionsFollowProvider() {
   assert.deepEqual(tenantIDs(), ["union_staff", "awardees"]);
   assert.equal(scopes.at(-1).tenant, "union_staff");
 
+  ui.metric = "tokens";
+  ui.openId = "member";
+  tenantSelect.value = "awardees";
+  tenantSelect.change();
+  assert.equal(ui.metric, "tokens");
+  assert.equal(ui.openId, null);
+  assert.equal(scopes.at(-1).tenant, "awardees");
   providerSelect.value = "glm";
   providerSelect.change();
   assert.deepEqual(tenantIDs(), []);
+  assert.equal(ui.metric, "tokens");
   assert.equal(scopes.at(-1), null);
   assert.equal(requests[1].url.searchParams.get("provider"), "glm");
 
@@ -95,6 +103,7 @@ async function testTenantOptionsFollowProvider() {
   await respond(requests[2], "deepseek", ["ops"]);
   await respond(requests[1], "glm", ["awardees"]);
   assert.deepEqual(tenantIDs(), ["ops"]);
+  assert.equal(ui.metric, "tokens");
   assert.equal(scopes.at(-1).provider, "deepseek");
   assert.equal(scopes.at(-1).tenant, "ops");
   vm.runInContext("refreshOptions()", ui);
@@ -113,10 +122,42 @@ async function testTenantOptionsFollowProvider() {
   assert.equal(requests[4].url.searchParams.get("provider"), "deepseek");
   await respond(requests[4], "deepseek", ["awardees", "ops"]);
   assert.equal(retries.size, 0);
+  assert.equal(ui.metric, "tokens");
   assert.equal(ui.scopeNotice, "");
   assert.equal(scopes.at(-1).provider, "deepseek");
   assert.equal(scopes.at(-1).tenant, "ops");
+  vm.runInContext("refreshOptions()", ui);
+  requests[5].resolve({ok: false, status: 503, json: async () => ({error: "server_not_configured"})});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.scopeNotice, "unconfigured");
+  assert.match(ui.scopeStatus.textContent, /未配置读取密钥/);
+  assert.equal(scopes.at(-1), null);
+  assert.deepEqual(tenantIDs(), []);
+  assert.equal(retries.size, 0);
+  vm.runInContext("refreshOptions()", ui);
+  assert.equal(requests[6].url.searchParams.get("provider"), "deepseek");
+  await respond(requests[6], "deepseek", ["awardees", "ops"]);
+  assert.equal(scopes.at(-1).tenant, "ops");
+  assert.equal(ui.scopeStatus.textContent, "");
   console.log("Provider selector loads matching tenants and ignores stale options");
+}
+
+function testDisplayStatus() {
+  const ui = vm.createContext({isServedHere: () => true, scopeNotice: "", boardStatus: "snapshot"});
+  const start = html.indexOf("  function displayStatusKind() {");
+  vm.runInContext(html.slice(start, html.indexOf("  function updateStatus()", start)), ui);
+  assert.equal(ui.displayStatusKind(), "loading");
+  for (const [notice, kind] of [["unconfigured", "unconfigured"], ["error", "fail"], ["providers", "empty"],
+    ["tenants", "empty"], ["snapshot-pending", "snapshot-pending"]]) {
+    ui.scopeNotice = notice;
+    assert.equal(ui.displayStatusKind(), kind);
+    assert.notEqual(context.UsageLiveLogic.statusKindLabel(kind), "离线快照");
+  }
+  ui.scopeNotice = "";
+  ui.boardStatus = "snapshot-ready";
+  assert.equal(ui.displayStatusKind(), "snapshot-ready");
+  ui.isServedHere = () => false;
+  assert.equal(ui.displayStatusKind(), "snapshot");
 }
 
 async function testOlderPeriodCache() {
@@ -149,6 +190,42 @@ async function testOlderPeriodCache() {
   console.log("Period switch refreshes an older cutoff and reuses a matching cutoff");
 }
 
+function testChargeSelection() {
+  const ui = vm.createContext({
+    metric: "points", chargeUnit: "credits", chargeChanged: false,
+    isServedHere: () => true, tr: zh => zh,
+    fillSlot: (_, value) => { ui.notice = value; },
+  });
+  const start = html.indexOf("  function updateMetricUnit() {");
+  vm.runInContext(html.slice(start, html.indexOf("  function apply()", start)), ui);
+  const transition = (scope, data = {}) => {
+    ui.selectedScope = scope;
+    ui.data = data;
+    ui.updateMetricUnit();
+  };
+  transition(null);
+  assert.equal(ui.metric, "points");
+  assert.equal(ui.data.billing_unit, null);
+  transition({unit: "credits"});
+  assert.equal(ui.metric, "points");
+  assert.equal(ui.notice, "");
+  for (const unit of ["CNY", "AFP", "points", null]) {
+    ui.metric = "points";
+    ui.chargeChanged = false;
+    transition({unit: "credits"}, {billing_unit: unit});
+    assert.equal(ui.metric, "calls");
+    assert.match(ui.notice, /计费单位.*调用次数/);
+  }
+  ui.isServedHere = () => false;
+  ui.metric = "points";
+  ui.chargeUnit = "points";
+  ui.chargeChanged = false;
+  transition(null);
+  assert.equal(ui.metric, "points");
+  assert.equal(ui.data.billing_unit, "points");
+  console.log("Charges survive compatible scopes and explain a fallback for changed or missing units");
+}
+
 async function testSnapshotStatus() {
   const L = context.UsageLiveLogic;
   const scope = {provider: "glm-coding-plan", tenant: "ops"};
@@ -178,13 +255,24 @@ async function testSnapshotStatus() {
     const slots = L.statusSlots(view.kind, view.data, view.lastLiveOkAt);
     assert.equal(view.kind, stale ? "snapshot-stale" : "snapshot-ready");
     assert.equal(slots.kind, stale ? "快照待更新" : "用量快照");
-    assert.equal(slots.cutoff, "10:00");
+    assert.equal(slots.cutoff, "2026-12-01 10:00:00");
     assert.equal(slots.updated, "10:01");
     assert.equal(view.data.users[0].calls, 4);
   }
+  reply = () => { throw Object.assign(new Error("configuration removed"), {usageKind: "unconfigured"}); };
+  await board.requestPeriod("today", {force: true}).promise;
+  assert.equal(board.view().kind, "unconfigured");
+  assert.equal(board.view().live, false);
+  assert.equal(board.view().data.users.length, 0);
+  reply = () => ({...report, totals: {calls: 0}, users: []});
+  await board.requestPeriod("today", {force: true}).promise;
+  assert.equal(board.view().live, true);
+  assert.equal(board.view().data.totals.calls, 0);
   console.log("Snapshot status preserves the last report's cutoff and generation time");
 }
 
+testChargeSelection();
+testDisplayStatus();
 Promise.all([testSwitch(), testTenantOptionsFollowProvider(), testOlderPeriodCache(), testSnapshotStatus()]).catch(error => {
   console.error(error);
   process.exitCode = 1;

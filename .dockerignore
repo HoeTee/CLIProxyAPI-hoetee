@@ -22,6 +22,7 @@ data
 conv
 config.yaml
 .env
+**/.env
 .codex-attachments
 
 # Development/editor

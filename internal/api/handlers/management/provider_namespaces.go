@@ -72,20 +72,32 @@ func (h *Handler) providerNamespaceRows(cfg *config.Config, replacement *coreaut
 		if previous != nil {
 			oldPrefix = previous.Prefix
 		}
-		if models, source := sourceModels[auth.ID]; source {
-			row.Models = append(row.Models, models...)
-		} else {
-			for _, model := range registry.GetGlobalRegistry().GetModelsForClient(auth.ID) {
-				modelID := model.ID
-				if oldPrefix != "" {
-					modelID = strings.TrimPrefix(strings.TrimPrefix(modelID, oldPrefix+"/"), oldPrefix+"-")
+		ids, source := sourceModels[auth.ID]
+		if !source {
+			ids = registryUpstreamIDs(auth.ID, oldPrefix)
+		}
+		if auth.Provider == "codex" && !coreauth.IsProtectedPlanAuth(auth) && !source {
+			if selected := coreauth.SelectedModelsFromAuth(auth); len(selected) > 0 {
+				ids = selected
+			} else if (replacement != nil && auth.ID == replacement.ID) || (len(ids) == 0 && !strings.HasPrefix(id, "oauth:")) {
+				clearingSelection := previous != nil && len(coreauth.SelectedModelsFromAuth(previous)) > 0
+				if clearingSelection {
+					ids = nil
 				}
-				row.Models = append(row.Models, modelID)
+				if h.codexCatalogLookupHook != nil {
+					if catalog, _, _, ok := h.codexCatalogLookupHook(auth.ID); ok && len(catalog) > 0 {
+						ids = nil
+						for _, model := range catalog {
+							ids = append(ids, model.Slug)
+						}
+					}
+				}
+				if len(ids) == 0 {
+					ids = staticCodexNamespaceIDs(auth)
+				}
 			}
 		}
-		if len(row.Models) == 0 && auth.Provider == "codex" && !strings.HasPrefix(id, "oauth:") {
-			row.Models = codexNamespaceModels(cfg, auth)
-		}
+		row.Models = oauthNamespaceModels(cfg, auth, ids)
 		rows = append(rows, row)
 	}
 	if cfg != nil && !cfg.Home.Enabled {
@@ -99,7 +111,11 @@ func (h *Handler) providerNamespaceRows(cfg *config.Config, replacement *coreaut
 				if name == "" {
 					name = planAuthID(status.RegistrationID)
 				}
-				rows = append(rows, config.ProviderNamespace{ID: planProviderID(cfg, status), Name: name, Prefix: status.ModelPrefix})
+				row := config.ProviderNamespace{ID: planProviderID(cfg, status), Name: name, Prefix: status.ModelPrefix}
+				for _, entry := range config.CredentialModelAliases(status.ModelAliases) {
+					row.Models = append(row.Models, entry.Alias)
+				}
+				rows = append(rows, row)
 			}
 		}
 	}
@@ -166,7 +182,8 @@ func quotaHistoryScope(cfg *config.Config, id string) string {
 	return policy.PoolID
 }
 
-func codexNamespaceModels(cfg *config.Config, auth *coreauth.Auth) []string {
+func staticCodexNamespaceIDs(auth *coreauth.Auth) []string {
+	var catalog []*registry.ModelInfo
 	plan := strings.ToLower(strings.TrimSpace(auth.Attributes["plan_type"]))
 	if plan == "" {
 		token, _ := auth.Metadata["id_token"].(string)
@@ -174,45 +191,74 @@ func codexNamespaceModels(cfg *config.Config, auth *coreauth.Auth) []string {
 			plan = strings.ToLower(strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType))
 		}
 	}
-	var catalog []*registry.ModelInfo
 	switch plan {
 	case "pro", "prolite":
 		catalog = registry.GetCodexProModels()
 	case "plus":
 		catalog = registry.GetCodexPlusModels()
-	case "team", "business", "enterprise", "edu":
+	case "team", "business", "enterprise", "edu", "go":
 		catalog = registry.GetCodexTeamModels()
 	case "free":
 		catalog = registry.GetCodexFreeModels()
 	}
-	models := []string{}
-	exclusions := append([]string{}, cfg.OAuthExcludedModels["codex"]...)
-	if excluded := auth.Attributes["excluded_models"]; excluded != "" {
-		exclusions = strings.Split(excluded, ",")
-	}
+	ids := make([]string, 0, len(catalog))
 	for _, model := range catalog {
-		excluded := false
-		for _, pattern := range exclusions {
-			if match, _ := path.Match(strings.ToLower(strings.TrimSpace(pattern)), strings.ToLower(model.ID)); match {
-				excluded = true
-				break
+		ids = append(ids, model.ID)
+	}
+	return ids
+}
+
+func registryUpstreamIDs(authID, prefix string) []string {
+	var ids []string
+	for _, model := range registry.GetGlobalRegistry().GetModelsForClient(authID) {
+		id := model.MetadataModelID
+		if id == "" {
+			id = model.RouteModelID
+		}
+		if id == "" {
+			id = model.ID
+			if prefix != "" {
+				id = strings.TrimPrefix(strings.TrimPrefix(id, prefix+"/"), prefix+"-")
 			}
 		}
-		if excluded {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func oauthNamespaceModels(cfg *config.Config, auth *coreauth.Auth, ids []string) []string {
+	channel := coreauth.OAuthModelAliasChannel(auth.Provider, auth.AuthKind())
+	aliases := coreauth.EffectiveOAuthAliases(cfg, channel, auth.Attributes)
+	if len(ids) == 0 {
+		for _, entry := range coreauth.OAuthModelAliasesFromAttributes(auth.Attributes) {
+			ids = append(ids, entry.Name)
+		}
+	}
+	var exclusions []string
+	if !coreauth.IsProtectedPlanAuth(auth) && len(coreauth.SelectedModelsFromAuth(auth)) == 0 {
+		if cfg != nil {
+			exclusions = cfg.OAuthExcludedModels[channel]
+		}
+		if excluded := auth.Attributes["excluded_models"]; excluded != "" {
+			exclusions = strings.Split(excluded, ",")
+		}
+	}
+	seen := map[string]bool{}
+	var models []string
+upstreams:
+	for _, id := range ids {
+		for _, pattern := range exclusions {
+			if match, _ := path.Match(strings.ToLower(strings.TrimSpace(pattern)), strings.ToLower(id)); match {
+				continue upstreams
+			}
+		}
+		if seen[id] {
 			continue
 		}
-		aliases := []string{}
-		keepOriginal := true
-		for _, alias := range cfg.OAuthModelAlias["codex"] {
-			if alias.Name == model.ID {
-				aliases = append(aliases, alias.Alias)
-				keepOriginal = keepOriginal && alias.Fork
-			}
+		seen[id] = true
+		for _, route := range coreauth.OAuthModelRoutes(id, aliases) {
+			models = append(models, route.Alias)
 		}
-		if keepOriginal {
-			models = append(models, model.ID)
-		}
-		models = append(models, aliases...)
 	}
 	return models
 }

@@ -20,7 +20,7 @@ const oauthOnboardingUIFixture = `
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 let hooks=[],index=0,effects=[],calls=[],saved=0,refreshed=0,read,registeredRows={};
 const context={console,URLSearchParams,Intl,Date,BigInt,Set,Yi:'link',RM:'oauth-login',Bj:'auth-files',ti:'redirect',Vj:'card',U:'host-button',hA:'excluded-model-picker',yT:'sheet',ys:'settings-icon',x:'default-logo',Event,Zf:value=>value,
- window:{addEventListener(){},removeEventListener(){},dispatchEvent(){},confirm:()=>true},
+ CustomEvent,window:{addEventListener(){},removeEventListener(){},dispatchEvent(){},confirm:()=>true},
  consoleRegisterRows(rows){Object.assign(registeredRows,rows)},consoleText:(key,params={})=>key+(params.provider?' '+params.provider:''),consoleNotify(){},useConsoleLocale(){},
  Om:fn=>fn({connectionStatus:'connected',apiBase:'http://gateway.test'}),dr:()=>({search:''}),Uy:value=>value,Hy:new Set(['codex','anthropic']),codexOAuthSessionMessage:(provider,message)=>message,
  y:{Fragment:'fragment',createElement:(type,props,...children)=>({type,props:{...props,children}}),
@@ -138,7 +138,9 @@ const button=(tree,key)=>walk(tree).find(node=>node.type==='button'&&node.props.
 (async()=>{
  let tree=card();
  assert.ok(!walk(tree).some(node=>node.type==='a'&&node.props.href?.includes('download')));
- assert.ok(walk(tree).some(node=>node.type==='link'&&node.props.to==='/oauth?reauthorize=plan%3Afixture'));
+ const links=walk(tree).filter(node=>node.type==='link'&&node.props.to==='/oauth?reauthorize=plan%3Afixture');
+ assert.equal(links.length,1);
+ assert.ok(walk(tree.props.children[0]).includes(links[0]),'Plan reauthorization must be visible outside details');
  await button(tree,'users.disable').props.onClick();assert.equal(calls.at(-1).path,'/codex-plan/fixture');assert.equal(calls.at(-1).body.disabled,true);
  context.file.disabled=true;tree=card();await button(tree,'users.enable').props.onClick();assert.equal(calls.at(-1).body.disabled,false);
  await button(card(),'oauth.remove').props.onClick();assert.equal(calls.at(-1).method,'DELETE');assert.equal(calls.at(-1).path,'/codex-plan/fixture');
@@ -228,8 +230,417 @@ func TestPlanOAuthLoginCollapsedByDefaultAndDistinguishesStandardCodexOAuth(t *t
  assert.equal(tree.props.open,true,'Codex Plan disclosure should auto-expand when reauthorizing a plan file');
  assert.ok(walk(tree).some(node=>node.type==='form'),'PlanOAuthLogin form should auto-open when reauthorizing a plan file');
  assert.ok(walk(tree).some(node=>node.type==='p'&&(node.props.children??[]).includes('oauth.planDistinctionHelp')));
- const inputs=walk(tree).filter(node=>node.type==='input');
- assert.equal(inputs[0].props.value,'Official Plan');
- assert.equal(inputs[1].props.value,'plan');
+ assert.equal(walk(tree).filter(node=>node.type==='input').length,0);
+ assert.ok(walk(tree).some(node=>node.type==='strong'&&node.props.children[0]==='Official Plan'));
+ assert.ok(walk(tree).some(node=>node.type==='code'&&node.props.children[0]==='plan'));
+ assert.ok(walk(tree).some(node=>node.props.to==='/auth-files?credential=plan%3Afixture'));
+ context.op.post=async(path,body)=>{calls.push({path,body});return {state:'plan-state',authorization_url:'https://example.test',connection:{registration_id:'fixture',state:'deployment_pending'}}};
+ (async()=>{
+  const submit=tree=>walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+  await submit(tree);
+  assert.equal(calls.at(-1).path,'/codex-plan/auth/start');
+  assert.equal(calls.at(-1).body.registration_id,'fixture');
+  assert.equal(calls.at(-1).body.manual_callback,true);
+  assert.ok(!('provider_name' in calls.at(-1).body || 'model_prefix' in calls.at(-1).body));
+  tree=render('PlanOAuthLogin({directory,file:planFile})');
+  const cancel=()=>walk(tree).find(node=>node.type==='button'&&node.props.children[0]==='providers.cancel').props.onClick();
+  const post=context.op.post;
+  context.op.post=async()=>{throw new Error('network')};
+  await cancel();
+  tree=render('PlanOAuthLogin({directory,file:planFile})');
+  assert.ok(walk(tree).some(node=>node.type==='input'&&node.props.type==='url'));
+  context.op.post=post;
+  await cancel();
+  assert.equal(calls.at(-1).path,'/codex-plan/auth/cancel');
+  assert.deepEqual({...calls.at(-1).body},{state:'plan-state'});
+  await submit(render('PlanOAuthLogin({directory,file:planFile})'));
+  tree=render('PlanOAuthLogin({directory,file:planFile})');
+  const redirect='http://localhost/callback?code=sample&state=plan-state';
+  walk(tree).find(node=>node.type==='input'&&node.props.type==='url').props.onChange({target:{value:redirect}});
+  await submit(render('PlanOAuthLogin({directory,file:planFile})'));
+  assert.equal(calls.at(-1).path,'/codex-plan/auth/callback');
+  assert.deepEqual({...calls.at(-1).body},{state:'plan-state',redirect_url:redirect});
+  tree=render('PlanOAuthLogin({directory,file:planFile})');
+  const next=walk(tree).find(node=>node.type==='link');
+  assert.equal(next.props.to,'/auth-files?deploy=plan%3Afixture');
+  hooks=[];effects=[];
+  context.dr=()=>({search:next.props.to.split('?')[1]});
+  context.planFile.status='deployment_pending';
+  const card=()=>render('OAuthSavedProviderCard({file:planFile,directory})');
+  card();tree=card();
+  assert.equal(walk(tree).find(node=>node.type==='details').props.open,true);
+  assert.equal(walk(tree).find(node=>node.type?.name==='PlanDeploymentConfirmation').props.targeted,true);
+  hooks=[];effects=[];context.planFile.id='plan:other';
+  card();assert.equal(walk(card()).find(node=>node.type==='details').props.open,false);
+ })().catch(error=>{console.error(error);process.exitCode=1});
  `)
+}
+
+func TestCodexOAuthProfileUsesManualModelSelectorInsteadOfExclusions(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+context.file={id:'codex-staff.json',name:'codex-staff.json',protocol:'codex',provider:'codex',provider_name:'codex-staff',provider_id:'codex-pool-staff',prefix:'staff',selected_models:[]};
+context.onSaved=()=>saved++;context.onCancel=()=>{};
+context.op.post=async(path,body)=>{calls.push({method:'POST',path,body});return {models:[
+ {id:'gpt-6.1-sol',display_name:'GPT-6.1-Sol'},
+ {id:'gpt-6.2-sol',display_name:'GPT-6.2-Sol'},
+ {id:'gpt-6-luna',display_name:'GPT-6-Luna'}
+],release_version:'0.114.0',fetched_at:'2026-12-12T07:55:00Z',source:'upstream'};};
+read=async(path)=>({prefix:'staff',selected_models:[]});
+function form(){return render('OAuthProviderProfileForm({file,directory,open:true,close:onSaved})')}
+const settle=()=>new Promise(setImmediate);
+(async()=>{
+ let tree=form();await settle();tree=form();
+ assert.ok(!walk(tree).some(node=>node.type==='excluded-model-picker'),'Codex OAuth must not render excluded_models picker');
+ const selector=walk(tree).find(node=>node.type?.name==='CodexOAuthModelSelector');
+ assert.ok(selector,'Codex OAuth must render CodexOAuthModelSelector');
+
+ // Renaming a legacy Codex credential without touching models must omit selected_models from PATCH.
+ input(tree,'provider-name').props.onChange({target:{value:'codex-staff-renamed'}});tree=form();
+ await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+ const renamePatch=calls.find(call=>call.method==='PATCH');
+ assert.equal(renamePatch.path,'/auth-files/fields');
+ assert.equal('selected_models' in renamePatch.body,false,'unchanged legacy Codex credential must not write selected_models');
+
+ // Render CodexOAuthModelSelector directly to exercise live fetch -> search -> select all -> add -> reopen refresh -> manual add -> remove -> save.
+ hooks=[];effects=[];calls=[];
+ let selected=[];
+ context.onSelect=next=>{selected=next};
+ const renderSelector=()=>{context.curSelected=selected;return render('(()=>{const [checked,setChecked]=y.useState([]);return CodexOAuthModelSelector({file,checked,setChecked,selectedModels:curSelected,disabled:false,onChange:onSelect})})()')};
+ let st=renderSelector();await settle();st=renderSelector();
+ assert.equal(calls.filter(c=>c.method==='GET').length,0,'opening CodexOAuthModelSelector must not pre-fetch cached/static models before user clicks Fetch');
+ const fetchBtn=walk(st).find(node=>node.type==='button'&&node.props['data-codex-models-fetch']);
+ assert.ok(walk(fetchBtn).some(node=>node.type==='span'&&(node.props?.children??[]).includes('oauth.codexFetchFromEndpoint')),'top button must stay labeled Fetch from endpoint');
+ await fetchBtn.props.onClick();await settle();st=renderSelector();
+ assert.equal(calls.filter(c=>c.method==='POST'&&c.path==='/auth-files/models/refresh').length,1);
+ assert.ok(walk(st).some(node=>node.props?.['data-codex-release']==='0.114.0'),'release version chip missing');
+ assert.ok(walk(st).some(node=>node.props?.['data-codex-fetched-at']==='2026-12-12T07:55:00Z'),'live fetched_at chip missing');
+ assert.ok(walk(st).some(node=>node.type==='button'&&node.props['data-codex-models-reload']),'reload button missing inside discovery panel');
+ assert.ok(walk(st).some(node=>node.type==='button'&&node.props['data-codex-discovery-close']),'close button missing in discovery footer');
+ const fetchBtnAfter=walk(st).find(node=>node.type==='button'&&node.props['data-codex-models-fetch']);
+ assert.ok(walk(fetchBtnAfter).some(node=>node.type==='span'&&(node.props?.children??[]).includes('oauth.codexFetchFromEndpoint')),'top button must keep Fetch from endpoint label after loading');
+
+ // Filter by "sol", select all visible (2 models), add selected; added items render clean tag without checkbox.
+ input(st,'codex-model-search').props.onChange({target:{value:'sol'}});st=renderSelector();
+ assert.equal(walk(st).filter(node=>node.props?.['data-codex-discovered-model']).length,2);
+ input(st,'codex-select-all').props.onChange();st=renderSelector();
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-add-selected']).props.onClick();st=renderSelector();
+ assert.deepEqual([...selected],['gpt-6.1-sol','gpt-6.2-sol']);
+ const addedRow=walk(st).find(node=>node.props?.['data-codex-discovered-model']==='gpt-6.1-sol');
+ assert.ok(!walk(addedRow).some(node=>node.type==='input'&&node.props.type==='checkbox'),'already-added item should show clean Added tag without checkbox');
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-discovery-close']).props.onClick();st=renderSelector();
+ assert.ok(!walk(st).some(node=>node.props?.['data-codex-discovery-panel']),'close button should collapse discovery panel');
+
+ // Re-opening via Fetch from endpoint must trigger a fresh live POST /auth-files/models/refresh.
+ await walk(st).find(node=>node.type==='button'&&node.props['data-codex-models-fetch']).props.onClick();await settle();st=renderSelector();
+ assert.equal(calls.filter(c=>c.method==='POST'&&c.path==='/auth-files/models/refresh').length,2,'re-opening via Fetch from endpoint must perform a fresh live POST refresh');
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-discovery-close']).props.onClick();st=renderSelector();
+
+ // Add a custom model manually, reject invalid comma/space ID, then remove gpt-6.1-sol.
+ input(st,'codex-custom-model').props.onChange({target:{value:'bad,model'}});st=renderSelector();
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-manual-add']).props.onClick();st=renderSelector();
+ assert.deepEqual([...selected],['gpt-6.1-sol','gpt-6.2-sol'],'comma-separated manual model should be rejected');
+ input(st,'codex-custom-model').props.onChange({target:{value:'custom-codex-x'}});st=renderSelector();
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-manual-add']).props.onClick();st=renderSelector();
+ assert.deepEqual([...selected],['gpt-6.1-sol','gpt-6.2-sol','custom-codex-x']);
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-remove-model']==='gpt-6.1-sol').props.onClick();st=renderSelector();
+ assert.deepEqual([...selected],['gpt-6.2-sol','custom-codex-x']);
+
+ // Async race: an aborted/stale POST refresh from a previous open must not overwrite the latest state.
+ hooks=[];effects=[];calls=[];selected=[];
+ let resolveStalePost;
+ const origPost=context.op.post;
+ context.op.post=()=>new Promise(resolve=>{resolveStalePost=resolve;});
+ st=renderSelector();
+ walk(st).find(node=>node.type==='button'&&node.props['data-codex-models-fetch']).props.onClick();st=renderSelector();
+ context.file={...context.file,id:'codex-other.json'};
+ st=renderSelector();
+ resolveStalePost({models:[{id:'stale-model'}],release_version:'0.0.1',source:'upstream'});await settle();st=renderSelector();
+ assert.ok(!walk(st).some(node=>node.props?.['data-codex-discovered-model']==='stale-model'),'stale POST overwrote new credential selector state');
+ context.file={...context.file,id:'codex-staff.json'};
+ context.op.post=origPost;
+
+ // Saving through OAuthProviderProfileForm sends selected_models and not excluded_models.
+ hooks=[];effects=[];calls=[];
+ tree=form();await settle();tree=form();
+ walk(tree).find(node=>node.type?.name==='CodexOAuthModelSelector').props.onChange(['gpt-6.2-sol','custom-codex-x']);tree=form();
+ await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+ const savePatch=calls.find(call=>call.method==='PATCH');
+ assert.deepEqual([...savePatch.body.selected_models],['gpt-6.2-sol','custom-codex-x']);
+ assert.equal('excluded_models' in savePatch.body,false,'Codex OAuth save must not emit excluded_models');
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestCodexOAuthSaveIncludesCheckedModelsAndPrunesRemovedAliases(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+context.file={id:"id",name:"staff.json",protocol:"codex",provider_name:"Staff",selected_models:["keep","drop"],
+  model_aliases:[{name:"keep",alias:"writer"},{name:"drop",alias:"obsolete"}]};
+const invalidated=[];
+context.window=new EventTarget();
+context.invalidate=names=>invalidated.push([...names]);
+render("useOAuthFileInvalidation(invalidate)");
+hooks=[];
+let models=[{id:"add"},{id:"gone"},{id:"keep"}];
+context.op.post=async()=>({models});
+context.close=()=>saved++;
+context.selectorProps=tree=>walk(tree).find(n=>n.type?.name==="CodexOAuthModelSelector").props;
+const renderSheet=()=>render('(()=>{const sheet=OAuthProviderProfileForm({file,directory,open:true,close});const props=selectorProps(sheet);return {sheet,props,selector:CodexOAuthModelSelector(props)}})()');
+const click=(key,value=true)=>walk(renderSheet().selector).find(n=>n.props?.[key]===value).props.onClick();
+(async()=>{
+ renderSheet();
+ renderSheet().props.aliasFields.onAlias("DROP","invalid alias");
+ click("data-codex-remove-model","drop");
+ click("data-codex-models-fetch");
+ await new Promise(setImmediate);
+ input(renderSheet().selector,"codex-select-all").props.onChange();
+ models=[{id:"keep"},{id:"add"},{id:"other"}];
+ await click("data-codex-models-reload");
+ const {sheet,props}=renderSheet();
+ assert.deepEqual([...props.checked],["add"]);
+ await walk(sheet).find(n=>n.type==="form").props.onSubmit({preventDefault(){}});
+ assert.equal(saved,1);
+ const patch=calls.at(-1).body;
+ assert.deepEqual([...patch.selected_models],["keep","add"]);
+ assert.deepEqual(Array.from(patch.model_aliases,a=>a.name),["keep"]);
+ assert.deepEqual(invalidated,[["staff.json"]]);
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestOAuthProfileEditorOptionBSharedFieldsAndSheetSize(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+for(const key of ['oauth.priority','oauth.priorityInvalid','oauth.disableEntry','oauth.disableEntryHelp','oauth.disableCooling','oauth.disableCoolingHelp']){
+ assert.ok(Array.isArray(registeredRows[key])&&registeredRows[key].length===4,'missing 4-locale registration for '+key);
+ assert.ok(registeredRows[key].every(value=>typeof value==='string'&&value.trim().length>0),'empty locale entry for '+key);
+}
+context.onSaved=()=>saved++;
+const settle=()=>new Promise(setImmediate);
+(async()=>{
+ // Protected Plan keeps compact md Sheet without priority/disabled/disable-cooling controls.
+ context.file={id:'plan:fixture',name:'plan:fixture',registration_id:'fixture',protocol:'codex',protected:true,provider_name:'Official Plan',prefix:'plan'};
+ let tree=render('OAuthProviderProfileForm({file,directory,open:true,close:onSaved})');
+ assert.equal(tree.props.size,'md');
+ assert.equal(input(tree,'priority'),undefined);
+ assert.equal(input(tree,'disabled'),undefined);
+ assert.equal(input(tree,'disable-cooling'),undefined);
+
+ // Plugin virtual source credentials omit priority/disabled/disable-cooling because backend source profile only allows name/prefix/excluded_models.
+ hooks=[];effects=[];
+ context.file={id:'source.json',name:'source.json',protocol:'gemini',is_plugin_source:true,provider_name:'Workspace',excluded_models:[]};
+ tree=render('OAuthProviderProfileForm({file,directory,open:true,close:onSaved})');
+ assert.equal(tree.props.size,'lg');
+ assert.equal(input(tree,'priority'),undefined);
+ assert.equal(input(tree,'disabled'),undefined);
+ assert.equal(input(tree,'disable-cooling'),undefined);
+
+ // File-based OAuth uses lg Sheet matching OpenAI Compatible, links labels via htmlFor/id, and hydrates priority/disabled/disable_cooling.
+ hooks=[];effects=[];calls=[];
+ context.file={id:'codex-staff.json',name:'codex-staff.json',protocol:'codex',provider:'codex',provider_name:'codex-staff',prefix:'staff'};
+ read=async()=>({prefix:'staff',priority:7,disabled:true,'disable-cooling':true,selected_models:['gpt-6.2-sol']});
+ const form=()=>render('OAuthProviderProfileForm({file,directory,open:true,close:onSaved})');
+ tree=form();await settle();tree=form();
+ assert.equal(tree.props.size,'lg');
+ assert.equal(walk(tree).find(n=>n.type==='form').props.noValidate,true);
+ for(const [fieldName,suffix] of [['provider-name','-name'],['prefix','-prefix'],['priority','-priority']]){
+  const el=input(tree,fieldName);
+  assert.equal(el.props.id,'form-id'+suffix,'input '+fieldName+' missing id');
+  assert.ok(walk(tree).some(n=>n.type==='label'&&n.props.htmlFor==='form-id'+suffix),'label missing htmlFor for '+fieldName);
+ }
+ assert.equal(input(tree,'priority').props.value,'7');
+ assert.equal(input(tree,'disabled').props.checked,true);
+ assert.equal(input(tree,'disable-cooling').props.checked,true);
+ // Hydrated persistedDisabled flows to status chip and CodexOAuthModelSelector.
+ assert.ok(walk(tree).some(n=>n.props?.className==='console-chip'&&(n.props.children??[]).includes('users.disabled')));
+ assert.equal(walk(tree).find(n=>n.type?.name==='CodexOAuthModelSelector').props.credentialDisabled,true);
+
+ // Submitting without touching priority/disabled/disable-cooling omits them from PATCH.
+ await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+ let patch=calls.find(c=>c.method==='PATCH');
+ assert.deepEqual(JSON.parse(JSON.stringify(patch.body)),{name:'codex-staff.json',provider_name:'codex-staff'});
+
+ // Non-integer priority blocks submission with oauth.priorityInvalid.
+ calls=[];
+ input(tree,'priority').props.onChange({target:{value:'1.5'}});tree=form();
+ await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});tree=form();
+ assert.equal(calls.filter(c=>c.method==='PATCH').length,0,'invalid priority should not issue PATCH');
+ assert.ok(walk(tree).some(node=>(node.props?.children??[]).includes('oauth.priorityInvalid')));
+
+ // Updating priority, disabled, and disable-cooling emits exact typed fields.
+ input(tree,'priority').props.onChange({target:{value:'12'}});
+ input(tree,'disabled').props.onChange({target:{checked:false}});
+ input(tree,'disable-cooling').props.onChange({target:{checked:false}});
+ tree=form();
+ await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+ patch=calls.find(c=>c.method==='PATCH');
+ assert.deepEqual(JSON.parse(JSON.stringify(patch.body)),{
+  name:'codex-staff.json',provider_name:'codex-staff',priority:12,disabled:false,disable_cooling:false
+ });
+
+ // Clearing priority emits priority: null.
+ calls=[];
+ input(tree,'priority').props.onChange({target:{value:''}});tree=form();
+ await walk(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+ patch=calls.find(c=>c.method==='PATCH');
+ assert.equal(patch.body.priority,null,'clearing priority must send null');
+
+ // CodexOAuthModelSelector details preserves user collapse across parent re-renders.
+ hooks=[];effects=[];
+ context.curSelected=[];context.onSelect=()=>{};
+ const renderSel=()=>render('(()=>{const [checked,setChecked]=y.useState([]);return CodexOAuthModelSelector({file,checked,setChecked,selectedModels:curSelected,disabled:false,credentialDisabled:false,onChange:onSelect})})()');
+ let st=renderSel();await settle();st=renderSel();
+ assert.equal(st.props.open,true);
+ st.props.onToggle({currentTarget:{open:false}});
+ st=renderSel();
+ assert.equal(st.props.open,false,'collapsed custom models details snapped back open on re-render');
+
+ // Verify CSS specificity guards and duplicate details::before suppression exist in console_panel.css.
+ const css=fs.readFileSync('console_panel.css','utf8');
+ assert.ok(css.includes('.console-codex-models > .console-codex-models-summary::before'),'missing ::before suppression for Codex models details');
+ assert.ok(css.includes('.console-editor-sheet .console-shared-form input.console-codex-search-input:not([type="checkbox"]):not([type="radio"])'),'missing high-specificity search input override');
+ assert.ok(css.includes('background: var(--primary-color, var(--console-action));'),'apply button must use high-contrast primary token');
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestOAuthCredentialAction(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+const navigations=[],events=[],notices=[],quota=[],models=[];
+Object.assign(context,{mr:()=>url=>navigations.push(url),Cs:'refresh',oO:'busy',consoleNotify:key=>notices.push(key)});
+const host=new EventTarget();
+context.window=host;
+host.addEventListener('console-auth-files-reload',e=>events.push(e.type));
+context.wm={getState:()=>({clearQuotaCache:names=>quota.push([...names])})};
+context.rj=(invalidate,names)=>{invalidate(names);context.wm.getState().clearQuotaCache(names)};
+context.invalidate=names=>models.push([...names]);
+render('useOAuthFileInvalidation(invalidate)');
+const detach=hooks[0].cleanup;
+hooks=[];
+context.file={id:'exact +.json',name:'saved.json',auth_index:'idx',oauth_provider:'codex',reauthorize_supported:true,refresh_supported:true};
+const action=()=>render('OAuthCredentialAction({file})');
+(async()=>{
+ let release;
+ context.op.post=(path,body)=>{calls.push({path,body});return new Promise(resolve=>{release=resolve})};
+ const click=action().props.onClick;
+ const pending=click();await click();assert.equal(action().props.disabled,true);
+ assert.equal(calls.length,1);assert.equal(calls[0].path,'/auth-files/refresh');assert.equal(calls[0].body.auth_index,'idx');
+ release({ok:true,rotated:true});await pending;
+ assert.ok(events.includes('console-auth-files-reload'));assert.ok(notices.includes('oauth.refreshed'));assert.equal(navigations.length,0);
+ assert.deepEqual(quota,[['saved.json']]);assert.deepEqual(models,quota);
+ context.op.post=async()=>({ok:true,rotated:false});
+ await action().props.onClick();
+ assert.equal(quota.length,1);assert.equal(models.length,1);
+ detach();
+ context.directory.files.push(context.file);
+ vm.runInContext('oauthOnboardingSucceeded("codex",{auth_id:file.id,provider_id:"pool"},()=>{},()=>{},directory)',context);
+ assert.deepEqual(quota,[['saved.json'],['saved.json']]);
+ vm.runInContext('oauthOnboardingSucceeded("codex",{auth_id:file.id,provider_id:"pool",rotated:false},()=>{},()=>{},directory)',context);
+ assert.equal(quota.length,2);
+ context.op.post=async()=>{throw {data:{error:'network timeout'}}};
+ await action().props.onClick();assert.equal(navigations.length,0);assert.equal(notices.at(-1),'oauth.refreshFailed');
+ for(const data of [{requires_relogin:true},{error:'refresh_token_invalidated'},{error:'refresh_token_reused'},{error:'invalid_grant'}]){
+  context.op.post=async()=>{throw {data}};
+  const count=navigations.length;
+  await action().props.onClick();assert.equal(navigations.length,count+1);assert.equal(navigations.at(-1),'/oauth?reauthorize=exact%20%2B.json');
+ }
+ for(const provider of ['devin','kimi-ai']){
+  context.file={...context.file,oauth_provider:provider,refresh_supported:false};
+  context.op.post=async()=>{throw Error('unexpected refresh')};
+  const count=navigations.length;
+  await action().props.onClick();assert.equal(navigations.length,count+1);
+ }
+ context.directory.files=[context.file];context.drafts={};context.dr=()=>({search:navigations.at(-1).split('?')[1]});
+ context.update=(p,draft)=>{context.drafts={...context.drafts,[p]:draft}};
+ context.start=p=>{context.provider=p;return vm.runInContext('startOAuthProviderAuth(provider,null,drafts[provider])',context)};
+ hooks=[];calls=[];
+ let invalidated=0;
+ context.attempts={get:()=>({invalidate:()=>invalidated++})};
+ for(let i=0;i<3;i++)render('useOAuthReauthorization(update,directory,drafts,start,attempts)');
+ assert.equal(invalidated,1);
+ assert.equal(context.drafts['kimi-ai'].providerResult,undefined);
+ assert.equal(calls.length,1);assert.equal(calls[0].path,'/kimi-ai-auth-url');
+ assert.deepEqual({...calls[0].options.params},{auth_id:context.file.id});
+ assert.ok(!input(render('OAuthNewProviderFields({provider:{id:provider},draft:drafts[provider]})'),'oauth-provider-name'));
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestOAuthModelAliasEditor(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+context.usePanelRead=()=>({data:{models:[{id:"team-original",upstream_id:"raw"}]}});
+context.close=()=>{};
+(async()=>{
+ for (const protocol of ["codex","plan","claude"]) {
+ hooks=[];effects=[];calls=[];
+ context.file={id:protocol,registration_id:"verified",protocol,protected:protocol==="plan",provider_name:"Test",prefix:"team",excluded_models:[],selected_models:["raw"]};
+ const form=()=>render("OAuthProviderProfileForm({file,directory,open:true,close})");
+ function editor(tree) {
+   const node=walk(tree).find(n=>["OAuthModelAliases","CodexOAuthModelSelector"].includes(n.type?.name));
+   context.fields=node.props.aliasFields||node.props;
+   return vm.runInContext("OAuthModelAliases(fields)",context);
+ }
+ let tree=form();
+ if(protocol==="claude"){
+   const picker=walk(tree).find(n=>n.type==="excluded-model-picker").props;
+   const option=picker.modelToOption({id:"team-writer",upstream_id:"raw",display_name:"Friendly"});
+   assert.equal(option.id,"raw");assert.equal(option.display_name,"team-writer");
+   assert.equal(picker.modelToOption({id:"plain"}).id,"plain");
+   picker.onChange(option.id+"\ncustom-*");
+ }
+ input(editor(tree),"model-alias-raw").props.onChange({target:{value:"writer"}});
+ tree=form();
+ assert.ok(JSON.stringify(editor(tree)).includes("team-writer"));
+ await walk(tree).find(n=>n.type==="form").props.onSubmit({preventDefault(){}});
+ const write=calls.at(-1);
+ assert.equal(write.path,protocol==="plan"?"/codex-plan/verified":"/auth-files/fields");
+ if(protocol==="claude")assert.deepEqual([...write.body.excluded_models],["raw","custom-*"]);
+ assert.deepEqual(JSON.parse(JSON.stringify(write.body.model_aliases)),[{name:"raw",alias:"writer",fork:false,"force-mapping":true,"display-name":"writer"}]);
+ input(editor(form()),"model-alias-raw").props.onChange({target:{value:""}});
+ assert.equal(editor(form()).props.children.flat(Infinity).length>0,true);
+ assert.equal(context.fields.aliases.length,0);
+ }
+})().catch(error=>{console.error(error);process.exitCode=1});
+`)
+}
+
+func TestAuthFileQuotaActionsRetryAndRefresh(t *testing.T) {
+	runOAuthOnboardingUIFixture(t, oauthOnboardingUIFixture+`
+let refreshes = 0;
+context.Cs = props => ({type: 'icon-refresh', props});
+context.onRefresh = () => { refreshes++; };
+context.t = key => key;
+context.styles = {quotaCardActions: 'actions', quotaResetCreditButton: 'btn'};
+context.file = {id: 'codex-a.json', name: 'codex-a.json', reauthorize_supported: true};
+
+assert.equal(render('AuthFileQuotaActions({file, status: "idle", enabled: true, onRefresh, t, styles})'), null);
+
+const errTree = render('AuthFileQuotaActions({file, status: "error", errorStatus: 503, enabled: true, onRefresh, t, styles})');
+const errButtons = walk(errTree).filter(n => n.type === context.U);
+assert.equal(errButtons.length, 1);
+assert.equal(errButtons[0].props.disabled, false);
+assert.ok(JSON.stringify(errButtons[0]).includes('oauth.retryQuota'));
+assert.equal(walk(errTree).filter(n => n.type === context.Yi).length, 0);
+errButtons[0].props.onClick();
+assert.equal(refreshes, 1);
+
+const unauthTree = render('AuthFileQuotaActions({file, status: "error", errorStatus: 401, enabled: true, onRefresh, t, styles})');
+const reloginLinks = walk(unauthTree).filter(n => n.type === context.Yi);
+assert.equal(reloginLinks.length, 1);
+assert.equal(reloginLinks[0].props.to, '/oauth?reauthorize=codex-a.json');
+
+context.resetButton = {type: 'reset-stub', props: {}};
+const okTree = render('AuthFileQuotaActions({file, status: "success", enabled: true, resetButton, onRefresh, t, styles})');
+const okButtons = walk(okTree).filter(n => n.type === context.U);
+assert.equal(okButtons.length, 1);
+assert.ok(JSON.stringify(okButtons[0]).includes('auth_files.quota_refresh_single'));
+assert.ok(walk(okTree).some(n => n.type === 'reset-stub'));
+okButtons[0].props.onClick();
+assert.equal(refreshes, 2);
+
+const loadTree = render('AuthFileQuotaActions({file, status: "loading", enabled: true, onRefresh, t, styles})');
+assert.equal(walk(loadTree).find(n => n.type === context.U).props.disabled, true);
+assert.equal(walk(loadTree).find(n => n.type === context.U).props.loading, true);
+
+const disabledTree = render('AuthFileQuotaActions({file, status: "error", enabled: false, onRefresh, t, styles})');
+assert.equal(walk(disabledTree).find(n => n.type === context.U).props.disabled, true);
+`)
 }

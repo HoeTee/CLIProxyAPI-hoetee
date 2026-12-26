@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -301,6 +302,19 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	if !filepath.IsAbs(dst) {
 		if abs, errAbs := filepath.Abs(dst); errAbs == nil {
 			dst = abs
+		}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return fmt.Errorf("invalid auth file: %w", err)
+	}
+	aliases, ok := fields["model_aliases"]
+	if !ok {
+		aliases = fields["model-aliases"]
+	}
+	if aliases != nil {
+		if _, err := config.ParseCredentialModelAliases(aliases); err != nil {
+			return err
 		}
 	}
 	auth, err := h.buildAuthFromFileData(dst, data)
@@ -613,6 +627,7 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 			auth.Runtime = existing.Runtime
 		}
 	}
+	coreauth.SetOAuthModelAliasesAttribute(auth, coreauth.ExtractModelAliases(metadata))
 	coreauth.ApplyCustomHeadersFromMetadata(auth)
 	return auth, nil
 }

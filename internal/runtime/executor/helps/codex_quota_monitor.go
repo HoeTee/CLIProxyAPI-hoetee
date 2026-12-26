@@ -117,6 +117,8 @@ type codexMonitorSnapshot struct {
 	Last           *ManagedUpstreamState `json:"last,omitempty"`
 	Candidate      *ManagedUpstreamState `json:"candidate,omitempty"`
 	CandidateSince time.Time             `json:"candidate_since,omitempty"`
+	Refreshable    bool                  `json:"refreshable,omitempty"`
+	FailureStatus  int                   `json:"failure_status,omitempty"`
 	LastError      string                `json:"last_error,omitempty"`
 	Failures       int                   `json:"failures,omitempty"`
 	NextPoll       time.Time             `json:"next_poll"`
@@ -134,8 +136,9 @@ var codexMonitors = struct {
 }{entries: map[string]*codexMonitorEntry{}}
 
 type codexQuotaReadError struct {
-	status  int
-	retryAt time.Time
+	permanent bool
+	status    int
+	retryAt   time.Time
 }
 
 func (e *codexQuotaReadError) Error() string {
@@ -223,11 +226,39 @@ func recordCodexMonitorFailure(cfg *config.Config, p config.ProviderQuotaPolicy,
 	backoff := CodexQuotaPollInterval * time.Duration(1<<min(entry.state.Failures-1, 5))
 	entry.state.NextPoll = now.Add(backoff)
 	var upstream *codexQuotaReadError
-	if errors.As(failure, &upstream) && upstream.retryAt.After(entry.state.NextPoll) {
-		entry.state.NextPoll = upstream.retryAt
+	entry.state.FailureStatus = 0
+	entry.state.Refreshable = false
+	if errors.As(failure, &upstream) {
+		entry.state.FailureStatus = upstream.status
+		entry.state.Refreshable = upstream.status == http.StatusUnauthorized && !upstream.permanent
+		if upstream.retryAt.After(entry.state.NextPoll) {
+			entry.state.NextPoll = upstream.retryAt
+		}
 	}
 	entry.state.LastError = failure.Error()
 	_ = entry.save()
+}
+
+func (e *codexMonitorEntry) resetAuthFailureState() (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	status := e.state.FailureStatus
+	// Snapshots written before failure_status stored only the diagnostic.
+	if status == 0 {
+		for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			if e.state.LastError == (&codexQuotaReadError{status: code}).Error() {
+				status = code
+			}
+		}
+	}
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return false, nil
+	}
+	e.state.Failures, e.state.FailureStatus = 0, 0
+	e.state.LastError = ""
+	e.state.Refreshable = false
+	e.state.NextPoll = time.Time{}
+	return true, e.save()
 }
 
 func sameCodexStart(a, b time.Time) bool {
@@ -283,8 +314,14 @@ func observeCodexMonitor(cfg *config.Config, p config.ProviderQuotaPolicy, state
 	entry.state.Last = &state
 	entry.state.Failures = 0
 	entry.state.LastError = ""
+	entry.state.Refreshable = false
+	entry.state.FailureStatus = 0
 	entry.state.NextPoll = state.ObservedAt.Add(CodexQuotaPollInterval)
 	return entry.save()
+}
+
+func isFloatingZeroCodexWindow(state ManagedUpstreamState, start time.Time) bool {
+	return state.Allowed && state.UsedPercent == 0 && sameCodexStart(start, state.ObservedAt)
 }
 
 func observeCodexWeeklyCycle(cfg *config.Config, p config.ProviderQuotaPolicy, journal *quotameter.Journal, entry *codexMonitorEntry, state ManagedUpstreamState, current quotameter.CodexCycle, exists bool) error {
@@ -295,6 +332,7 @@ func observeCodexWeeklyCycle(cfg *config.Config, p config.ProviderQuotaPolicy, j
 	if start.After(state.ObservedAt.Add(5*time.Second)) || !state.WeeklyReset.After(state.ObservedAt) {
 		return errors.New("Codex weekly window has not started")
 	}
+	floating := isFloatingZeroCodexWindow(state, start)
 	if !exists {
 		anchor := p.WeeklyAnchor
 		if entry.state.Last != nil && entry.state.Last.CodexNoWeeklyWindow {
@@ -307,28 +345,59 @@ func observeCodexWeeklyCycle(cfg *config.Config, p config.ProviderQuotaPolicy, j
 				return err
 			}
 		}
-		if _, err := journal.ConfirmCodexCycle(p.AccountID, p.PoolID, state.QuotaScope, start, state.WeeklyReset, state.ObservedAt, anchor); err != nil {
+		if _, err := journal.ConfirmCodexCycleWithState(p.AccountID, p.PoolID, state.QuotaScope, start, state.WeeklyReset, state.ObservedAt, anchor, floating); err != nil {
 			return err
 		}
 		entry.state.Candidate = nil
-	} else if sameCodexStart(start, current.Start) {
+		return nil
+	}
+	if sameCodexStart(start, current.Start) {
+		if current.Provisional && !floating {
+			if _, err := journal.ConfirmCodexCycleWithState(p.AccountID, p.PoolID, state.QuotaScope, start, state.WeeklyReset, state.ObservedAt, time.Time{}, false); err != nil {
+				return err
+			}
+		}
 		entry.state.Candidate = nil
-	} else if start.After(current.Start) {
-		candidate := entry.state.Candidate
-		if candidate != nil && sameCodexStart(start, candidate.WeeklyReset.Add(-7*24*time.Hour)) &&
-			state.ObservedAt.Sub(entry.state.CandidateSince) >= CodexQuotaPollInterval {
-			accepted := candidate.WeeklyReset.Add(-7 * 24 * time.Hour)
-			if _, err := journal.ConfirmCodexCycle(p.AccountID, p.PoolID, state.QuotaScope, accepted, candidate.WeeklyReset, state.ObservedAt, time.Time{}); err != nil {
+		return nil
+	}
+	if start.Before(current.Start) {
+		return errors.New("Codex upstream cycle moved backwards")
+	}
+	// After the prior 7-day cycle expires, OpenAI returns a floating "Resets in 7d 0h"
+	// window (used_percent == 0, weekly_reset == now + 7d) until the first Codex request
+	// activates and freezes the new window. Confirm a provisional cycle immediately so
+	// admission can dispatch that request instead of deadlocking on the +/-5s check.
+	if floating {
+		rolloverReady := !state.ObservedAt.Before(current.End) && !start.Before(current.End.Add(-5*time.Second))
+		if current.Provisional {
+			// Guard against a request admitted just before current.End freezing a window
+			// with used_percent == 0: wait until start >= current.End and observed > current.End + 5s.
+			rolloverReady = !state.ObservedAt.Before(current.End.Add(5*time.Second)) && !start.Before(current.End)
+		}
+		if rolloverReady {
+			if _, err := journal.ConfirmCodexCycleWithState(p.AccountID, p.PoolID, state.QuotaScope, start, state.WeeklyReset, state.ObservedAt, time.Time{}, true); err != nil {
 				return err
 			}
 			entry.state.Candidate = nil
-		} else if candidate == nil || !sameCodexStart(start, candidate.WeeklyReset.Add(-7*24*time.Hour)) {
-			copyState := state
-			entry.state.Candidate = &copyState
-			entry.state.CandidateSince = state.ObservedAt
+			return nil
 		}
-	} else {
-		return errors.New("Codex upstream cycle moved backwards")
+		if current.Provisional {
+			entry.state.Candidate = nil
+			return nil
+		}
+	}
+	candidate := entry.state.Candidate
+	if candidate != nil && sameCodexStart(start, candidate.WeeklyReset.Add(-7*24*time.Hour)) &&
+		state.ObservedAt.Sub(entry.state.CandidateSince) >= CodexQuotaPollInterval {
+		accepted := candidate.WeeklyReset.Add(-7 * 24 * time.Hour)
+		if _, err := journal.ConfirmCodexCycleWithState(p.AccountID, p.PoolID, state.QuotaScope, accepted, candidate.WeeklyReset, state.ObservedAt, time.Time{}, false); err != nil {
+			return err
+		}
+		entry.state.Candidate = nil
+	} else if candidate == nil || !sameCodexStart(start, candidate.WeeklyReset.Add(-7*24*time.Hour)) {
+		copyState := state
+		entry.state.Candidate = &copyState
+		entry.state.CandidateSince = state.ObservedAt
 	}
 	return nil
 }

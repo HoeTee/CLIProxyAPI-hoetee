@@ -345,3 +345,164 @@ func TestCodexQuotaRequestRefreshBackoffWithoutPreviousFailure(t *testing.T) {
 		t.Fatalf("missing failure did not produce useful retry diagnostics: %v", err)
 	}
 }
+
+func TestCodexMonitorUnblocksFloatingPostExpiryWindowAndAnchorsAfterFirstRequest(t *testing.T) {
+	cfg, p, _ := codexMonitorFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	oldEnd := now.Add(-5 * time.Minute)
+	oldStart := oldEnd.Add(-7 * 24 * time.Hour)
+
+	// Seed an expired anchored cycle from 7 days ago.
+	j, err := managedJournal(p.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCycle, err := j.ConfirmCodexCycle(p.AccountID, p.PoolID, "workspace", oldStart, oldEnd, oldStart.Add(time.Minute), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Poll 1: old cycle expired, OpenAI returns floating "Resets in 7d 0h" (used_percent == 0, weekly_reset == now + 7d).
+	t1 := now.Add(-40 * time.Second)
+	s := ManagedUpstreamState{
+		Provider: "codex", AccountID: p.AccountID, PoolID: p.PoolID, QuotaScope: "workspace",
+		Source: codexOAuthUsageURL, WeeklyWindowSeconds: 604800,
+		WeeklyReset: t1.Add(7 * 24 * time.Hour), ObservedAt: t1, Allowed: true, UsedPercent: 0, WeeklyUsedPercent: "0",
+	}
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatalf("post-expiry floating poll 1 failed: %v", err)
+	}
+	prov, ok := j.CodexCycle(p.AccountID, p.PoolID)
+	if !ok || !prov.Provisional || prov.ID == oldCycle.ID || !prov.Start.Equal(t1) {
+		t.Fatalf("expected immediate provisional cycle after expiry, got %+v ok=%v", prov, ok)
+	}
+	seqAfterProv := j.Sequence()
+
+	// Poll 2 (+10s): still idle, OpenAI slides weekly_reset forward by +10s. Must not deadlock or churn ledger.
+	t2 := t1.Add(10 * time.Second)
+	s.ObservedAt, s.WeeklyReset = t2, t2.Add(7*24*time.Hour)
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatalf("idle floating poll 2 failed: %v", err)
+	}
+	if j.Sequence() != seqAfterProv {
+		t.Fatalf("idle floating poll churned ledger: seq=%d want=%d", j.Sequence(), seqAfterProv)
+	}
+
+	// First Codex request activates and freezes OpenAI's real window at tActivate.
+	tActivate := t2.Add(5 * time.Second)
+	fixedReset := tActivate.Add(7 * 24 * time.Hour)
+	s.ObservedAt, s.WeeklyReset, s.UsedPercent, s.WeeklyUsedPercent = tActivate.Add(2*time.Second), fixedReset, 1, "1"
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatalf("first fixed poll failed: %v", err)
+	}
+	stillProv, _ := j.CodexCycle(p.AccountID, p.PoolID)
+	if !stillProv.Provisional {
+		t.Fatal("single observation anchored provisional cycle before 10s confirmation")
+	}
+
+	// +10s later, same fixed weekly_reset confirms and anchors in place while preserving prov.ID.
+	s.ObservedAt = tActivate.Add(13 * time.Second)
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatalf("confirming fixed poll failed: %v", err)
+	}
+	anchored, _ := j.CodexCycle(p.AccountID, p.PoolID)
+	if anchored.Provisional || anchored.ID != prov.ID || !anchored.Start.Equal(tActivate) || !anchored.End.Equal(fixedReset) {
+		t.Fatalf("anchored cycle mismatch: got %+v, want ID=%s Start=%s End=%s Provisional=false", anchored, prov.ID, tActivate, fixedReset)
+	}
+}
+
+func TestCodexMonitorProvisionalNearBoundaryAnchorsInsteadOfMintingNewID(t *testing.T) {
+	cfg, p, _ := codexMonitorFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	provEnd := now.Add(-30 * time.Second)
+	provStart := provEnd.Add(-7 * 24 * time.Hour)
+
+	j, err := managedJournal(p.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov, err := j.ConfirmCodexCycleWithState(p.AccountID, p.PoolID, "workspace", provStart, provEnd, provStart, time.Time{}, true)
+	if err != nil || !prov.Provisional {
+		t.Fatalf("seed provisional = %+v err=%v", prov, err)
+	}
+
+	// Request admitted 2s before provEnd freezes start=provEnd-2s while used_percent is still 0.
+	// Poll at provEnd+1s looks floating (|start - obs| = 3s <= 5s) and must NOT mint a new provisional ID.
+	reqAt := provEnd.Add(-2 * time.Second)
+	s := ManagedUpstreamState{
+		Provider: "codex", AccountID: p.AccountID, PoolID: p.PoolID, QuotaScope: "workspace",
+		Source: codexOAuthUsageURL, WeeklyWindowSeconds: 604800,
+		WeeklyReset: reqAt.Add(7 * 24 * time.Hour), ObservedAt: provEnd.Add(time.Second), Allowed: true, UsedPercent: 0, WeeklyUsedPercent: "0",
+	}
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatal(err)
+	}
+	afterNear, _ := j.CodexCycle(p.AccountID, p.PoolID)
+	if afterNear.ID != prov.ID || !afterNear.Provisional {
+		t.Fatalf("near-boundary poll prematurely rolled provisional cycle: %+v", afterNear)
+	}
+
+	// Next two polls (10s apart) see the frozen start=reqAt (>5s behind ObservedAt) and anchor in place with prov.ID.
+	s.ObservedAt = provEnd.Add(11 * time.Second)
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatal(err)
+	}
+	s.ObservedAt = provEnd.Add(22 * time.Second)
+	if err := observeCodexMonitor(cfg, p, s); err != nil {
+		t.Fatal(err)
+	}
+	anchored, _ := j.CodexCycle(p.AccountID, p.PoolID)
+	if anchored.Provisional || anchored.ID != prov.ID || !anchored.Start.Equal(reqAt) {
+		t.Fatalf("near-boundary fixed window did not anchor in place: %+v want ID=%s Start=%s", anchored, prov.ID, reqAt)
+	}
+}
+
+func TestCodexRotationOnlyClearsAuthenticationBackoff(t *testing.T) {
+	for _, status := range []int{401, 403, 429, 500} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			cfg, p, _ := codexMonitorFixture(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			retry := now.Add(time.Hour)
+			a := &coreauth.Auth{ID: p.AccountID, Provider: "codex", Metadata: map[string]any{"access_token": "fresh"}}
+			recordCodexMonitorFailure(cfg, p, &codexQuotaReadError{status: status, retryAt: retry}, now)
+			ObserveManagedUpstreamFailure(cfg, "codex", a, status, now)
+			defer InvalidateManagedUpstreamState("codex", p.AccountID, p.PoolID)
+			entry, err := codexMonitorFor(cfg, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := a.Clone()
+			other.ID = "another-account"
+			NotifyManagedCredentialRotated(cfg, other)
+			if entry.state.Failures != 1 {
+				t.Fatal("unrelated credential cleared backoff")
+			}
+			NotifyManagedCredentialRotated(cfg, a)
+			var saved codexMonitorSnapshot
+			data, err := os.ReadFile(entry.path)
+			if err != nil || json.Unmarshal(data, &saved) != nil {
+				t.Fatal("missing persisted monitor")
+			}
+			managedMeters.Lock()
+			_, cached := managedMeters.states["codex:"+p.AccountID+":"+p.PoolID]
+			managedMeters.Unlock()
+			if status == 401 || status == 403 {
+				if !saved.NextPoll.IsZero() || saved.Failures != 0 || saved.LastError != "" || cached {
+					t.Fatal("authentication failure retained")
+				}
+			} else if !saved.NextPoll.Equal(retry) || saved.Failures != 1 || status == 429 && !cached {
+				t.Fatal("non-authentication backoff changed")
+			}
+		})
+	}
+}
+
+func TestManagedQuotaRefreshable401Classification(t *testing.T) {
+	for _, failure := range []*codexQuotaReadError{{status: 401}, {status: 401, permanent: true}, {status: 403}, {status: 429}} {
+		var marker RefreshableOAuthRejection
+		err := managedUpstreamVerificationError("codex", failure)
+		if errors.As(err, &marker) != (failure.status == 401 && !failure.permanent) {
+			t.Fatalf("unexpected classification of %+v: %v", failure, err)
+		}
+	}
+}

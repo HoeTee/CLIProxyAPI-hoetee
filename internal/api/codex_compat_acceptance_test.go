@@ -29,6 +29,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 	"github.com/tidwall/gjson"
 )
@@ -53,7 +54,11 @@ type acceptanceTransport struct {
 	generations  []acceptanceRequest
 	planIdentity http.RoundTripper
 	retry        bool
+	history      chan coreusage.HistoryResult
 }
+
+func (f *acceptanceTransport) RecordRequest(result coreusage.HistoryResult)   { f.history <- result }
+func (*acceptanceTransport) RecordTokens(string, time.Time, coreusage.Record) {}
 
 func (f *acceptanceTransport) RoundTripperFor(*coreauth.Auth) http.RoundTripper { return f }
 
@@ -178,7 +183,7 @@ func acceptancePlanCredential(t *testing.T, transport *acceptanceTransport, acco
 	}}
 }
 
-func acceptanceGateway(t *testing.T, official, oauth bool) (*httptest.Server, *acceptanceTransport, string) {
+func acceptanceGateway(t *testing.T, official, oauth bool, rename ...string) (*httptest.Server, *acceptanceTransport, string) {
 	t.Helper()
 	dir := t.TempDir()
 	ledger := filepath.Join(dir, "credits.ndjson")
@@ -204,7 +209,13 @@ func acceptanceGateway(t *testing.T, official, oauth bool) (*httptest.Server, *a
 			Metadata:   map[string]any{"access_token": acceptanceOAuthToken, "account_id": "fixture-workspace"},
 			Attributes: map[string]string{"quota_account_id": account, "header:X-Real-IP": "192.0.2.11", "header:X-Copied-Origin": "$X-Forwarded-For"},
 		}
-		registerCodexResponsesFixture(t, ctx, cfg, manager, credential, acceptanceModel)
+		publicID := acceptanceModel
+		if len(rename) > 0 {
+			credential.Prefix = "team"
+			coreauth.SetOAuthModelAliasesAttribute(credential, []config.OAuthModelAlias{{Name: acceptanceModel, Alias: rename[0]}})
+			publicID = config.PublicModelName(credential.Prefix, rename[0])
+		}
+		registerCodexResponsesFixture(t, ctx, cfg, manager, credential, publicID)
 		manager.RefreshSchedulerEntry(credential.ID)
 	}
 	if official {
@@ -229,7 +240,12 @@ func acceptanceGateway(t *testing.T, official, oauth bool) (*httptest.Server, *a
 		manager.RefreshSchedulerEntry(credential.ID)
 		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(credential.ID) })
 	}
-	gateway := httptest.NewServer(NewServer(cfg, manager, sdkaccess.NewManager(), filepath.Join(dir, "config.yaml")).Handler())
+	server := NewServer(cfg, manager, sdkaccess.NewManager(), filepath.Join(dir, "config.yaml"))
+	if len(rename) > 0 {
+		transport.history = make(chan coreusage.HistoryResult, 1)
+		server.handlers.SetUsageHistoryRecorder(transport)
+	}
+	gateway := httptest.NewServer(server.Handler())
 	t.Cleanup(gateway.Close)
 	return gateway, transport, ledger
 }
@@ -498,6 +514,35 @@ func TestManagedCodexCompatibilityRetryRechecksSelectedRoute(t *testing.T) {
 			}
 			if reserved != want {
 				t.Errorf("retry wrote %d reservation records, want %d", reserved, want)
+			}
+		})
+	}
+}
+
+func TestManagedCodexAliasHTTP(t *testing.T) {
+	for _, tc := range []struct{ path, body string }{
+		{acceptanceChat, `{"model":"team-writer(high)","messages":[{"role":"user","content":"fixture request"}]}`},
+		{acceptanceResponses, `{"model":"team-writer(high)","stream":true,"store":false,"input":[{"role":"user","content":"fixture request"}]}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			gateway, transport, ledger := acceptanceGateway(t, false, true, "writer")
+			status, _, reply := acceptancePost(t, gateway, tc.path, tc.body, "")
+			if status != 200 || !strings.Contains(reply, "team-writer") || strings.Contains(reply, acceptanceModel) {
+				t.Fatalf("status %d response %s", status, reply)
+			}
+			sent := transport.capture()
+			if len(sent) != 1 || gjson.Get(sent[0].body, "model").String() != acceptanceModel || gjson.Get(sent[0].body, "reasoning.effort").String() != "high" {
+				t.Fatalf("wrong request %+v", sent)
+			}
+			assertAcceptanceBilling(t, acceptanceLedger(t, ledger), false)
+			registry.GetGlobalRegistry().RegisterClient("a-acceptance-oauth", "codex", []*registry.ModelInfo{{ID: "team-editor", MetadataModelID: acceptanceModel}})
+			select {
+			case result := <-transport.history:
+				if result.Model != "team-writer(high)" {
+					t.Fatalf("history lost the requested ID: %q", result.Model)
+				}
+			default:
+				t.Fatal("history missing")
 			}
 		})
 	}

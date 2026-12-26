@@ -312,3 +312,155 @@ func TestCumulativeRevisionsIncrementalCoverageAndReplay(t *testing.T) {
 		t.Fatal("replay lost corrected target")
 	}
 }
+
+func TestResolveUpstreamCycleAnchorAdvancesOnResetAndRejectsInvalid(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bindings")
+	j, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	reset0 := t0.Add(7 * 24 * time.Hour)
+	observed0 := t0.Add(time.Hour)
+
+	// Initial bootstrap matches reported reset within tolerance.
+	first, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, reset0.Add(2*time.Second), observed0)
+	if err != nil || !first.Equal(t0) {
+		t.Fatalf("initial bootstrap anchor mismatch: got=%s err=%v", first, err)
+	}
+
+	// Minor jitter (up to 60s) keeps the original anchor without forgiving in-cycle usage.
+	for _, tc := range []struct {
+		reported time.Time
+		observed time.Time
+	}{
+		{reset0.Add(3 * time.Second), observed0.Add(time.Minute)},
+		{reset0.Add(15 * time.Second), observed0.Add(2 * time.Minute)},
+		{reset0.Add(-15 * time.Second), observed0.Add(3 * time.Minute)},
+	} {
+		got, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, tc.reported, tc.observed)
+		if err != nil || !got.Equal(first) {
+			t.Fatalf("minor jitter changed phase: got=%s err=%v", got, err)
+		}
+	}
+
+	// Manual reset BEFORE an un-observed natural rollover (Day 6 12:00), observed AFTER Day 7 00:00,
+	// must advance cleanly instead of bricking on a speculative rollover that never occurred upstream.
+	preRolloverReset := t0.Add(6*24*time.Hour + 12*time.Hour)
+	afterOldBoundary := reset0.Add(5 * time.Minute)
+	advancedPreRollover, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, preRolloverReset.Add(7*24*time.Hour), afterOldBoundary)
+	if err != nil || !advancedPreRollover.Equal(preRolloverReset) {
+		t.Fatalf("manual reset before un-observed rollover failed: got=%s want=%s err=%v", advancedPreRollover, preRolloverReset, err)
+	}
+
+	// Once a natural 7-day rollover IS observed, persisted active boundary advances so backwards jumps are rejected.
+	naturalNextStart := preRolloverReset.Add(7 * 24 * time.Hour)
+	observedAfterNatural := naturalNextStart.Add(2 * time.Minute)
+	gotNatural, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, naturalNextStart.Add(7*24*time.Hour+3*time.Second), observedAfterNatural)
+	if err != nil || !gotNatural.Equal(naturalNextStart) {
+		t.Fatalf("observed natural rollover did not advance active boundary: got=%s want=%s err=%v", gotNatural, naturalNextStart, err)
+	}
+
+	// Backwards shift, expired reset, and future >7d reset are rejected.
+	if _, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, naturalNextStart.Add(-time.Hour).Add(7*24*time.Hour), observedAfterNatural.Add(time.Minute)); err == nil {
+		t.Fatal("backwards upstream cycle shift was accepted")
+	}
+	if _, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, observedAfterNatural, observedAfterNatural); err == nil {
+		t.Fatal("expired upstream reset was accepted")
+	}
+	if _, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, observedAfterNatural.Add(7*24*time.Hour+10*time.Second), observedAfterNatural); err == nil {
+		t.Fatal("out-of-window future reset was accepted")
+	}
+
+	// Manual upstream reset strictly forward with positive clock skew (<= 5s ahead of observed)
+	// clamps to observed (whole seconds), and subsequent small upward jitter (e.g. +10s) stays in the same cycle.
+	skewStart := naturalNextStart.Add(2 * time.Hour)
+	skewObserved := skewStart.Add(-4500 * time.Millisecond)
+	clamped, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, skewStart.Add(7*24*time.Hour), skewObserved)
+	wantClamped := skewObserved.UTC().Truncate(time.Second)
+	if err != nil || !clamped.Equal(wantClamped) {
+		t.Fatalf("clock-skewed reset did not clamp to observed second: got=%s want=%s err=%v", clamped, wantClamped, err)
+	}
+	if start := CycleStart(clamped, skewObserved); !start.Equal(wantClamped) {
+		t.Fatalf("CycleStart stepped backwards on clamped anchor: got=%s want=%s", start, wantClamped)
+	}
+	afterJitter, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, skewStart.Add(7*24*time.Hour+10*time.Second), skewObserved.Add(time.Minute))
+	if err != nil || !afterJitter.Equal(clamped) {
+		t.Fatalf("post-clamp upward jitter spuriously reset cycle: got=%s want=%s err=%v", afterJitter, clamped, err)
+	}
+
+	// First-time binding must not let a future skewed bootstrap overwrite the clamped anchor.
+	futureBoot := skewStart.Add(3 * time.Second)
+	fresh, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account-fresh", "pool", futureBoot, futureBoot.Add(7*24*time.Hour), skewStart)
+	if err != nil || !fresh.Equal(skewStart) {
+		t.Fatalf("future bootstrap overwrote clamped anchor: got=%s want=%s err=%v", fresh, skewStart, err)
+	}
+
+	// Reopening the binding journal preserves the latest reset phase.
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	got, err := j.ResolveUpstreamCycleAnchor("glm-coding-plan", "account", "pool", t0, skewStart.Add(7*24*time.Hour), skewObserved.Add(2*time.Minute))
+	if err != nil || !got.Equal(clamped) {
+		t.Fatalf("reopened binding journal lost latest reset phase: got=%s want=%s err=%v", got, clamped, err)
+	}
+}
+
+func TestFiveHourWindowAlignsToNewWeeklyCycleWhileKeepingPendingReserves(t *testing.T) {
+	oldStart := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	preResetAt := time.Date(2026, 12, 11, 6, 30, 0, 0, time.UTC)
+	resetAt := time.Date(2026, 12, 11, 6, 45, 51, 0, time.UTC)
+
+	j, err := Open(filepath.Join(t.TempDir(), "ledger.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+
+	// Settle a 7.2-point charge and leave a 1-point pending reservation right before reset (within 5h).
+	p := testPolicy(t, preResetAt)
+	p.CycleStart = oldStart
+	p.FiveHour = amount(t, "10")
+	p.ClientFiveHour = amount(t, "10")
+	p.Weekly = amount(t, "20")
+	p.ClientWeekly = amount(t, "20")
+
+	admit(t, j, "old-settled", p, preResetAt)
+	// glm-5.3 output 1000 tokens = 2.4 points; 3000 output tokens = 7.2 points.
+	if err := j.Settle("old-settled", Usage{
+		Input: count(0), Cached: count(0), Output: count(3000),
+		ToolsComplete: true, Complete: true, Model: "glm-5.3", Mode: "cumulative", EventID: "old-settled:usage", Revision: 1,
+	}, preResetAt); err != nil {
+		t.Fatal(err)
+	}
+	admit(t, j, "old-pending", p, preResetAt)
+	if err := j.Pending("old-pending", "upstream attempt ended without complete billable usage", preResetAt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before reset (old cycle), 7.2 settled + 1 pending = 8.2 used; reserving 2 fails 5h limit (10).
+	pBefore := p
+	pBefore.Reserve = amount(t, "2")
+	if err := j.Admit(AttemptSnapshot{AttemptID: "before-reset", ExecutionID: "e", ClientID: "client", Policy: pBefore}, preResetAt.Add(time.Minute)); err == nil {
+		t.Fatal("expected pre-reset 5h limit rejection")
+	}
+
+	// After upstream reset (new CycleID), settled old charge (7.2) is excluded from 5h window,
+	// while unresolved pending reserve (1) still counts: 9 fits in 10, 9.5 does not.
+	pAfter := p
+	pAfter.CycleStart = resetAt
+	pAfter.Rates.DispatchAt = resetAt.Add(time.Minute)
+	pAfter.Reserve = amount(t, "9.5")
+	if err := j.Admit(AttemptSnapshot{AttemptID: "after-reset-too-large", ExecutionID: "e", ClientID: "client", Policy: pAfter}, resetAt.Add(time.Minute)); err == nil {
+		t.Fatal("pending reserve from previous cycle was forgotten in new 5h window")
+	}
+	pAfter.Reserve = amount(t, "9")
+	if err := j.Admit(AttemptSnapshot{AttemptID: "after-reset-ok", ExecutionID: "e", ClientID: "client", Policy: pAfter}, resetAt.Add(time.Minute)); err != nil {
+		t.Fatalf("settled charge from previous cycle blocked new 5h window after reset: %v", err)
+	}
+}

@@ -99,6 +99,7 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 	credential := &coreauth.Auth{ID: authID, Provider: "codex", Prefix: status.ModelPrefix, Status: coreauth.StatusActive, Label: label, CreatedAt: time.Now().UTC(), Runtime: session,
 		Attributes: map[string]string{"connection_type": codex.PlanConnectionType, "quota_account_id": status.Subject, "base_url": codex.PlanResource, "plan_store_dir": filepath.Clean(filepath.Join(cfg.AuthDir, "codex-plan-v1")), coreauth.AttributeAuthKind: coreauth.AuthKindOAuth},
 		Metadata:   map[string]any{"type": codex.PlanConnectionType, "provider_name": status.ProviderName, "provider_id": coreauth.NewOAuthProviderID("codex", authID)}}
+	coreauth.SetOAuthModelAliasesAttribute(credential, status.ModelAliases)
 	if status.PlanType != "" {
 		credential.Attributes["plan_type"] = status.PlanType
 	}
@@ -109,6 +110,7 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 	sameAccount := previousAuth != nil && previousAuth.Attributes["quota_account_id"] == status.Subject && previousAuth.Attributes["plan_store_dir"] == credential.Attributes["plan_store_dir"]
 	if sameAccount {
 		credential.CreatedAt = previousAuth.CreatedAt
+		credential.ModelStates = previousAuth.ModelStates
 	}
 	if !sameAccount {
 		previousModels = nil
@@ -117,7 +119,7 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 	var catalog []codex.CatalogModel
 	var refreshErr error
 	registered := previousModels
-	if !sameAccount || previousAuth.Prefix == credential.Prefix && previousAuth.Label == credential.Label || len(previousModels) == 0 {
+	if !sameAccount || previousAuth.Prefix == credential.Prefix && previousAuth.Label == credential.Label && previousAuth.Attributes["model_aliases"] == credential.Attributes["model_aliases"] || len(previousModels) == 0 {
 		client := helps.WithoutRedirects(helps.NewProxyAwareHTTPClient(ctx, cfg, credential, 0))
 		var source []codex.PlanModel
 		source, refreshErr = session.Models(ctx, client)
@@ -137,14 +139,18 @@ func (s *Service) publishPlanConnection(ctx context.Context, service *codex.Plan
 	if len(registered) == 0 {
 		return errors.New("official Plan account model catalog is unavailable")
 	}
-	s.registerResolvedModelsForAuth(credential, "codex", applyModelPrefixes(registered, credential.Prefix, false))
+	published := codexPublicModels(cfg, credential, registered)
+	if len(published) == 0 {
+		return errors.New("duplicate Plan public model")
+	}
+	s.registerResolvedModelsForAuth(credential, "codex", published)
 	if err = registry.GetGlobalRegistry().ClientRegistrationError(authID); err != nil {
 		return err
 	}
 	s.ensureExecutorsForAuthWithContext(ctx, credential, false)
 	if _, err = s.coreManager.Register(coreauth.WithSkipPersist(ctx), credential); err != nil {
 		if sameAccount && len(previousModels) > 0 {
-			s.registerResolvedModelsForAuth(previousAuth, "codex", applyModelPrefixes(previousModels, previousAuth.Prefix, false))
+			s.registerResolvedModelsForAuth(previousAuth, "codex", codexPublicModels(cfg, previousAuth, previousModels))
 		} else {
 			GlobalModelRegistry().UnregisterClient(authID)
 		}
@@ -206,7 +212,7 @@ func (s *Service) retainVerifiedPlanModels(a *coreauth.Auth) bool {
 	if len(models) == 0 {
 		GlobalModelRegistry().UnregisterClient(a.ID)
 	} else {
-		s.registerResolvedModelsForAuth(a, "codex", applyModelPrefixes(models, a.Prefix, false))
+		s.registerResolvedModelsForAuth(a, "codex", codexPublicModels(cfg, a, models))
 	}
 	return true
 }

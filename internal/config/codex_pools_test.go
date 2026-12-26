@@ -192,9 +192,25 @@ func TestCodexPoolCanBeNamedBeforeItsBudgetIsConfigured(t *testing.T) {
 	p.Enabled = true
 	p.WeeklyCredits = quotameter.Amount(10 * quotameter.Scale)
 	p.Reservation = quotameter.Amount(quotameter.Scale)
+	if err := cfg.SetCodexPools(map[string]CodexQuotaPool{"codex-pool-business": p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateClients(); err != nil {
+		t.Fatalf("omitted stop-used-percent must be valid: %v", err)
+	}
 	p.AccountProtection.StopUsedPercent = 90
 	if err := cfg.SetCodexPools(map[string]CodexQuotaPool{"codex-pool-business": p}); err != nil {
 		t.Fatal(err)
+	}
+	if err := cfg.ValidateClients(); err != nil {
+		t.Fatalf("legacy stop-used-percent=90 must remain valid: %v", err)
+	}
+	p.AccountProtection.StopUsedPercent = 101
+	if err := cfg.SetCodexPools(map[string]CodexQuotaPool{"codex-pool-business": p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ValidateClients(); err == nil {
+		t.Fatal("out-of-range stop-used-percent should be rejected")
 	}
 	instance := cfg.Plugins.Configs["codex-key-quota"]
 	if instance.Enabled == nil || !*instance.Enabled {

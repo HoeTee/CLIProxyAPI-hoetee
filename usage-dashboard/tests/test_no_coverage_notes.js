@@ -44,7 +44,7 @@ check("official page has no completeness notes, coverage rows, or leftover empty
   assert.ok(html.indexOf("help-recorded") === -1);
   assert.ok(html.indexOf('status-lab">记录') === -1);
   assert.ok((html.match(/class="help-row"/g) || []).length === 5);
-  assert.ok(html.indexOf("repeat(5, 1.5em)") !== -1);
+  assert.ok(html.indexOf("repeat(5, minmax(1.5em, auto))") !== -1);
   assert.ok(html.indexOf("repeat(7, 1.5em)") === -1);
   assert.ok(html.indexOf("calc(7 * 1.5em)") === -1);
   assert.ok(html.indexOf("fillSlot(\"coverage\"") === -1);

@@ -1,5 +1,5 @@
 consoleRegisterRows({
-  "users.import": ["Import Excel", "导入 Excel", "匯入 Excel", "Импорт Excel"],
+  "users.import": ["Bulk import from Excel", "Excel 批量导入", "Excel 批次匯入", "Массовый импорт из Excel"],
   "users.importTemplate": ["Download template", "下载模板", "下載範本", "Скачать шаблон"],
   "users.importHelp": ["Upload .xlsx or UTF-8 .csv. Use the first sheet and include an id column. Optional columns are display_name, tenant_id, and note.", "上传 .xlsx 或 UTF-8 .csv。读取第一个工作表，必须有 id（用户 ID）列。可填写 display_name（用户名）、tenant_id（租户 ID）和 note（备注）。", "上傳 .xlsx 或 UTF-8 .csv。讀取第一個工作表，必須有 id 欄。可填寫 display_name、tenant_id 和 note。", "Загрузите .xlsx или UTF-8 .csv. Первый лист должен содержать id. Необязательные столбцы: display_name, tenant_id, note."],
   "users.importFile": ["User spreadsheet", "用户表格", "使用者試算表", "Таблица пользователей"],
@@ -118,15 +118,17 @@ function clientImportRows(rows, tenant, clients, tenants) {
   const tenantIDs = new Set(["default", ...tenants.map(row => row.id)]);
   const result = [];
   for (const [index, values] of rows.entries()) {
-    if (!values.some(value => value?.trim())) continue;
+    const controlField = columns.find((key, column) => key && /[\u0000-\u001f\u007f-\u009f]/.test(values[column] ?? ""));
+    if (!controlField && !values.some(value => value?.trim())) continue;
     const payload = {id: "", display_name: "", tenant_id: tenant, note: ""};
     columns.forEach((key, column) => { if (key && values[column]?.trim()) payload[key] = values[column].trim(); });
     let error = "";
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(payload.id) || !tenantIDs.has(payload.tenant_id) ||
+    if (controlField) error = "users.importControl";
+    else if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(payload.id) || !tenantIDs.has(payload.tenant_id) ||
       [...payload.display_name].length > 80 || [...payload.note].length > 500) error = "users.importRowInvalid";
     else if (existing.has(payload.id)) error = "users.importDuplicate";
     existing.add(payload.id);
-    result.push({line: values.line || index + 2, payload, error});
+    result.push({line: values.line || index + 2, payload, error, controlField});
   }
   if (!result.length) throw new Error("workbook has no users");
   return result;
@@ -147,13 +149,25 @@ async function createImportedClients(rows, revision, post) {
   return {issued};
 }
 
-function PanelClientImport({clients, tenants, defaultTenant, revision, disabled, refresh, busy, onBusy, result, onResult, close}) {
+function PanelClientImport({clients, tenants, defaultTenant, activeTenant, tenantNames, revision, disabled, refresh, busy, withWrite, removeUsers, result, onResult, error}) {
   const {createElement: create} = y;
   const [rows, setRows] = y.useState(null);
   const [tenant, setTenant] = y.useState(defaultTenant || "default");
   const [reading, setReading] = y.useState(false);
   const [badFile, setBadFile] = y.useState(false);
-  const lock = y.useRef(false);
+  const [search, setSearch] = y.useState("");
+  const [page, setPage] = y.useState(0);
+  const [checked, setChecked] = y.useState(() => new Set());
+  const [scope, setScope] = y.useState(activeTenant || "all");
+  const matches = clients.filter(row => (scope === "all" || (row.tenant_id || "default") === scope) &&
+    [row.id, row.display_name].join(" ").toLowerCase().includes(search.toLowerCase()));
+  const selected = matches.filter(row => checked.has(row.id));
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 20) - 1));
+  const cannotRemove = busy || disabled || !revision;
+  y.useEffect(() => {
+    if (selected.length !== checked.size) setChecked(new Set(selected.map(row => row.id)));
+  }, [clients, checked, search, scope]);
+  const created = result?.createdCount > 0;
   let preview;
   if (rows) {
     try { preview = clientImportRows([...rows], tenant, clients, tenants); }
@@ -162,6 +176,7 @@ function PanelClientImport({clients, tenants, defaultTenant, revision, disabled,
   const invalid = preview?.filter(row => row.error) ?? [];
   async function read(event) {
     const file = event.target.files?.[0];
+    onResult(null);
     setRows(null); setBadFile(false);
     if (!file) return;
     setReading(true);
@@ -175,21 +190,21 @@ function PanelClientImport({clients, tenants, defaultTenant, revision, disabled,
   }
   async function save(event) {
     event.preventDefault();
-    if (!preview?.length || invalid.length || lock.current || disabled || busy || !revision || result) return;
-    lock.current = true; onBusy(true);
-    try {
+    if (!preview?.length || invalid.length || reading || disabled || busy || !revision || created) return;
+    return withWrite(async () => {
+      onResult(null);
       const outcome = await createImportedClients(preview, revision, (path, body) => op.post(path, body));
       onResult({...outcome, createdCount: outcome.issued.length});
       await refresh();
-    } finally { lock.current = false; onBusy(false); }
+    });
   }
   const keys = result?.issued.length ? [
     [consoleText("users.displayName"), consoleText("users.clientID"), "API Key"],
     ...result.issued.map(({displayName, id, key}) => [displayName, id, key])
   ].map(row => row.join("\t")).join("\n") : "";
   const template = "data:text/csv;charset=utf-8,%EF%BB%BF" + encodeURIComponent("id,display_name,tenant_id,note\r\n");
-  return create("div", {className: "console-client-import"}, create(PanelSection, {title: consoleText("users.import")},
-    !result && create("form", {onSubmit: save}, create("fieldset", {disabled: disabled || busy || reading},
+  return create("div", {className: "console-client-import"},
+    !created && create("form", {onSubmit: save}, create("fieldset", {disabled: disabled || busy || reading},
       create("p", {className: "console-help"}, consoleText("users.importHelp")),
       create("a", {href: template, download: "users-template.csv"}, consoleText("users.importTemplate")),
       create("label", {className: "console-field"}, consoleText("users.importDefaultTenant"),
@@ -199,7 +214,7 @@ function PanelClientImport({clients, tenants, defaultTenant, revision, disabled,
         create("input", {type: "file", accept: ".xlsx,.csv", onChange: read})),
       (badFile || rows && !preview) && create(PanelNote, {error: true}, consoleText("users.importBadFile")),
       invalid.length > 0 && create("ul", {role: "alert"}, invalid.slice(0, 20).map(row => create("li", {key: row.line},
-        consoleText("users.importRow", {row: row.line, id: row.payload.id}), " · ", consoleText(row.error)))),
+        consoleText("users.importRow", {row: row.line, id: row.payload.id}), " · ", consoleText(row.error, {field: row.controlField})))),
       preview && create("button", {className: "console-primary", type: "submit", disabled: invalid.length > 0 || !revision},
         consoleText("users.importStart", {count: preview.length})))),
     result && create(PanelNote, {error: Boolean(result.stopped)}, result.stopped ? consoleText("users.importStopped", {
@@ -209,5 +224,30 @@ function PanelClientImport({clients, tenants, defaultTenant, revision, disabled,
     keys && create("label", {className: "console-field"}, consoleText("users.importKeys"),
       create("textarea", {className: "input", readOnly: true, rows: Math.min(result.issued.length + 1, 12), value: keys,
         spellCheck: false, onFocus: event => event.target.select()})),
-    create("button", {type: "button", className: "console-button", disabled: busy, onClick: close}, consoleText(result ? "users.closeKey" : "users.cancel"))));
+    error && create(PanelNote, {error: true}, error),
+    create("section", {className: "console-editor-section console-import-users", "aria-label": consoleText("users.manageExisting")},
+      create("h3", null, consoleText("users.manageExisting")),
+      create("label", {className: "console-field"}, consoleText("users.tenant"),
+        create("select", {className: "input", value: scope, disabled: busy, "aria-label": consoleText("users.currentTenant"),
+          onChange: event => {setScope(event.target.value); setPage(0); setChecked(new Set());}},
+          create("option", {value: "all"}, consoleText("users.allTenants")),
+          tenants.map(row => create("option", {key: row.id, value: row.id}, row.name)))),
+      create("label", {className: "console-field"}, consoleText("users.search"),
+        create("input", {type: "search", className: "input", value: search, disabled: busy,
+          onChange: event => {setSearch(event.target.value); setPage(0); setChecked(new Set());}})),
+      create("div", {className: "console-toolbar"},
+        selectionCount(selected.length, matches.length),
+        selectionToggle(matches, checked, setChecked, () => setChecked(new Set()), cannotRemove),
+        selected.length > 0 && create("button", {type: "button", className: "console-button console-danger",
+          disabled: cannotRemove, onClick: () => removeUsers(selected)}, consoleText("users.bulkRemove", {count: selected.length}))),
+      !matches.length && create(PanelNote, null, consoleText("users.noMatch")),
+      create("ul", null, matches.slice(currentPage * 20, currentPage * 20 + 20).map(row =>
+        create("li", {key: row.id},
+          create("label", null, create("input", {type: "checkbox", disabled: cannotRemove, checked: checked.has(row.id),
+            onChange: event => toggleSelectedID(setChecked, row.id, event.target.checked)}),
+          row.display_name ? row.display_name + " (" + row.id + ")" : row.id,
+          " · ", tenantNames.get(row.tenant_id || "default") || row.tenant_name || row.tenant_id || consoleText("users.defaultTenant")),
+          create("button", {type: "button", className: "console-button console-danger", disabled: cannotRemove,
+            "aria-label": consoleText("users.removeNamed", {user: row.id}), onClick: () => removeUsers([row])}, consoleText("users.remove"))))),
+      create(ConsolePagination, {page: currentPage, total: matches.length, onChange: setPage})));
 }

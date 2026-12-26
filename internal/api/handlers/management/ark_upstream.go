@@ -39,18 +39,18 @@ func (h *Handler) SetArkUsageReader(reader arkUsageReader) {
 	h.mu.Unlock()
 }
 
-func (h *Handler) readArkMonthlyUsage(ctx context.Context, accountID string, now time.Time) *usagehistory.ArkAccountMonthlyUsage {
+func (h *Handler) readArkMonthlyUsage(ctx context.Context, accountID string, now time.Time, status gin.H) {
 	h.mu.Lock()
 	reader := h.arkUsageReader
 	h.mu.Unlock()
-	if reader == nil || accountID == "" {
-		return nil
+	if reader != nil && accountID != "" {
+		summary, err := reader.ArkMonthlyUsage(ctx, accountID, now)
+		if err == nil {
+			status["monthly_usage"] = summary
+			return
+		}
 	}
-	summary, err := reader.ArkMonthlyUsage(ctx, accountID, now)
-	if err != nil {
-		return nil
-	}
-	return &summary
+	status["monthly_usage_unavailable"] = true
 }
 
 func isArkProtocol(protocol string) bool {
@@ -164,9 +164,7 @@ func (h *Handler) arkStatus(c *gin.Context, cfg *config.Config, entry *config.Op
 		"allocations": entry.ArkPlan.Allocations, "latest_refresh": latest, "disabled": entry.Disabled,
 		"unknown_quota":                     entry.ArkPlan.EffectiveUnknownQuota(),
 		"management_credentials_configured": entry.ArkPlan.HasManagementCredentials()}
-	if monthly := h.readArkMonthlyUsage(c.Request.Context(), entry.ArkPlan.AccountID, now); monthly != nil {
-		status["monthly_usage"] = monthly
-	}
+	h.readArkMonthlyUsage(c.Request.Context(), entry.ArkPlan.AccountID, now, status)
 	if refresh != nil {
 		status["refresh"] = refresh
 	}

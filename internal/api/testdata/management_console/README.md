@@ -18,6 +18,32 @@ The preview runs on `http://127.0.0.1:18321/management.html`. The script uses br
 
 Use a new fixture directory for each clean run. Stop the preview with the same Compose project and file and the `stop` command.
 
+## Compare the board with Usage History
+
+Run this separate check against a fresh local fixture populated by `TestTenantBrowserAcceptanceServer`. It uses synthetic users and an isolated SQLite history. The board and gateway listen on loopback. The script checks the selected tenant, the copied cutoff, the week boundary, request counts, token totals and keyboard navigation. It also checks that reporting actions leave board settings untouched.
+
+Start the fixture from the repository root in one terminal.
+
+```bash
+CLI_PROXY_TENANT_BROWSER=1 TENANT_BROWSER_RUNTIME="$(mktemp -d)" \
+  go test -count=1 -timeout=0 -run '^TestTenantBrowserAcceptanceServer$' -v ./internal/api
+```
+
+Start the board in a second terminal after the gateway is listening.
+
+```bash
+CLIPROXY_MANAGEMENT_KEY=tenant-browser-fixture USAGE_UPSTREAM=http://127.0.0.1:8937 \
+  USAGE_BIND_HOST=127.0.0.1 USAGE_SNAPSHOT_DIR="$(mktemp -d)" python3 usage-dashboard/app/server.py
+```
+
+After the first snapshot is published, run the following in a third terminal with Playwright on the Node module path. Set `CHROMIUM_PATH` to use a local Chromium executable. The script reads `TENANT_BROWSER_PORT` and `USAGE_PORT` if running the fixtures on alternate ports.
+
+```bash
+node internal/api/testdata/management_console/report-scope.cjs
+```
+
+Stop both fixture processes when finished. An identity or monitoring change invalidates the previous snapshot, so run this check before editing the fixture.
+
 ## Provider support
 
 The API Upstreams categories below were compared against the config template and management route source at fork commit `0dd7bedf408623f65e8843963549383b3b7fe0d3`. The category badge counts configured instances. A zero count is compatible with full route support.

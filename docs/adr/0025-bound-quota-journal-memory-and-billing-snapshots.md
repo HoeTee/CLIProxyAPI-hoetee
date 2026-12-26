@@ -4,6 +4,8 @@
 
 Accepted. Recorded 2026-12-08.
 
+The SQLite `json_extract` read strategy in this record is superseded by [ADR 0027](0027-structured-billing-columns-hourly-rollups-and-reader-recovery.md), which promotes `pool_id`, `charged`, and `reserved` to indexed columns, adds hourly rollups, and adds reader panic recovery.
+
 ## Context
 
 Upstream Codex responses can include large `usage.attribution.items` payloads (~200 KB per long-context request). Previously, four behaviors compounded that payload into unbounded RAM growth and disk bloat:

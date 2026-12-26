@@ -74,12 +74,14 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 	if isWebUI {
 		targetURL, errTarget := h.managementCallbackURL("/anthropic/callback")
 		if errTarget != nil {
+			CancelOAuthSession(state)
 			log.WithError(errTarget).Error("failed to compute anthropic callback target")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
 		var errStart error
 		if forwarder, errStart = startCallbackForwarder(anthropicCallbackPort, "anthropic", targetURL); errStart != nil {
+			CancelOAuthSession(state)
 			log.WithError(errStart).Error("failed to start anthropic callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return
@@ -235,12 +237,14 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 	if isWebUI {
 		targetURL, errTarget := h.managementCallbackURL("/codex/callback")
 		if errTarget != nil {
+			CancelOAuthSession(state)
 			log.WithError(errTarget).Error("failed to compute codex callback target")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
 		var errStart error
 		if forwarder, errStart = startCallbackForwarder(codexCallbackPort, "codex", targetURL); errStart != nil {
+			CancelOAuthSession(state)
 			log.WithError(errStart).Error("failed to start codex callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return
@@ -368,12 +372,14 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 	if isWebUI {
 		targetURL, errTarget := h.managementCallbackURL("/antigravity/callback")
 		if errTarget != nil {
+			CancelOAuthSession(state)
 			log.WithError(errTarget).Error("failed to compute antigravity callback target")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 			return
 		}
 		var errStart error
 		if forwarder, errStart = startCallbackForwarder(antigravity.CallbackPort, "antigravity", targetURL); errStart != nil {
+			CancelOAuthSession(state)
 			log.WithError(errStart).Error("failed to start antigravity callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return
@@ -851,6 +857,9 @@ func (h *Handler) requestKimiTokenWithDomain(c *gin.Context, domain string) {
 			metadata["device_id"] = strings.TrimSpace(authBundle.DeviceID)
 		}
 
+		for key, claim := range kimiAccountClaims(metadata) {
+			metadata[key] = claim
+		}
 		fileName := fmt.Sprintf("%s-%d.json", filePrefix, time.Now().UnixMilli())
 		record := &coreauth.Auth{
 			ID:       fileName,
@@ -1024,6 +1033,9 @@ func pluginLoginPollAuths(host *pluginhost.Host, resp pluginapi.AuthLoginPollRes
 
 func (h *Handler) savePluginLoginRecords(ctx context.Context, records []*coreauth.Auth) error {
 	if draft, _ := ctx.Value(oauthOnboardingDraftKey{}).(*oauthProviderDraft); draft != nil && len(records) > 1 {
+		if draft.AuthID != "" {
+			return fmt.Errorf("%w: multiple credentials returned", errOAuthTargetMismatch)
+		}
 		var firstError error
 		for _, record := range records {
 			if record.Metadata == nil {

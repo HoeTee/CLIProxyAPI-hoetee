@@ -62,7 +62,7 @@ check("every status kind and period keeps the same slot keys and row labels", fu
       var slots = L.statusSlots(kind, payload, today.fetched_at);
       assertSameShape(slots, sample);
       assert.ok(["今天", "本周", "本月"].indexOf(slots.period) !== -1);
-      assert.ok(slots.cutoff.length === 5);
+      assert.strictEqual(slots.cutoff, "2026-11-20 13:21:36");
       assert.ok(slots.updated.length === 5);
       assert.match(slots.dates, /^\d{4}年\d{2}月\d{2}日(?:–\d{4}年\d{2}月\d{2}日)?$/);
       assert.ok(["离线快照", "实时", "连接失败", "加载中", "未配置"].indexOf(slots.kind) !== -1);
@@ -79,7 +79,13 @@ check("range displays the full Shanghai calendar date on both sides of a year bo
     to: "2026-12-31T18:25:00Z"
   });
   assert.strictEqual(slots.dates, "2026年12月28日–2027年01月01日");
-  assert.strictEqual(slots.cutoff, "02:25");
+  assert.strictEqual(slots.cutoff, "2027-01-01 02:25:00");
+  var precise = {to: "2026-12-31T18:25:31.123456Z", snapshot_generated_at: "2026-12-31T18:26:15Z"};
+  assert.strictEqual(L.statusSlots("snapshot-stale", precise).cutoff, "2027-01-01 02:25:31.123456");
+  assert.strictEqual(L.helpSlots(precise).to, L.statusSlots("snapshot-stale", precise).cutoff);
+  assert.strictEqual(L.statusSlots("loading", {}).cutoff, "—");
+  assert.strictEqual(L.helpSlots(today).from, "2026-11-20 00:00:00");
+  assert.strictEqual(L.helpSlots(today).to, L.statusSlots("snapshot", today).cutoff);
 });
 
 check("coverage_complete stays in payload metadata but is not labeled in status or help slots", function () {

@@ -2,7 +2,6 @@ package helps
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/MoeForge/moego/json"
 	gjson "github.com/MoeForge/moego/ojson"
@@ -60,14 +59,11 @@ func preparePlanChatRequest(root gjson.Result, target PlanRequestContext) ([]byt
 	if len(text) > 0 {
 		out["text"] = text
 	}
-	input, instructions, err := planChatMessages(messages.Array(), target)
+	input, err := planChatMessages(messages.Array(), target)
 	if err != nil {
 		return nil, err
 	}
 	out["input"] = input
-	if instructions != "" {
-		out["instructions"] = instructions
-	}
 
 	stream := root.Get("stream").Type == gjson.True
 	tools, err := planChatTools(root.Get("tools"), stream)
@@ -197,56 +193,47 @@ func planChatText(root gjson.Result) (map[string]any, error) {
 	return text, nil
 }
 
-func planChatMessages(messages []gjson.Result, target PlanRequestContext) ([]any, string, error) {
+func planChatMessages(messages []gjson.Result, target PlanRequestContext) ([]any, error) {
 	media := planMediaValidation{target: target}
 	input := make([]any, 0, len(messages))
-	var instructions []string
 	callOutputs := map[string]string{}
 	for index, message := range messages {
 		path := (codexJSONPath{}).field("messages").index(index)
 		if !message.IsObject() {
-			return nil, "", fmt.Errorf("%s must be an object", path.label)
+			return nil, fmt.Errorf("%s must be an object", path.label)
 		}
 		role := message.Get("role").String()
 		for field, value := range message.Map() {
 			switch field {
 			case "name":
-				return nil, "", fmt.Errorf("messages[%d].name is unsupported for managed Codex Chat", index)
+				return nil, fmt.Errorf("messages[%d].name is unsupported for managed Codex Chat", index)
 			case "annotations":
 				if role != "assistant" {
-					return nil, "", fmt.Errorf("message.annotations requires an assistant message")
+					return nil, fmt.Errorf("message.annotations requires an assistant message")
 				}
 			case "audio":
 				path := fmt.Sprintf("messages[%d].audio", index)
 				if role != "assistant" {
-					return nil, "", fmt.Errorf("%s requires an assistant message", path)
+					return nil, fmt.Errorf("%s requires an assistant message", path)
 				}
 				if value.Type != gjson.Null {
-					return nil, "", fmt.Errorf("%s is unsupported for managed Codex Chat", planOptionMemberPath(value, path, "id"))
+					return nil, fmt.Errorf("%s is unsupported for managed Codex Chat", planOptionMemberPath(value, path, "id"))
 				}
 			case "function_call":
 				if role != "assistant" || value.Type != gjson.Null {
-					return nil, "", fmt.Errorf("messages[%d].function_call is unsupported for managed Codex Chat", index)
+					return nil, fmt.Errorf("messages[%d].function_call is unsupported for managed Codex Chat", index)
 				}
 			}
 		}
 		content := message.Get("content")
-		if role == "system" && index == len(instructions) {
-			instruction, err := planChatInstruction(content, path.field("content"), &media)
-			if err != nil {
-				return nil, "", err
-			}
-			instructions = append(instructions, instruction)
-			continue
-		}
 		if role == "tool" {
 			callID := message.Get("tool_call_id")
 			if callID.Type != gjson.String || callID.Str == "" {
-				return nil, "", fmt.Errorf("%s.tool_call_id must be a nonempty string", path.label)
+				return nil, fmt.Errorf("%s.tool_call_id must be a nonempty string", path.label)
 			}
 			output, err := planChatMessageContent(content, "tool", gjson.Result{}, path.field("content"), &media)
 			if err != nil {
-				return nil, "", err
+				return nil, err
 			}
 			outputType := callOutputs[callID.Str]
 			if outputType == "" {
@@ -258,62 +245,35 @@ func planChatMessages(messages []gjson.Result, target PlanRequestContext) ([]any
 		}
 		switch role {
 		case "system":
-			// Plan uses developer for instructions that occur within the conversation.
+			// Map system messages to developer items in input so Codex upstream prefix-caches them
+			// instead of bypassing prefix cache in the top-level instructions field.
 			role = "developer"
 		case "user", "assistant", "developer":
 		default:
-			return nil, "", fmt.Errorf("unsupported Plan Chat role %q", role)
+			return nil, fmt.Errorf("unsupported Plan Chat role %q", role)
 		}
 		converted, err := planChatMessageContent(content, role, message.Get("refusal"), path.field("content"), &media)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		if converted != nil {
 			input = append(input, map[string]any{"role": role, "content": converted})
 		}
 		if calls := message.Get("tool_calls"); calls.Type != gjson.Null {
 			if role != "assistant" || !calls.IsArray() {
-				return nil, "", fmt.Errorf("tool_calls require an assistant array")
+				return nil, fmt.Errorf("tool_calls require an assistant array")
 			}
 			for _, call := range calls.Array() {
 				translated, outputType, errCall := planChatHistoryCall(call)
 				if errCall != nil {
-					return nil, "", errCall
+					return nil, errCall
 				}
 				callOutputs[translated["call_id"]] = outputType
 				input = append(input, translated)
 			}
 		}
 	}
-	return input, strings.Join(instructions, "\n\n"), nil
-}
-
-func planChatInstruction(content gjson.Result, path codexJSONPath, media *planMediaValidation) (string, error) {
-	if content.Type == gjson.String {
-		return content.Str, nil
-	}
-	if !content.IsArray() {
-		return "", fmt.Errorf("%s must be a string or text array", path.label)
-	}
-	var instruction strings.Builder
-	for i, part := range content.Array() {
-		partPath := path.index(i)
-		if err := validateCodexObject(part, partPath.label); err != nil {
-			return "", err
-		}
-		if kind := part.Get("type"); kind.Type != gjson.String || kind.Str != "text" {
-			return "", fmt.Errorf("%s.type must be text in a system message", partPath.label)
-		}
-		if err := media.validateBreakpoint(part, partPath, PlanPositionInstructions); err != nil {
-			return "", err
-		}
-		text := part.Get("text")
-		if text.Type != gjson.String {
-			return "", fmt.Errorf("%s.text must be a string", partPath.label)
-		}
-		instruction.WriteString(text.Str)
-	}
-	return instruction.String(), nil
+	return input, nil
 }
 
 func planChatMessageContent(content gjson.Result, role string, refusal gjson.Result, path codexJSONPath, media *planMediaValidation) (any, error) {

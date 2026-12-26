@@ -12,7 +12,15 @@ const historyComparisonMetrics = [
   ["tokens", "history.tokens", "history.tokenTrend"],
   ["charged", "history.charged", "history.chargeTrend"]
 ];
-const historyPresets = [["today", "history.today"], ["7d", "history.days7"], ["30d", "history.days30"], ["24h", "history.hours24"], ["6m", "history.months6"], ["1y", "history.year1"], ["custom", "history.custom"]];
+const historyPresets = [
+  ["today", "history.today"], ["week", "history.week"], ["month", "history.month"],
+  ["7d", "history.days7"], ["30d", "history.days30"], ["24h", "history.hours24"],
+  ["6m", "history.months6"], ["1y", "history.year1"], ["custom", "history.custom"]
+];
+const historyAdvancedFields = {
+  model: "history.model", outcome: "history.result", request_id: "history.requestNumber",
+  billing_status: "history.billingState", unit: "history.unit"
+};
 const historyOutcomes = {succeeded: "history.succeeded", failed: "history.failed", rejected: "history.rejected", canceled: "history.canceled", imported: "history.imported"};
 const historyBillingStates = {reserved: "history.reserved", dispatched: "history.dispatched", settled: "history.settled", pending: "history.pending", released: "history.released"};
 const historyDateOptions = {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "Asia/Shanghai"};
@@ -22,17 +30,46 @@ const historyValue = value => value == null ? consoleText("history.unreported") 
 const historyStamp = value => value && Number.isFinite(Date.parse(value)) ? consoleDate(new Date(value), historyDateOptions) : "—";
 const historyTitle = (id, providers = historyProviders) => providers.find(provider => provider.historyId === id)?.name ?? (id || consoleText("history.unassigned"));
 
+function historyCutoff(value) {
+  // The board copies a Beijing timestamp. Preserve any RFC3339 subsecond precision.
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d\d-\d\d)[ T]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?)(Z|[+-]\d\d:\d\d)?$/.exec(value.trim());
+  if (!match) return null;
+  const [, date, time, zone] = match;
+  const stamp = date + "T" + time + (zone || "+08:00");
+  if (!Number.isFinite(Date.parse(stamp)) || new Date(date).toISOString().slice(0, 10) !== date) return null;
+  return stamp;
+}
+
+function historyRelative(filter) {
+  return filter.preset !== "custom" && !filter.fixed && !filter.cutoff;
+}
+
+function historyWindow(from, to) {
+  const days = (Date.parse(to) - Date.parse(from)) / historyDay;
+  if (!Number.isFinite(days) || days <= 0 || days > 400) return null;
+  return {from, to, bucket: days <= 1 ? "hour" : days <= 31 ? "day" : "month"};
+}
+
 function historyRange(filter, now = new Date()) {
-  const end = new Date(now);
-  const start = new Date(now);
-  const {preset, startDate, endDate} = filter;
+  const {preset, startDate, endDate, cutoff, fixed} = filter;
+  if (fixed) return historyWindow(fixed.from, fixed.to);
+  const exactEnd = cutoff && historyCutoff(cutoff);
+  if (cutoff && !exactEnd) return null;
+  const end = new Date(exactEnd || now);
+  const start = new Date(end);
   if (preset === "custom") {
-    if (!startDate || !endDate || endDate < startDate) return null;
+    if (cutoff || !startDate || !endDate || endDate < startDate) return null;
     start.setTime(Date.parse(startDate + "T00:00:00+08:00"));
     end.setTime(Date.parse(endDate + "T00:00:00+08:00") + historyDay);
-  } else if (preset === "today") {
-    const date = new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10);
-    start.setTime(Date.parse(date + "T00:00:00+08:00"));
+  } else if (["today", "week", "month"].includes(preset)) {
+    start.setTime(start.getTime() + 8 * 3600000);
+    start.setUTCHours(0, 0, 0, 0);
+    if (preset === "week") start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+    if (preset === "month") start.setUTCDate(1);
+    start.setTime(start.getTime() - 8 * 3600000);
+    // The gateway requires a positive interval, even on the first tick of a new day.
+    if (!exactEnd && start.getTime() === end.getTime()) end.setTime(end.getTime() + 1);
   } else if (preset === "6m" || preset === "1y") {
     start.setTime(start.getTime() + 8 * 3600000);
     const day = start.getUTCDate();
@@ -44,9 +81,8 @@ function historyRange(filter, now = new Date()) {
   } else {
     start.setTime(end.getTime() - ({ "24h": 1, "7d": 7, "30d": 30 }[preset] ?? 1) * historyDay);
   }
-  const days = (end - start) / historyDay;
-  if (!Number.isFinite(days) || days <= 0 || days > 400) return null;
-  return {from: start.toISOString(), to: end.toISOString(), bucket: days <= 1 ? "hour" : days <= 31 ? "day" : "month"};
+  if (!Number.isFinite(end.getTime()) || !Number.isFinite(start.getTime())) return null;
+  return historyWindow(start.toISOString(), exactEnd || end.toISOString());
 }
 
 function historyQuery(filter, frozen) {
@@ -215,7 +251,7 @@ function HistoryUserRanking({rows, provider, metric, unit: billingUnit, rangeLab
             onBlur: () => {if (!pinned) close();},
             onClick: event => {anchor.current = event.currentTarget; setActive(row.key); setPinned(true);}},
             create("span", {key: metric, "data-rank-fill": true, style: {transform: "scaleX(" + Math.max(row.value === zero ? .003 : 0, Number(row.value ?? zero) / peak) + ")", background: color(row)}})),
-          onSelect && create("button", {type: "button", className: "console-button history-rank-details", onClick: () => onSelect(row)}, consoleText("history.viewDetails")))))),
+          onSelect && row.client_id && create("button", {type: "button", className: "console-button history-rank-details", onClick: () => onSelect(row)}, consoleText("history.loadDetails")))))),
     rest.length > 0 && create("div", {className: "tenant-rank-other"}, consoleText("history.otherGroups", {count: consoleNumber(rest.length),
       total: formatTotal(total(rest))}) + (rest.some(partial) ? " · " + consoleText("history.knownSubtotal") : "") + " · " + consoleText("history.groupedUsers")),
     entries.length > 0 && create("details", {className: "history-rank-help"}, create("summary", null, consoleText("history.tenantTotals")), create("p", null, consoleText("history.rankingHelp"))),
@@ -240,9 +276,13 @@ function HistoryProviderCharts({state, provider, catalog = [], onSelect, metric 
   if (!state.data) return create(PanelNote, {error: state.error}, historyReadMessage("history.usageUnavailable", state));
   const rows = state.data.tenant_clients || (state.data.clients || []).map(row => ({...row, attribution: "unknown", tenant_id: null, user_name: row.client_id}));
   const hasCharges = metric !== "charged" || rows.some(row => historyRankValue(row, metric, provider?.billingUnit) != null);
-  const labels = new Map(catalog.map(entry => [entry.historyId, entry.name]));
-  const providers = provider ? [provider] : [...new Set(rows.map(row => row.provider).filter(id => labels.has(id)))]
-    .map(id => ({id, historyId: id, name: labels.get(id)}));
+  let providers = [provider];
+  if (!provider) {
+    // Match stored provider keys just as dashboardHistoryProviders does for traffic totals.
+    const labels = new Map(catalog.map(entry => [historyProviderID(entry.id), entry.name]));
+    providers = [...new Set(rows.map(row => row.provider).filter(id => labels.has(id)))]
+      .map(id => ({id, historyId: id, name: labels.get(id)}));
+  }
   return create(y.Fragment, null,
     state.error && create(PanelNote, {error: true}, historyReadMessage("history.staleResults", state)),
     dashboard && (state.data.incomplete_since || (state.data.coverage_start && Date.parse(from) < Date.parse(state.data.coverage_start))) &&
@@ -313,17 +353,24 @@ function PanelHistoryPage() {
 function HistoryUsageBoardSettings({connected}) {
   const create = y.createElement;
   const path = "/usage-board/providers";
-  const settings = usePanelRead(path, connected);
+  const [open, setOpen] = y.useState(false);
+  const settings = usePanelRead(path, connected && open);
   const [saving, setSaving] = y.useState(false);
+  const [change, setChange] = y.useState(null);
+  const revision = settings.data?.revision;
+  const busy = saving || settings.pending || settings.error || !revision;
 
-  async function toggle(provider) {
+  async function toggle(provider, undo = false) {
+    if (busy || change?.revision !== revision || change.id !== provider.id) return;
     setSaving(true);
+    setChange(null);
     try {
-      await op.patch(path, {
-        expected_revision: settings.data.revision,
+      const saved = await op.patch(path, {
+        expected_revision: revision,
         provider: provider.id,
         enabled: !provider.enabled
       });
+      if (!undo) setChange({id: provider.id, revision: saved.revision, undo: true});
       await settings.refresh();
       consoleNotify("history.boardSaved", {}, "success");
     } catch {
@@ -336,28 +383,32 @@ function HistoryUsageBoardSettings({connected}) {
 
   if (!connected) return null;
   const providers = settings.data?.providers || [];
-  const busy = saving || settings.pending;
-  return create(PanelSection, {title: consoleText("history.boardTitle")},
+  return create("details", {className: "history-board-settings", onToggle: event => {
+    setOpen(event.currentTarget.open);
+    if (!event.currentTarget.open) setChange(null);
+  }},
+    create("summary", null, consoleText("history.boardTitle")),
+    create("p", {className: "console-help"}, consoleText("history.boardHelp")),
     settings.error && create(PanelNote, {error: true}, consoleText("history.boardReadFailed")),
     settings.pending && !settings.data && create(PanelNote, null, consoleText("history.boardLoading")),
     settings.data && !providers.length && create(PanelNote, null, consoleText("quota.noConfiguredProviders")),
-    providers.length > 0 && create("div", {className: "console-table-wrap"},
-      create("table", {className: "console-table", "aria-label": consoleText("history.boardTitle")},
-        create("thead", null, create("tr", null,
-          create("th", {scope: "col"}, consoleText("history.provider")),
-          create("th", {scope: "col"}, consoleText("history.boardAllow")))),
-        create("tbody", null, providers.map(provider => {
-          const name = provider.name || provider.id;
-          return create("tr", {key: provider.id},
-            create("td", null, name),
-            create("td", null, create("button", {
-              type: "button", className: "console-button", role: "switch",
-              "aria-checked": provider.enabled,
-              "aria-label": consoleText("history.boardProvider", {provider: name}),
-              disabled: busy || settings.error || !settings.data?.revision,
-              onClick: () => toggle(provider)
-            }, consoleText(provider.enabled ? "history.boardOn" : "history.boardOff"))));
-        })))));
+    providers.map(provider => {
+      const name = provider.name || provider.id;
+      const active = change?.id === provider.id && change.revision === revision;
+      return create("div", {key: provider.id, className: "history-board-row"},
+        create("strong", null, name),
+        create("button", {type: "button", className: "console-button", role: "switch",
+          "aria-checked": provider.enabled, "aria-label": consoleText("history.boardProvider", {provider: name}),
+          disabled: busy, onClick: () => setChange({id: provider.id, revision})},
+          consoleText(provider.enabled ? "history.boardOn" : "history.boardOff")),
+        active && (change.undo ?
+          create("button", {type: "button", className: "console-button", disabled: busy, onClick: () => toggle(provider, true)}, consoleText("history.undo")) :
+          create("div", {className: "history-board-confirm", role: "group", "aria-label": name},
+            create("span", {role: "status"}, consoleText(provider.enabled ? "history.hideFromBoard" : "history.showOnBoard", {provider: name})),
+            create("button", {type: "button", className: "console-primary", disabled: busy, onClick: () => toggle(provider)},
+              consoleText(provider.enabled ? "history.confirmOff" : "history.confirmOn")),
+            create("button", {type: "button", className: "console-button", onClick: () => setChange(null)}, consoleText("users.cancel")))));
+    }));
 }
 
 function PanelHistory({search}) {
@@ -369,19 +420,20 @@ function PanelHistory({search}) {
   const [filter, setFilter] = y.useState(() => ({
     preset: historyPresets.some(([value]) => value === initial.get("preset")) ? initial.get("preset") : "7d",
     startDate: initial.get("startDate") || "", endDate: initial.get("endDate") || "",
+    cutoff: initial.get("cutoff") || "",
+    fixed: initial.get("range") !== "relative" && !initial.get("cutoff") && initial.get("from") && initial.get("to")
+      ? {from: initial.get("from"), to: initial.get("to")} : null,
     provider: initial.get("provider")?.trim() || "", tenant: initial.get("tenant") || "", attribution: initial.get("attribution") || "",
     client: initial.get("client") || "", model: initial.get("model") || "", outcome: initial.get("outcome") || "",
     request_id: initial.get("request_id") || "", billing_status: initial.get("billing_status") || "", unit: initial.get("unit") || ""
   }));
-  const [draft, setDraft] = y.useState(filter);
-  const [query, setQuery] = y.useState(() => {
-    const from = initial.get("from"), to = initial.get("to"), days = (Date.parse(to) - Date.parse(from)) / historyDay;
-    return historyQuery(filter, from && to && days > 0 && days <= 400 ?
-      {from, to, bucket: days <= 1 ? "hour" : days <= 31 ? "day" : "month"} : undefined) ||
-      historyQuery(filter, historyRange({preset: "7d"}));
-  });
+  const [draft, setDraft] = y.useState({});
+  const [timeDraft, setTimeDraft] = y.useState(null);
+  const [query, setQuery] = y.useState(() => historyQuery(filter) || {params: ""});
+  const relative = historyRelative(filter);
   const [page, setPage] = y.useState(0), [notice, setNotice] = y.useState("");
   const [detailsOpen, setDetailsOpen] = y.useState(() => Boolean(filter.request_id));
+  const detailTarget = y.useRef(null), focusDetails = y.useRef(null);
   const [view, setView] = y.useState("clients");
   const [metric, setMetric] = y.useState(() => historyComparisonMetrics.find(([value]) => value === initial.get("metric"))?.[0] ?? "calls");
   const metricRef = y.useRef(metric); metricRef.current = metric;
@@ -406,7 +458,11 @@ function PanelHistory({search}) {
   const historyId = byProviderID.has(filter.provider) ? filter.provider : catalog.providers.find(entry => entry.id === filter.provider)?.historyId;
   const providers = [...byProviderID.values()];
   const provider = byProviderID.get(historyId);
-  const historyEnabled = connected && Boolean(provider);
+  const soleProvider = !filter.provider && !catalog.pending && !catalog.error && providers.length === 1 ? providers[0].id : "";
+  y.useEffect(() => {
+    if (soleProvider) void apply({...filter, provider: soleProvider}, true);
+  }, [soleProvider]);
+  const historyEnabled = connected && Boolean(provider && query.params);
   const summary = usePanelRead("/usage-history/summary?" + query.params + "&bucket=" + query.bucket, historyEnabled);
   const detail = usePanelRead("/usage-history/requests?" + query.params + "&limit=" + historyLimit + "&offset=" + page * historyLimit,
     historyEnabled && detailsOpen);
@@ -414,8 +470,23 @@ function PanelHistory({search}) {
   const scopeParams = historyScopeParams(query, filter.client);
   const scope = usePanelRead("/usage-history/clients?" + scopeParams,
     historyEnabled && (Boolean(filter.client) || !summary.pending || Boolean(summary.data)));
+  y.useLayoutEffect(() => {
+    const target = detailTarget.current;
+    if (!focusDetails.current || !target) return;
+    if (focusDetails.current === "open") {
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "start"});
+      focusDetails.current = "loading";
+    }
+    // The ranking above the list changes height when the filtered summary arrives.
+    if (document.activeElement !== target) focusDetails.current = null;
+    else if (!summary.pending && !detail.pending && !scope.pending) {
+      target.scrollIntoView({block: "start"});
+      focusDetails.current = null;
+    }
+  });
   const refresh = y.useCallback(() => {void summary.refresh(); void detail.refresh(); void scope.refresh();}, [summary.refresh, detail.refresh, scope.refresh]);
-  ng(refresh, historyEnabled);
+  ng(relative ? () => apply(filter) : refresh, historyEnabled);
   useConsoleReadNotice(scope.error, "history.scopeError");
   useConsoleReadNotice(directory.error, "history.tenantsUnavailable");
   useConsoleReadNotice(summary.error, "history.usageUnavailable");
@@ -424,50 +495,87 @@ function PanelHistory({search}) {
   for (const row of scope.data?.tenant_options || []) if (row.id != null && !tenantMap.has(row.id)) tenantMap.set(row.id, row.name || row.id);
   const tenants = [{value: "", label: consoleText("users.allTenants")}, ...Array.from(tenantMap, ([value, label]) => ({value, label})),
     {value: "__unknown__", label: consoleText("history.unknownIdentity")}];
-  const scopeKeyParams = historyScopeParams(query); scopeKeyParams.delete("selected_client");
-  const scopeKey = scopeKeyParams.toString();
-  const loadUsers = async q => {const params = new URLSearchParams(scopeKey); params.set("q", q); return op.get("/usage-history/clients?" + params);};
-  function showNotice(key, tone = "error") {
+  const previousUser = y.useRef(null);
+  const selectedUser = [scope.data?.selected, previousUser.current].find(user => user?.client_id === filter.client);
+  y.useEffect(() => {previousUser.current = selectedUser;}, [selectedUser]);
+  const userLabel = selectedUser?.user_name || filter.client;
+  const noUserRecords = filter.client && !scope.pending && !scope.error && scope.data?.selected_in_scope === false;
+  const scopeKey = historyScopeParams(query).toString();
+  const loadUsers = async q => {
+    if (!historyEnabled) return {rows: [], total: 0};
+    const params = new URLSearchParams(scopeKey);
+    params.set("q", q);
+    return op.get("/usage-history/clients?" + params);
+  };
+  function showNotice(key) {
     setNotice(key);
-    consoleNotify(key, {}, tone);
+    consoleNotify(key, {}, "error");
   }
   function saveURL(next, nextQuery, nextMetric = metricRef.current) {
+    if (!nextQuery.params) return;
     const address = new URLSearchParams(nextQuery.params);
-    for (const field of ["preset", "startDate", "endDate"]) if (next[field]) address.set(field, next[field]);
+    for (const field of ["preset", "startDate", "endDate", "cutoff"]) if (next[field]) address.set(field, next[field]);
+    if (historyRelative(next)) address.set("range", "relative");
     address.set("metric", nextMetric);
-    window.history.replaceState(null, "", "#/usage-history?" + address);
+    window.history.replaceState(window.history.state, "", "#/usage-history?" + address);
   }
-  async function apply(next, keepRange = false) {
+  async function apply(next, keepRange = false, openDetails = false) {
     const call = ++version.current;
     validating.current?.abort();
     validating.current = null;
-    let nextQuery = historyQuery(next, keepRange ? {from: query.from, to: query.to, bucket: query.bucket} : undefined);
-    if (!nextQuery) {showNotice("history.invalidDates"); return;}
-    const changedScope = ["provider", "tenant", "attribution", "preset", "startDate", "endDate", "model", "outcome", "request_id", "billing_status", "unit"].some(key => next[key] !== filter[key]);
-    if (next.client && changedScope) {
+    const nextQuery = historyQuery(next, keepRange && query.params ? query : undefined);
+    if (!nextQuery) {showNotice(next.cutoff ? "history.invalidCutoff" : "history.invalidDates"); return false;}
+    // Historical membership is a match check. An empty result must never widen the query.
+    if (next.client && !openDetails && (next.tenant !== filter.tenant || next.attribution !== filter.attribution)) {
       const request = new AbortController();
       validating.current = request;
       try {
-        const check = await op.get("/usage-history/clients?" + historyScopeParams(nextQuery, next.client), {signal: request.signal});
-        if (call !== version.current) return;
-        if (check.selected_in_scope === false) {next = {...next, client: ""}; nextQuery = historyQuery(next, nextQuery);}
+        await op.get("/usage-history/clients?" + historyScopeParams(nextQuery, next.client), {signal: request.signal});
       } catch {if (call === version.current) showNotice("history.scopeCheckFailed"); return;}
       finally {if (validating.current === request) validating.current = null;}
     }
     if (call !== version.current) return;
     if (nextQuery.params === query.params && page === 0) refresh();
-    if (next.request_id) setDetailsOpen(true);
-    setNotice(""); setPage(0); setFilter(next); setDraft(next); setQuery(nextQuery); saveURL(next, nextQuery);
+    focusDetails.current = openDetails ? "open" : null;
+    if (openDetails || next.request_id) setDetailsOpen(true);
+    setNotice(""); setPage(0); setFilter(next); setQuery(nextQuery); saveURL(next, nextQuery);
+    return true;
   }
-  y.useEffect(() => {
-    if (filter.client && scope.data?.selected_in_scope === false) {
-      showNotice("history.userOutOfScope", "warning");
-      const next = {...filter, client: ""}, nextQuery = historyQuery(next, query);
-      setFilter(next); setDraft(next); setQuery(nextQuery); setPage(0); saveURL(next, nextQuery);
-    }
-  }, [scope.data]);
   y.useEffect(() => () => {version.current++; validating.current?.abort();}, []);
-  const bind = field => ({name: field, value: draft[field], onChange: event => setDraft({...draft, [field]: event.target.value})});
+  function quickFilter(patch) {
+    if (!patch.preset) return apply({...filter, ...patch}, true);
+    if (patch.preset === "custom") {
+      setTimeDraft({startDate: filter.startDate, endDate: filter.endDate});
+      return;
+    }
+    if (timeDraft && !Object.hasOwn(timeDraft, "cutoff")) setTimeDraft(null);
+    return apply({...filter, ...patch, startDate: "", endDate: "", fixed: null});
+  }
+  async function submitTime(event) {
+    event.preventDefault();
+    if (Object.hasOwn(timeDraft, "cutoff")) {
+      if (!historyCutoff(timeDraft.cutoff)) {showNotice("history.invalidCutoff"); return;}
+      if (await apply({...filter, cutoff: timeDraft.cutoff.trim(), fixed: null})) setTimeDraft(null);
+    } else {
+      const same = filter.preset === "custom" && filter.startDate === timeDraft.startDate && filter.endDate === timeDraft.endDate;
+      if (await apply({...filter, ...timeDraft, preset: "custom", fixed: same ? filter.fixed : null, cutoff: ""}, same)) setTimeDraft(null);
+    }
+  }
+  const advancedFields = Object.keys(historyAdvancedFields);
+  const pending = advancedFields.some(field => (draft[field] ?? filter[field]) !== filter[field]);
+  const applied = advancedFields.filter(field => filter[field]).map(field => {
+    const value = filter[field];
+    const key = field === "outcome" ? historyOutcomes[value] : field === "billing_status" ? historyBillingStates[value] : null;
+    return consoleText(historyAdvancedFields[field]) + " " + (key ? consoleText(key) : value);
+  });
+  async function applyAdvanced(clear) {
+    const values = Object.fromEntries(advancedFields.map(field => [field, clear ? "" : (draft[field] ?? filter[field]).trim()]));
+    if (await apply({...filter, ...values}, true)) setDraft({});
+  }
+  const bind = field => {
+    const [values, update] = Object.hasOwn(historyAdvancedFields, field) ? [draft, setDraft] : [timeDraft, setTimeDraft];
+    return {name: field, value: values[field] ?? filter[field], onChange: event => update({...values, [field]: event.target.value})};
+  };
   const input = (field, label, props) => create("label", null, label,
     create("input", {className: "input", "aria-label": label, style: {display: "block"}, ...bind(field), ...props}));
   const select = (field, label, options) => create("label", null, label,
@@ -479,10 +587,11 @@ function PanelHistory({search}) {
   const callsKnown = !(coverage && Date.parse(query.to) <= Date.parse(coverage)) && filter.outcome !== "imported";
   const maxPage = Math.max(0, Math.ceil((detail.data?.total ?? 0) / historyLimit) - 1);
   const billingUnit = provider?.billingUnit;
-  const knownUnits = [...new Set([billingUnit, filter.unit, ...(summary.data?.billing || []).map(row => row.unit)].filter(Boolean))];
+  const knownUnits = [...new Set([billingUnit, filter.unit, draft.unit, ...(summary.data?.billing || []).map(row => row.unit)].filter(Boolean))];
   const byTime = historyBars(summary.data?.timeline || [], row => historyStamp(row.at), row => row.at, metric, billingUnit);
   const timeChartLabel = consoleText(historyComparisonMetrics.find(([value]) => value === metric)[2]);
-  const rangeLabel = consoleText("history.range", {from: historyStamp(query.from), to: historyStamp(query.to)});
+  const rangeStamp = value => historyStamp(value) + (relative ? "" : value?.match(/\.\d*[1-9]\d*/)?.[0] || "");
+  const rangeLabel = consoleText("history.range", {from: rangeStamp(query.from), to: rangeStamp(query.to)});
   function exportPage() {
     if (!detail.data) return;
     const blob = new Blob([JSON.stringify({filter: {...filter, ...query, metric}, summary: summary.data, page: detail.data}, null, 2)], {type: "application/json;charset=utf-8"});
@@ -494,35 +603,54 @@ function PanelHistory({search}) {
     create("div", {className: "history-segments history-provider-options", role: "group", "aria-labelledby": "history-provider-label"},
       providers.map(entry => button(entry.sharedNames ? consoleText("history.sharedProviderName", {name: entry.name}) : entry.name, {key: entry.id, "aria-pressed": entry === provider,
         onClick: () => {if (entry !== provider) return apply({...filter, provider: entry.id}, true);}}))),
-    connected && catalog.pending && create(PanelNote, null, consoleText("providers.catalogLoading")),
+    connected && !providers.length && catalog.pending && create(PanelNote, null, consoleText("providers.catalogLoading")),
     catalog.error && create(PanelNote, {error: true}, consoleText("providers.catalogFailed")),
     overview.error && create(PanelNote, {error: true}, consoleText("quota.could_not_refresh_the_provider_overview")),
     !providers.length && !catalog.pending && !overview.pending && create(PanelNote, null, consoleText("quota.noConfiguredProviders")));
   const results = provider && create("div", {className: "history-data"},
     provider.sharedNames && create(PanelNote, null, consoleText("history.sharedProvider", {names: provider.sharedNames.join(", ")})),
-    create(PanelTenantFilters, {filters: filter,
-      tenants, selectedUser: scope.data?.selected?.client_id === filter.client ? scope.data.selected : null,
+    create(PanelTenantFilters, {filters: filter, periods: historyPresets,
+      tenants, selectedUser,
       scopeKey, loadUsers, contextNote: scope.pending ? consoleText("history.checkingUsers") : consoleText("history.searchScope"),
-      onChange: patch => apply({...filter, ...patch}, !Object.hasOwn(patch, "preset"))}),
+      onChange: quickFilter}),
+    noUserRecords && create(PanelNote, null, consoleText("history.userOutOfScope", {user: userLabel}),
+      button(consoleText("history.showAllUsers"), {onClick: () => apply({...filter, client: ""}, true)})),
     scope.error && create(PanelNote, {error: true}, historyReadMessage("history.scopeError", scope)),
     directory.error && create(PanelNote, {error: true}, consoleText("history.tenantsUnavailable")),
-    create("form", {className: "history-more-filters", onSubmit: event => {
-      event.preventDefault();
-      const keepRange = draft.preset === filter.preset && (draft.preset !== "custom" ||
-        (draft.startDate === filter.startDate && draft.endDate === filter.endDate));
-      void apply(draft, keepRange);
-    }},
-      create("details", null, create("summary", null, consoleText("history.moreFilters")),
+    create("div", {className: "history-window"},
+      create("p", {className: "history-range"}, !relative && create("strong", null, consoleText("history.fixedRange") + " · "), rangeLabel),
+      !timeDraft && (filter.preset === "custom" ?
+        button(consoleText("history.editDates"), {onClick: () => quickFilter({preset: "custom"})}) :
+        button(consoleText("history.boardCutoff"), {onClick: () => setTimeDraft({cutoff: filter.cutoff})})),
+      !relative && filter.preset !== "custom" && button(consoleText("history.unpin"), {onClick: () => {
+        setTimeDraft(null);
+        return apply({...filter, fixed: null, cutoff: ""});
+      }})),
+    timeDraft && create("form", {className: "history-time-form", onSubmit: submitTime},
+      Object.hasOwn(timeDraft, "cutoff") && create("p", {className: "console-help", id: "history-cutoff-help"}, consoleText("history.cutoffHelp")),
+      create("div", {className: "console-toolbar"},
+        Object.hasOwn(timeDraft, "cutoff") ?
+          input("cutoff", consoleText("history.cutoff"), {placeholder: "YYYY-MM-DD HH:mm:ss", required: true, autoFocus: true, "aria-describedby": "history-cutoff-help"}) :
+          create(y.Fragment, null,
+            input("startDate", consoleText("history.startDate"), {type: "date", required: true, autoFocus: true}),
+            input("endDate", consoleText("history.endDate"), {type: "date", required: true, min: timeDraft.startDate})),
+        create("button", {type: "submit", className: "console-primary"}, consoleText("history.applyTime")),
+        button(consoleText("users.cancel"), {onClick: () => {setTimeDraft(null); setNotice("");}}))),
+    !query.params && !notice && create(PanelNote, {error: true}, consoleText(filter.cutoff ? "history.invalidCutoff" : "history.invalidDates")),
+    create("form", {className: "history-more-filters", onSubmit: event => {event.preventDefault(); return applyAdvanced(false);}},
+      create("details", null, create("summary", null, consoleText("history.moreFilters"),
+        pending && create("strong", {className: "history-pending", role: "status"}, consoleText("history.pendingFilters"))),
         create("div", {className: "console-toolbar"},
-          create("label", null, consoleText("history.timeRange"), create("select", {className: "input", ...bind("preset")},
-            historyPresets.map(([value, key]) => create("option", {key: value, value}, consoleText(key))))),
-          draft.preset === "custom" && create(y.Fragment, null, input("startDate", consoleText("history.startDate"), {type: "date", required: true}),
-            input("endDate", consoleText("history.endDate"), {type: "date", required: true, min: draft.startDate})),
-          input("model", consoleText("history.model"), {placeholder: consoleText("history.allModels")}), select("outcome", consoleText("history.result"), Object.entries(historyOutcomes).map(([id, key]) => [id, consoleText(key)])),
-          input("request_id", consoleText("history.requestNumber"), {placeholder: consoleText("history.fullID")}), select("billing_status", consoleText("history.billingState"), Object.entries(historyBillingStates).map(([id, key]) => [id, consoleText(key)])),
+          input("model", consoleText("history.model"), {placeholder: consoleText("history.allModels")}),
+          select("outcome", consoleText("history.result"), Object.entries(historyOutcomes).map(([id, key]) => [id, consoleText(key)])),
+          input("request_id", consoleText("history.requestNumber"), {placeholder: consoleText("history.fullID")}),
+          select("billing_status", consoleText("history.billingState"), Object.entries(historyBillingStates).map(([id, key]) => [id, consoleText(key)])),
           select("unit", consoleText("history.unit"), knownUnits.map(unit => [unit, unit])),
-          create("button", {type: "submit", className: "console-primary"}, consoleText("history.apply"))))),
-    create("p", {className: "history-range"}, rangeLabel),
+          create("button", {type: "submit", className: "console-primary"}, consoleText("history.apply")),
+          pending && button(consoleText("history.discardDraft"), {onClick: () => setDraft({})}))),
+      applied.length > 0 && create("div", {className: "history-applied"},
+        create("p", {className: "history-range", role: "status"}, consoleText("history.appliedFilters") + " · " + applied.join(" · ")),
+        button(consoleText("history.clearFilters"), {onClick: () => applyAdvanced(true)}))),
     coverage && Date.parse(query.from) < Date.parse(coverage) && create(PanelNote, null, consoleText("history.completeFrom", {date: historyStamp(coverage)})),
     incomplete && Date.parse(incomplete) < Date.parse(query.to) && create(PanelNote, {error: true}, consoleText("history.interrupted")),
     summary.data?.identity_coverage?.incomplete_since && create(PanelNote, {error: true}, consoleText("history.identityInterrupted")),
@@ -541,24 +669,28 @@ function PanelHistory({search}) {
       view === "time" && summary.data ? create("div", {className: "history-timeline"}, create(PanelUsageBars, {rows: byTime, metric, label: timeChartLabel, unit: billingUnit})) :
         create(HistoryProviderCharts, {state: summary, provider, metric, rangeLabel, rangeKey: query.params,
           onSelect: row => apply({...filter, client: row.client_id,
-            tenant: row.attribution === "captured" ? row.tenant_id || "" : "", attribution: row.attribution === "captured" ? "" : "unknown"}, true)})),
-    create(PanelSection, {title: consoleText("history.details"), action: detailsOpen ?
-      button(consoleText("history.export"), {onClick: exportPage, disabled: !detail.data || detail.pending}) :
-      button(consoleText("history.loadDetails"), {onClick: () => setDetailsOpen(true)})},
-      detail.error && create(PanelNote, {error: true}, historyReadMessage("history.detailsError", detail)),
-      detail.pending && !detail.data && create(PanelNote, null, consoleText("history.detailsLoading")),
-      detail.data && !detail.data.rows?.length && create(PanelNote, null, consoleText("history.noRecords")),
-      detail.data?.rows?.length > 0 && create(HistoryTable, {rows: detail.data.rows, providers}),
-      detail.data?.total > 0 && create("div", {className: "history-pagination"},
-        button(consoleText("history.prevPage"), {disabled: page === 0 || detail.pending, onClick: () => setPage(page - 1)}),
-        create("span", {role: "status"}, consoleText("history.page", {page: consoleNumber(page + 1), pages: consoleNumber(maxPage + 1), total: quotaNumber.format(detail.data.total)})),
-        button(consoleText("history.nextPage"), {disabled: page >= maxPage || detail.pending, onClick: () => setPage(page + 1)}))));
+            tenant: row.attribution === "captured" ? row.tenant_id || "" : "", attribution: row.attribution === "captured" ? "" : "unknown"}, true, true)})),
+    create("div", {className: "history-details", tabIndex: -1, ref: detailTarget, role: "region", "aria-label": consoleText("history.details")},
+      create(PanelSection, {title: consoleText("history.details"), action: detailsOpen ?
+        button(consoleText("history.export"), {onClick: exportPage, disabled: !detail.data || detail.pending}) :
+        button(consoleText("history.loadDetails"), {onClick: () => setDetailsOpen(true)})},
+        detailsOpen && create("p", {className: "history-range"}, [provider.name,
+          filter.attribution === "unknown" ? consoleText("history.unknownIdentity") : tenantMap.get(filter.tenant) || filter.tenant,
+          userLabel, rangeLabel].filter(Boolean).join(" · ")),
+        detail.error && create(PanelNote, {error: true}, historyReadMessage("history.detailsError", detail)),
+        detail.pending && !detail.data && create(PanelNote, null, consoleText("history.detailsLoading")),
+        detail.data && !detail.data.rows?.length && create(PanelNote, null, consoleText("history.noRecords")),
+        detail.data?.rows?.length > 0 && create(HistoryTable, {rows: detail.data.rows, providers}),
+        detail.data?.total > 0 && create("div", {className: "history-pagination"},
+          button(consoleText("history.prevPage"), {disabled: page === 0 || detail.pending, onClick: () => setPage(page - 1)}),
+          create("span", {role: "status"}, consoleText("history.page", {page: consoleNumber(page + 1), pages: consoleNumber(maxPage + 1), total: quotaNumber.format(detail.data.total)})),
+          button(consoleText("history.nextPage"), {disabled: page >= maxPage || detail.pending, onClick: () => setPage(page + 1)})))));
   return create("div", {className: E9.page + " console-page tenant-history-page"},
-    create(ConsolePageHeader, {title: consoleText("nav.usageHistory")}),
-    create(HistoryUsageBoardSettings, {connected}),
-    providerChooser,
-    notice && create(PanelNote, {error: notice !== "history.userOutOfScope"}, consoleText(notice)),
-    results);
+    create(ConsolePageHeader, {title: consoleText("nav.usageHistory") + (providers.length === 1 && provider ? " · " + provider.name : "")}),
+    (!provider || providers.length > 1 || catalog.error) && providerChooser,
+    notice && create(PanelNote, {error: true}, consoleText(notice)),
+    results,
+    create(HistoryUsageBoardSettings, {connected}));
 }
 
 function HistoryTable({rows, providers}) {

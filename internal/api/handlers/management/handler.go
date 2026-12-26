@@ -59,6 +59,7 @@ type Handler struct {
 	planServiceDir          string
 	planConnectionHook      func(context.Context, *codex.PlanService, string) error
 	codexCatalogRefreshHook func(context.Context, string) error
+	codexCatalogLookupHook  func(string) ([]codex.CatalogModel, string, time.Time, bool)
 	configFilePath          string
 	mu                      sync.Mutex
 	clientChangeMu          sync.Mutex

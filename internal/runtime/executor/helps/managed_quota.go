@@ -45,6 +45,8 @@ var managedMeters = struct {
 
 // ManagedUpstreamState is populated by a verified read-only provider adapter, not client input.
 type ManagedUpstreamState struct {
+	refreshable         bool
+	rejectionStatus     int
 	Remaining           *quotameter.Amount `json:"remaining,omitempty"`
 	WeeklyCapacity      *quotameter.Amount `json:"weekly_capacity,omitempty"`
 	FiveHourCapacity    *quotameter.Amount `json:"five_hour_capacity,omitempty"`
@@ -193,6 +195,14 @@ type managedQuotaDenial struct{ *clienterror.GatewayError }
 func (e managedQuotaDenial) IsRequestStop() bool { return true }
 func (e managedQuotaDenial) Unwrap() error       { return e.GatewayError }
 
+// RefreshableOAuthRejection retains the gateway response while identifying
+// a rejected access token to the serialized OAuth refresh path.
+type RefreshableOAuthRejection struct{ *clienterror.GatewayError }
+
+func (e RefreshableOAuthRejection) Unwrap() error                 { return e.GatewayError }
+func (e RefreshableOAuthRejection) IsRequestStop() bool           { return true }
+func (e RefreshableOAuthRejection) RefreshableUnauthorized() bool { return true }
+
 func managedUpstreamVerificationError(provider string, cause error) error {
 	var gatewayErr *clienterror.GatewayError
 	if errors.As(cause, &gatewayErr) {
@@ -206,8 +216,14 @@ func managedUpstreamVerificationError(provider string, cause error) error {
 	if provider == "codex" && errors.As(cause, &usageErr) {
 		switch usageErr.status {
 		case http.StatusUnauthorized:
+			if usageErr.permanent {
+				response.Code, response.Retryable = "upstream_authentication_required", false
+				response.Message = "Upstream revoked the Codex OAuth credential. Reauthorize it in Authentication Files."
+				return managedQuotaDenial{response}
+			}
 			response.Code = "upstream_oauth_refresh_unavailable"
 			response.Message = "Upstream rejected the Codex OAuth access token during quota verification. Refresh the credential in Authentication Files."
+			return RefreshableOAuthRejection{response}
 		case http.StatusForbidden:
 			response.Code, response.Retryable = "upstream_account_restricted", false
 			response.Message = "The upstream account denied Codex OAuth quota access for this workspace"
@@ -362,17 +378,21 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 	}
 	localWindow := provider == "codex" && p.LocalWeeklyWindow
 	freeWithoutCycle := false
+	var currentCycle quotameter.CodexCycle
+	var hasCodexCycle bool
 	if provider == "codex" {
-		_, weekly := currentCodexCycle(p)
-		freeWithoutCycle = !weekly && freeCodexOAuth(auth)
-		localWindow = localWindow && !weekly && !freeWithoutCycle
+		currentCycle, hasCodexCycle = currentCodexCycle(p)
+		freeWithoutCycle = !hasCodexCycle && freeCodexOAuth(auth)
+		localWindow = localWindow && !hasCodexCycle && !freeWithoutCycle
 	}
 	if localWindow {
 		if _, ok := auth.Runtime.(*codexauth.PlanSession); !ok {
 			return deny("a verified Codex Plan session is required for the local weekly window")
 		}
 	}
-	if !localWindow && (s.ObservedAt.IsZero() || now.Sub(s.ObservedAt) > time.Duration(ttl)*time.Second || (provider != "deepseek" && !s.WeeklyReset.IsZero() && !now.Before(s.WeeklyReset))) {
+	cycleExpiredRefresh := provider == "codex" && hasCodexCycle && !now.Before(currentCycle.End) &&
+		(s.ObservedAt.Before(currentCycle.End) || now.Sub(s.ObservedAt) >= CodexQuotaPollInterval)
+	if !localWindow && (s.ObservedAt.IsZero() || now.Sub(s.ObservedAt) > time.Duration(ttl)*time.Second || (provider != "deepseek" && !s.WeeklyReset.IsZero() && !now.Before(s.WeeklyReset)) || cycleExpiredRefresh) {
 		if errRefresh := RefreshManagedUpstreamState(ctx, cfg, provider, auth); errRefresh != nil {
 			if errCtx := ctx.Err(); errCtx != nil {
 				return nil, errCtx
@@ -389,13 +409,13 @@ func BeginManagedAttempt(ctx context.Context, cfg *config.Config, provider strin
 		return nil, managedUpstreamVerificationError(provider, nil)
 	}
 	if fresh && !s.Allowed {
+		if provider == "codex" && s.refreshable {
+			return nil, managedUpstreamVerificationError(provider, &codexQuotaReadError{status: http.StatusUnauthorized})
+		}
 		if s.Remaining != nil && *s.Remaining <= 0 {
 			return denyWithCode(http.StatusServiceUnavailable, "upstream_rate_limit_exceeded", "The upstream account has no available quota")
 		}
 		return denyWithCode(http.StatusServiceUnavailable, "upstream_account_restricted", "The upstream account rejected requests for the verified quota window")
-	}
-	if provider == "codex" && fresh && s.UsedPercent >= p.AccountProtection.StopUsedPercent {
-		return denyWithCode(http.StatusServiceUnavailable, "upstream_rate_limit_exceeded", "upstream package protection threshold reached")
 	}
 	if freeWithoutCycle && s.WeeklyReset.IsZero() && !verifiedFreeCodexUsage(auth, s) {
 		return deny("Codex Free upstream permission is unverified for this workspace")

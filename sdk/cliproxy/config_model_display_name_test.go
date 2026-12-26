@@ -102,7 +102,7 @@ func TestBuildConfigModelsDisplayNameFallback(t *testing.T) {
 	model := buildClaudeConfigModels(&config.ClaudeKey{Models: []config.ClaudeModel{{
 		Name: "claude-upstream", Alias: "claude-catalog",
 	}}})[0]
-	if model.DisplayName != "claude-upstream" {
-		t.Fatalf("DisplayName = %q, want upstream model name", model.DisplayName)
+	if model.DisplayName != "claude-catalog" {
+		t.Fatalf("DisplayName = %q, want public model name", model.DisplayName)
 	}
 }

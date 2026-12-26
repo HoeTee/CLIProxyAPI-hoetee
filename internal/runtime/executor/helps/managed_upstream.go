@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	codexauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/glmquota"
@@ -65,7 +66,12 @@ func readCodexOAuthWeeklyQuota(ctx context.Context, auth *coreauth.Auth, client 
 		}
 	}()
 	if res.StatusCode != http.StatusOK {
-		return state, &codexQuotaReadError{status: res.StatusCode, retryAt: quotaRetryAt(res.Header.Get("Retry-After"), now())}
+		failure := &codexQuotaReadError{status: res.StatusCode, retryAt: quotaRetryAt(res.Header.Get("Retry-After"), now())}
+		if res.StatusCode == http.StatusUnauthorized {
+			body, _ := io.ReadAll(io.LimitReader(res.Body, 16*1024))
+			failure.permanent = codexauth.RequiresRelogin(errors.New(string(body)))
+		}
+		return state, failure
 	}
 	payload, err := io.ReadAll(io.LimitReader(res.Body, 256*1024+1))
 	if err != nil || len(payload) > 256*1024 || !gjson.ValidBytes(payload) {
@@ -236,8 +242,12 @@ func RefreshManagedUpstreamState(ctx context.Context, cfg *config.Config, provid
 				entry.mu.Lock()
 				nextPoll, lastError := entry.state.NextPoll, strings.TrimSpace(entry.state.LastError)
 				backingOff := entry.state.Failures > 0 && time.Now().Before(nextPoll)
+				refreshable := entry.state.Refreshable
 				entry.mu.Unlock()
 				if backingOff {
+					if refreshable {
+						return nil, &codexQuotaReadError{status: http.StatusUnauthorized, retryAt: nextPoll}
+					}
 					if lastError == "" {
 						lastError = "previous Codex quota query failed"
 					}
@@ -262,7 +272,7 @@ func refreshManagedUpstreamState(ctx context.Context, cfg *config.Config, provid
 			recordCodexMonitorFailure(cfg, p, err, now)
 			var rejected *codexQuotaReadError
 			if freeCodexOAuth(auth) && errors.As(err, &rejected) {
-				ObserveManagedUpstreamFailure(cfg, provider, auth, rejected.status, now)
+				observeManagedRejection(cfg, provider, auth, rejected.status, now, rejected.status == http.StatusUnauthorized && !rejected.permanent)
 			}
 		}
 		return err
@@ -312,6 +322,32 @@ func InspectManagedUpstreamState(ctx context.Context, cfg *config.Config, provid
 	return inspectManagedUpstreamState(ctx, cfg, provider, auth, p)
 }
 
+// NotifyManagedCredentialRotated drops stale authentication failures only.
+// Admission must still obtain verified evidence for this exact account and pool.
+func NotifyManagedCredentialRotated(cfg *config.Config, auth *coreauth.Auth) {
+	if cfg == nil || auth == nil || auth.Provider != "codex" || auth.AuthKind() != coreauth.AuthKindOAuth || coreauth.IsProtectedPlanAuth(auth) {
+		return
+	}
+	p, err := managedBoundPolicy(cfg, "codex", auth)
+	if err != nil {
+		return
+	}
+	reset := false
+	if entry, errEntry := codexMonitorFor(cfg, p); errEntry == nil {
+		reset, err = entry.resetAuthFailureState()
+		if err != nil {
+			log.WithError(err).Warn("persist Codex authentication recovery")
+		}
+	}
+	key := "codex:" + p.AccountID + ":" + p.PoolID
+	managedMeters.Lock()
+	defer managedMeters.Unlock()
+	state := managedMeters.states[key]
+	if reset && state.Allowed || state.rejectionStatus == http.StatusUnauthorized || state.rejectionStatus == http.StatusForbidden {
+		delete(managedMeters.states, key)
+	}
+}
+
 // InvalidateManagedUpstreamState discards stale permission without fabricating
 // quota evidence or changing the account's financial journal and cycle binding.
 func InvalidateManagedUpstreamState(provider, account, pool string) {
@@ -343,6 +379,10 @@ func inspectManagedUpstreamState(ctx context.Context, cfg *config.Config, provid
 // ObserveManagedUpstreamFailure invalidates the selected account's cached
 // permission immediately. A fresh verified query is required before admission.
 func ObserveManagedUpstreamFailure(cfg *config.Config, provider string, auth *coreauth.Auth, status int, at time.Time) {
+	observeManagedRejection(cfg, provider, auth, status, at, false)
+}
+
+func observeManagedRejection(cfg *config.Config, provider string, auth *coreauth.Auth, status int, at time.Time, refreshable bool) {
 	provider = cfg.ProtocolProvider(provider)
 	if status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusTooManyRequests {
 		return
@@ -351,7 +391,7 @@ func ObserveManagedUpstreamFailure(cfg *config.Config, provider string, auth *co
 	if err != nil {
 		return
 	}
-	_ = ObserveManagedUpstreamState(ManagedUpstreamState{Provider: provider, AccountID: p.AccountID, PoolID: p.PoolID, Source: "upstream-http-rejection", ObservedAt: at, Allowed: false, Reason: fmt.Sprintf("upstream account returned HTTP %d", status)})
+	_ = ObserveManagedUpstreamState(ManagedUpstreamState{Provider: provider, AccountID: p.AccountID, PoolID: p.PoolID, Source: "upstream-http-rejection", rejectionStatus: status, refreshable: refreshable, ObservedAt: at, Allowed: false, Reason: fmt.Sprintf("upstream account returned HTTP %d", status)})
 }
 
 // ObserveManagedUpstreamEvent handles the documented account-wide Plan failures

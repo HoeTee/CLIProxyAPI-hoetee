@@ -34,7 +34,7 @@ type ProviderQuotaPolicy struct {
 	CalendarSource     string            `yaml:"calendar-source" json:"calendar-source"`
 	Holidays           []string          `yaml:"holidays" json:"holidays"`
 	AccountProtection  struct {
-		StopUsedPercent int `yaml:"stop-used-percent" json:"stop-used-percent"`
+		StopUsedPercent int `yaml:"stop-used-percent,omitempty" json:"stop-used-percent,omitempty"`
 		StateTTLSeconds int `yaml:"state-ttl-seconds" json:"state-ttl-seconds"`
 	} `yaml:"account-protection" json:"account-protection"`
 }
@@ -169,8 +169,8 @@ func (c *Config) ValidateClients() error {
 				}
 			}
 		}
-		if provider == "codex" && (p.AccountProtection.StopUsedPercent <= 0 || p.AccountProtection.StopUsedPercent > 100) {
-			return errors.New("codex account protection threshold must be in (0, 100]")
+		if provider == "codex" && (p.AccountProtection.StopUsedPercent < 0 || p.AccountProtection.StopUsedPercent > 100) {
+			return errors.New("codex account protection threshold must be in [0, 100]")
 		}
 		if provider == "glm-coding-plan" && (p.FiveHourPoints <= 0 || p.WeeklyPoints <= 0) {
 			return errors.New("GLM requires positive shared point capacities")

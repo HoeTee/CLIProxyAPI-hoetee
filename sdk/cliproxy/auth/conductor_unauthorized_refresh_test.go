@@ -19,6 +19,7 @@ type unauthorizedRefreshExecutor struct {
 	refreshCalls  int
 	tokenInvalid  map[string]struct{}
 	refreshFail   bool
+	rejection     error
 	refreshTokens map[string]string
 }
 
@@ -31,6 +32,9 @@ func (e *unauthorizedRefreshExecutor) Execute(_ context.Context, auth *Auth, _ c
 	_, invalid := e.tokenInvalid[token]
 	e.mu.Unlock()
 	if invalid {
+		if e.rejection != nil {
+			return cliproxyexecutor.Response{}, e.rejection
+		}
 		return cliproxyexecutor.Response{}, &Error{
 			HTTPStatus: http.StatusUnauthorized,
 			Message:    "Your authentication token has been invalidated. Please try signing in again.",
@@ -46,6 +50,9 @@ func (e *unauthorizedRefreshExecutor) ExecuteStream(_ context.Context, auth *Aut
 	_, invalid := e.tokenInvalid[token]
 	e.mu.Unlock()
 	if invalid {
+		if e.rejection != nil {
+			return nil, e.rejection
+		}
 		return nil, &Error{
 			HTTPStatus: http.StatusUnauthorized,
 			Message:    "Your authentication token has been invalidated. Please try signing in again.",
@@ -332,5 +339,40 @@ func TestManager_Execute_UnauthorizedRefreshThenRetryStillFailsFallsBackOnce(t *
 	}
 	if got := executor.ExecuteCalls(); len(got) != 3 || got[0] != primary.ID || got[1] != primary.ID || got[2] != backup.ID {
 		t.Fatalf("Execute calls = %v, want [primary, primary, backup]", got)
+	}
+}
+
+type managedUnauthorizedFixture struct{ error }
+
+func (managedUnauthorizedFixture) RefreshableUnauthorized() bool { return true }
+func (managedUnauthorizedFixture) IsRequestStop() bool           { return true }
+
+func TestManagedUnauthorizedRefreshesOnce(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		m, executor, primary, _, model := newUnauthorizedRefreshFixture(t, false)
+		executor.rejection = managedUnauthorizedFixture{&Error{HTTPStatus: 503, Message: "verification failed"}}
+		req := cliproxyexecutor.Request{Model: model}
+		opts := managedQuotaFixtureOptions(cliproxyexecutor.Options{})
+		var calls []string
+		if stream {
+			out, err := m.ExecuteStream(context.Background(), []string{"codex"}, req, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for chunk := range out.Chunks {
+				if chunk.Err != nil {
+					t.Fatal(chunk.Err)
+				}
+			}
+			calls = executor.StreamCalls()
+		} else {
+			if _, err := m.Execute(context.Background(), []string{"codex"}, req, opts); err != nil {
+				t.Fatal(err)
+			}
+			calls = executor.ExecuteCalls()
+		}
+		if executor.RefreshCalls() != 1 || len(calls) != 2 || calls[0] != primary.ID || calls[1] != primary.ID {
+			t.Fatalf("stream=%v calls=%v refresh=%d", stream, calls, executor.RefreshCalls())
+		}
 	}
 }

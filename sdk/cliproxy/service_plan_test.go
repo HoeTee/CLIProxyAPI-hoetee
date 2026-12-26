@@ -31,6 +31,15 @@ func TestPlanModelReconciliationRetainsAccountCatalogAndRemovesOldStore(t *testi
 	if len(models) != 1 || models[0].ID != "team-verified-account-model" || models[0].RouteModelID != "verified-account-model" {
 		t.Fatalf("generic catalog replaced account catalog: %+v", models)
 	}
+	coreauth.SetOAuthModelAliasesAttribute(a, []config.OAuthModelAlias{{Name: "verified-account-model", Alias: "writer"}})
+	if _, err := manager.Update(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	s.registerModelsForAuth(ctx, a)
+	models = GlobalModelRegistry().GetModelsForClient(a.ID)
+	if len(models) != 1 || models[0].ID != "team-writer" || s.planCatalogs[a.ID][0].ID != "verified-account-model" {
+		t.Fatalf("Plan routes %+v", models)
+	}
 	a.Disabled = true
 	if _, err := manager.Update(ctx, a); err != nil {
 		t.Fatal(err)

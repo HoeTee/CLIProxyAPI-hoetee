@@ -46,6 +46,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/provider-overview", s.mgmt.GetProviderOverview)
 		mgmt.GET("/codex-plan/status", s.mgmt.GetPlanConnections)
 		mgmt.POST("/codex-plan/auth/start", s.mgmt.StartPlanSignIn)
+		mgmt.POST("/codex-plan/auth/cancel", s.mgmt.CancelPlanSignIn)
 		mgmt.POST("/codex-plan/auth/callback", s.mgmt.CompletePlanSignIn)
 		mgmt.GET("/codex-plan/auth/flow/:state", s.mgmt.GetPlanSignInFlow)
 		mgmt.PATCH("/codex-plan/:id", s.mgmt.UpdatePlanConnection)
@@ -241,6 +242,7 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/auth-files", s.mgmt.ListAuthFiles)
 		mgmt.GET("/auth-files/models", s.mgmt.GetAuthFileModels)
+		mgmt.POST("/auth-files/models/refresh", s.mgmt.RefreshAuthFileModels)
 		mgmt.GET("/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
 		mgmt.GET("/auth-files/download", s.mgmt.DownloadAuthFile)
 		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)

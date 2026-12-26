@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import server
 import snapshots
 
 
@@ -30,6 +31,47 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(restarted.select("different-credential-or-scope"), (None, False))
         self.now.return_value = self.cutoff + timedelta(seconds=1)
         self.assertEqual(restarted.select("scope-a"), (self.snapshot, True))
+
+    def test_restart_filters_legacy_users_on_scoped_and_aggregate_reads(self):
+        options = {"providers": [{"id": "codex", "unit": "credits", "status": "active"}],
+                   "tenants": [{"id": "staff", "name": "Staff"}], "defaults": {"tenant": "staff"},
+                   "client_revision": "1", "gateway_revision": "1"}
+
+        def reports(provider):
+            field = "billed_amount" if provider else "points"
+            users = [{"id": "idle", "calls": 0, field: None},
+                     {"id": "zero", "calls": 0, field: "0.000"},
+                     {"id": "calls", "calls": 1},
+                     {"id": "tokens", "calls": 0, "input_tokens": 2},
+                     {"id": "charge", "calls": 0, field: "0.125"}]
+            return {period: {"period": period, "tenant": "staff", "provider": provider,
+                             "billing_unit": "credits" if provider else "points",
+                             "users": users, "totals": {"calls": 1, "tokens": 2, field: "0.125"},
+                             "to": self.cutoff.isoformat()} for period in server.periods.PERIODS}
+
+        scope = server._scope_fingerprint("test-board", options)
+        legacy = {"staff": {"providers": {"codex": reports("codex")}, "aggregate": reports(None)}}
+        snapshot = snapshots.Snapshot(scope, self.cutoff, self.cutoff, {}, legacy)
+        self.assertTrue(snapshots.SnapshotPublisher(self.path, lambda: snapshot, self.now).refresh())
+        previous = self.path.read_bytes()
+        self.now.return_value += timedelta(minutes=10)
+        restarted = snapshots.SnapshotPublisher(self.path, Mock(), self.now)
+        handler = object.__new__(server.Handler)
+        handler.server = Mock(snapshots=restarted)
+        handler._send_json = Mock()
+        with (patch.dict("os.environ", {"CLIPROXY_MANAGEMENT_KEY": "test-board"}),
+              patch.object(server, "_get_options", return_value=options)):
+            for period in server.periods.PERIODS:
+                for query in ({}, {"tenant": "staff"}, {"provider": "codex", "tenant": "staff"}):
+                    handler._send_payload(period, query)
+                    status, payload = handler._send_json.call_args.args
+                    self.assertEqual(status, 200)
+                    self.assertEqual([u["id"] for u in payload["users"]], ["calls", "tokens", "charge"])
+                    self.assertEqual(payload["totals"]["billed_amount" if query else "points"], "0.125")
+                    self.assertEqual(payload["to"], self.cutoff.isoformat())
+                    self.assertTrue(payload["snapshot_stale"])
+        self.assertEqual(restarted.select(scope)[0], snapshot)
+        self.assertEqual(self.path.read_bytes(), previous)
 
     def test_failed_build_or_write_keeps_previous_complete_file(self):
         build = Mock(return_value=self.snapshot)

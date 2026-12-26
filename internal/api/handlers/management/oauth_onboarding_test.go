@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -432,5 +434,283 @@ func TestOAuthFailedLegacyBoundCodexSetupKeepsUsablePool(t *testing.T) {
 	current, _ := h.authManager.GetByID("personal-oauth")
 	if current.OAuthProviderSetupPending() || current.Prefix != "" || after.WeeklyCredits != before.WeeklyCredits || after.PoolID != before.PoolID || after.LedgerPath != before.LedgerPath || current.OAuthProviderID() != "codex" {
 		t.Fatal("first failed profile setup disabled an existing legacy Codex pool")
+	}
+}
+
+func TestOAuthTargetMismatchBeforeAnyWrite(t *testing.T) {
+	for _, tc := range []struct{ name, provider, workspace, member string }{
+		{"provider", "claude", "personal-oauth", "member"}, {"workspace", "codex", "other", "member"},
+		{"member", "codex", "personal-oauth", "other"}, {"account", "codex", "business-oauth", "member"},
+		{"deleted", "codex", "personal-oauth", "member"}, {"missing claims", "codex", "", ""},
+		{"replaced on disk", "codex", "personal-oauth", "member"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, router, contexts := onboardingFixture(t)
+			state := onboardingStart(t, router, "codex", "Existing", "", "personal-oauth", 200)
+			if tc.name == "deleted" {
+				h.authManager.Remove(t.Context(), "personal-oauth")
+			}
+			if tc.name == "replaced on disk" {
+				target, _ := h.authManager.GetByID("personal-oauth")
+				path := filepath.Join(h.cfg.AuthDir, target.ID)
+				target.Attributes = map[string]string{"path": path}
+				if err := os.MkdirAll(h.cfg.AuthDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				data, _ := json.Marshal(map[string]string{"type": "codex", "id_token": codexIdentityToken("other", "member", "plus")})
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.authManager.Update(coreauth.WithSkipPersist(t.Context()), target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := &pluginLoginRollbackStore{}
+			h.tokenStore = store
+			h.postAuthHook = func(context.Context, *coreauth.Auth) error { t.Fatal("unexpected hook"); return nil }
+			record := &coreauth.Auth{ID: "personal-oauth", FileName: "personal-oauth", Provider: tc.provider, Metadata: map[string]any{"id_token": codexIdentityToken(tc.workspace, tc.member, "plus"), "account_id": tc.workspace, "access_token": "fresh"}}
+			path, err := h.saveTokenRecord(contexts[state], record)
+			if path != "" || !errors.Is(err, errOAuthTargetMismatch) || len(store.saved) != 0 || len(store.deleted) != 0 || oauthOnboardingStatusResponse(state, "error", "")["auth_id"] != nil {
+				t.Fatalf("path=%s err=%v writes=%v deletes=%v", path, err, store.saved, store.deleted)
+			}
+		})
+	}
+}
+
+func startBoundLogin(t *testing.T, r *gin.Engine, contexts map[string]context.Context, protocol, id string) context.Context {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/start?protocol="+protocol+"&auth_id="+url.QueryEscape(id), nil))
+	var result struct{ State string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || contexts[result.State] == nil {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	return contexts[result.State]
+}
+
+func TestOAuthTargetOnlyPreservesProfileAndAllocations(t *testing.T) {
+	h, r, contexts := onboardingFixture(t)
+	provider := namedCreate(t, r, "personal-oauth", "Personal")
+	namedBudget(t, r, provider.ID, "personal-oauth", "100")
+	namedChange(t, r, http.MethodPatch, "/policies/"+provider.ID, map[string]any{"clients": []any{map[string]any{"id": "owner", "policy": map[string]string{"weekly-credits": "40"}}}}, 200)
+	h.cfg.Clients[0].AllowedProviders = []string{provider.ID}
+	target, _ := h.authManager.GetByID("personal-oauth")
+	target.Prefix, target.Disabled = "saved", true
+	profile := map[string]any{"provider_name": "Personal", "provider_id": provider.ID, "prefix": "saved", "priority": float64(9), "disabled": true, "disable_cooling": true, "selected_models": []any{"model"}, "model_aliases": map[string]any{"model": "alias"}}
+	for key, value := range profile {
+		target.Metadata[key] = value
+	}
+	target.FileName = target.ID
+	if _, err := h.tokenStoreWithBaseDir().Save(coreauth.WithAuthCreationIntent(t.Context()), target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.authManager.Update(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	rotations := 0
+	h.authManager.SetCredentialRotationHook(func(*config.Config, *coreauth.Auth) { rotations++ })
+	pools, _ := h.cfg.CodexPools()
+	before := h.cfg.CloneForRuntime()
+	ctx := startBoundLogin(t, r, contexts, "codex", target.ID)
+	record := &coreauth.Auth{ID: "different.json", FileName: "different.json", Provider: "codex", Storage: &codexauth.CodexTokenStorage{IDToken: codexIdentityToken(target.ID, "member", "plus"), AccountID: target.ID, AccessToken: "fresh", Type: "codex"}}
+	path, err := h.saveTokenRecord(ctx, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	var saved map[string]any
+	if err != nil || json.Unmarshal(data, &saved) != nil || saved["access_token"] != "fresh" || filepath.Base(path) != target.ID {
+		t.Fatal("credential not replaced in place")
+	}
+	for key, value := range profile {
+		if !reflect.DeepEqual(saved[key], value) {
+			t.Errorf("profile field %s changed", key)
+		}
+	}
+	after, _ := h.cfg.CodexPools()
+	if rotations != 1 {
+		t.Fatalf("interactive rotations=%d", rotations)
+	}
+	if !reflect.DeepEqual(pools, after) || !reflect.DeepEqual(before.Clients, h.cfg.Clients) {
+		t.Fatal("quota pool, ledger, permissions or allocations changed")
+	}
+}
+
+func TestKimiTargetReplacesOriginalFilename(t *testing.T) {
+	for _, provider := range []string{"kimi", "kimi-ai"} {
+		t.Run(provider, func(t *testing.T) {
+			h, r, contexts := onboardingFixture(t)
+			target := &coreauth.Auth{ID: "original.json", FileName: "original.json", Provider: provider, Metadata: map[string]any{"type": provider, "access_token": "old", "user_id": "member", "provider_name": "Saved"}}
+			if _, err := h.authManager.Register(t.Context(), target); err != nil {
+				t.Fatal(err)
+			}
+			ctx := startBoundLogin(t, r, contexts, provider, target.ID)
+			token := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"user_id":"member"}`)) + ".c2ln"
+			incoming := &coreauth.Auth{ID: "timestamp.json", FileName: "timestamp.json", Provider: provider, Metadata: map[string]any{"type": provider, "access_token": token}}
+			path, err := h.saveTokenRecord(ctx, incoming)
+			if err != nil || filepath.Base(path) != target.ID || incoming.ID != target.ID || incoming.OAuthProviderName() != "Saved" {
+				t.Fatalf("path=%s id=%s err=%v", path, incoming.ID, err)
+			}
+			if _, err := os.Stat(filepath.Join(h.cfg.AuthDir, "timestamp.json")); !os.IsNotExist(err) {
+				t.Fatal("unrelated timestamp file created")
+			}
+		})
+	}
+}
+
+func TestKimiTargetRequiresMatchingIdentityBeforeAnyWrite(t *testing.T) {
+	for _, provider := range []string{"kimi", "kimi-ai"} {
+		for _, tc := range []struct{ name, before, after string }{
+			{"unverifiable", "", ""}, {"missing old", "", "a"}, {"missing new", "a", ""}, {"different", "a", "b"}, {"different member", "a", "a"},
+		} {
+			t.Run(provider+"/"+tc.name, func(t *testing.T) {
+				h, router, contexts := onboardingFixture(t)
+				record := func(account string) *coreauth.Auth {
+					return &coreauth.Auth{ID: "original.json", FileName: "original.json", Provider: provider,
+						Metadata: map[string]any{"type": provider, "provider_name": "Saved", "device_id": "shared", "workspace_id": "shared", "access_token": "opaque", "account_id": account}}
+				}
+				target := record(tc.before)
+				incoming := record(tc.after)
+				if tc.name == "different member" {
+					target.Metadata["user_id"], incoming.Metadata["user_id"] = "one", "two"
+				}
+				if _, err := h.authManager.Register(t.Context(), target); err != nil {
+					t.Fatal(err)
+				}
+				ctx := startBoundLogin(t, router, contexts, provider, target.ID)
+				store := &pluginLoginRollbackStore{}
+				h.tokenStore = store
+				h.postAuthHook = func(context.Context, *coreauth.Auth) error { t.Fatal("unexpected write hook"); return nil }
+				path, err := h.saveTokenRecord(ctx, incoming)
+				if path != "" || !errors.Is(err, errOAuthTargetMismatch) || !strings.Contains(oauthProviderSaveError(ctx, err), "new credential") || len(store.saved)+len(store.deleted) != 0 {
+					t.Fatalf("path=%s err=%v writes=%v deletes=%v", path, err, store.saved, store.deleted)
+				}
+			})
+		}
+	}
+}
+
+func TestOAuthAndPlanCancelReleaseOnlyTheirOwnNames(t *testing.T) {
+	h, router, _ := onboardingFixture(t)
+	router.DELETE("/oauth-session", h.CancelAuthSession)
+	router.POST("/codex-plan/auth/start", h.StartPlanSignIn)
+	router.POST("/codex-plan/auth/cancel", h.CancelPlanSignIn)
+	const body = `{"manual_callback":true,"provider_name":"Pending","model_prefix":"pending"}`
+	start := func() string {
+		result := policyCall(t, router, http.MethodPost, "/codex-plan/auth/start", body, 200)
+		var state string
+		if json.Unmarshal(result["state"], &state) != nil || state == "" {
+			t.Fatal("missing Plan state")
+		}
+		t.Cleanup(func() { releaseOAuthProviderReservation(state) })
+		return state
+	}
+	state := start()
+	onboardingStart(t, router, "codex", "Pending", "pending", "", 409)
+	cancel := func(state string) bool {
+		result := policyCall(t, router, http.MethodPost, "/codex-plan/auth/cancel", `{"state":"`+state+`"}`, 200)
+		return string(result["cancelled"]) == "true"
+	}
+	if !cancel(state) || cancel(state) {
+		t.Fatal("Plan cancellation must succeed once")
+	}
+	ordinary := onboardingStart(t, router, "codex", "Pending", "pending", "", 200)
+	if cancel(ordinary) {
+		t.Fatal("Plan cancelled ordinary OAuth")
+	}
+	policyCall(t, router, http.MethodPost, "/codex-plan/auth/start", body, 409)
+	policyCall(t, router, http.MethodDelete, "/oauth-session?state="+ordinary, "", 200)
+	if IsOAuthSessionPending(ordinary, "codex") || !cancel(start()) {
+		t.Fatal("ordinary cancellation did not release the session and provider name")
+	}
+}
+
+func TestOAuthTargetedReloginSupersedesPendingSessionForSameAuthID(t *testing.T) {
+	h, r, contexts := onboardingFixture(t)
+	target := &coreauth.Auth{
+		ID:       "codex-recreational.json",
+		FileName: "codex-recreational.json",
+		Provider: "codex",
+		Metadata: map[string]any{
+			"type":          "codex",
+			"provider_name": "codex-recreational",
+			"email":         "owner@example.com",
+		},
+	}
+	if _, err := h.authManager.Register(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+
+	firstCtx := startBoundLogin(t, r, contexts, "codex", target.ID)
+	firstState, _ := firstCtx.Value(oauthOnboardingStateKey{}).(string)
+	if !IsOAuthSessionPending(firstState, "codex") {
+		t.Fatalf("expected first session %q to be pending", firstState)
+	}
+
+	// Re-starting authorization for the same auth_id must supersede the old session instead of returning 409.
+	secondCtx := startBoundLogin(t, r, contexts, "codex", target.ID)
+	secondState, _ := secondCtx.Value(oauthOnboardingStateKey{}).(string)
+	if secondState == "" || secondState == firstState {
+		t.Fatalf("expected distinct second state, got first=%q second=%q", firstState, secondState)
+	}
+	if IsOAuthSessionPending(firstState, "codex") {
+		t.Fatalf("expected superseded first session %q to be cancelled", firstState)
+	}
+	if err := guardOAuthSessionPendingForSave(firstState, "codex"); !errors.Is(err, errOAuthSessionNotPending) {
+		t.Fatalf("guardOAuthSessionPendingForSave(first) = %v, want errOAuthSessionNotPending", err)
+	}
+	if !IsOAuthSessionPending(secondState, "codex") {
+		t.Fatalf("expected second session %q to remain pending", secondState)
+	}
+
+	// A different authorization attempting to claim the same provider name must still receive 409 Conflict.
+	onboardingStart(t, r, "codex", "codex-recreational", "", "", http.StatusConflict)
+
+	// Another targeted credential attempting to reuse the same provider name must also receive 409 Conflict.
+	other := &coreauth.Auth{
+		ID:       "codex-other.json",
+		FileName: "codex-other.json",
+		Provider: "codex",
+		Metadata: map[string]any{
+			"type":          "codex",
+			"provider_name": "codex-other",
+			"email":         "other@example.com",
+		},
+	}
+	if _, err := h.authManager.Register(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	onboardingStart(t, r, "codex", "codex-recreational", "", other.ID, http.StatusConflict)
+}
+
+func TestOAuthRequestCodexTokenReleasesReservationWhenCallbackSetupFails(t *testing.T) {
+	h, _, _ := onboardingFixture(t)
+	h.cfg.Port = 0 // Force managementCallbackURL to fail after registerOAuthSession.
+	target := &coreauth.Auth{
+		ID:       "codex-recreational.json",
+		FileName: "codex-recreational.json",
+		Provider: "codex",
+		Metadata: map[string]any{
+			"type":          "codex",
+			"provider_name": "codex-recreational",
+			"email":         "owner@example.com",
+		},
+	}
+	if _, err := h.authManager.Register(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.GET("/codex-auth-url", h.OAuthProviderOnboarding(h.RequestCodexToken))
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/codex-auth-url?auth_id="+url.QueryEscape(target.ID)+"&is_webui=true", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d body=%s, want 500", rec.Code, rec.Body.String())
+	}
+	oauthProviderReservations.Lock()
+	remaining := len(oauthProviderReservations.drafts)
+	oauthProviderReservations.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected reservation to be released after callback setup failure, got %d remaining", remaining)
 	}
 }

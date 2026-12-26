@@ -130,8 +130,8 @@ func TestPlanAuthFileRecordCanBeRenamedDisabledAndRemoved(t *testing.T) {
 	if !strings.Contains(models, "gpt-6.2-sol") {
 		t.Fatalf("Plan models were not available from the list: %s", models)
 	}
-	response := request(http.MethodPatch, "/plan/"+registrationID, `{"provider_name":"Managed Plan","model_prefix":"managed","disabled":true}`, http.StatusOK)
-	if !strings.Contains(response, `"disabled":true`) || !strings.Contains(response, `"provider_name":"Managed Plan"`) {
+	response := request(http.MethodPatch, "/plan/"+registrationID, `{"provider_name":"Managed Plan","model_prefix":"managed","model_aliases":[{"name":"gpt-6.2-sol","alias":"writer"}],"disabled":true}`, http.StatusOK)
+	if !strings.Contains(response, `"alias":"writer"`) || !strings.Contains(response, `"disabled":true`) || !strings.Contains(response, `"provider_name":"Managed Plan"`) {
 		t.Fatalf("Plan settings were not saved: %s", response)
 	}
 	if len(registry.GetGlobalRegistry().GetModelsForClient(authID)) != 0 {
@@ -145,5 +145,22 @@ func TestPlanAuthFileRecordCanBeRenamedDisabledAndRemoved(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "codex.ndjson")); err != nil || string(data) != "existing ledger" {
 		t.Fatalf("remove changed ledger: %q, %v", data, err)
+	}
+}
+
+func TestPlanAliasProspectiveNamespace(t *testing.T) {
+	status := codex.PlanStatus{RegistrationID: "alias-fixture", PlanProfile: codex.PlanProfile{ProviderName: "Plan", ModelPrefix: "prev"}}
+	reg := registry.GetGlobalRegistry()
+	id := planAuthID(status.RegistrationID)
+	reg.RegisterClient(id, "codex", []*registry.ModelInfo{{ID: "prev-old", RouteModelID: "old", MetadataModelID: "raw"}})
+	t.Cleanup(func() { reg.UnregisterClient(id) })
+	h := &Handler{cfg: &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{Name: "Owner", Models: []config.OpenAICompatibilityModel{{Name: "TEAM-WRITER"}}}}}}
+	profile := codex.PlanProfile{ProviderName: "Plan", ModelPrefix: "team", ModelAliases: []config.OAuthModelAlias{{Name: "raw", Alias: "writer"}}}
+	if err := h.validatePlanProfile(status, profile, true); err == nil || !strings.Contains(err.Error(), "Owner") {
+		t.Fatalf("conflict: %v", err)
+	}
+	profile.ModelAliases = nil
+	if err := h.validatePlanProfile(status, profile, true); err != nil {
+		t.Fatal(err)
 	}
 }

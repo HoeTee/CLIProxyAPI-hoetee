@@ -16,6 +16,8 @@ Ark upstreams use their stable registered provider IDs and publish `AFP` as thei
 
 Put a monitoring switch for each provider in the management console's Usage History page. Persist it by stable provider ID. The first migration preserves monitoring for existing providers and new providers default to disabled after migration.
 
+Place these controls in a collapsed management section after the report. Opening it reads the current settings. Show the effect on board visitors before a confirmed write. Offer undo against the saved revision. Report queries and metric changes never write monitoring settings. [Report scope and cutoff](0029-preserve-report-scope-and-cutoff.md)
+
 The board service uses its existing Management Key to read `GET /v0/management/usage-board/providers`. The response decides which providers are available and supplies their stable IDs, names, statuses, and billing units. Apply the provider and tenant restrictions before serving a report or looking up its cache. Associate each cached aggregate with its permitted providers. [Usage board report queries](0010-aggregate-usage-board-reports-in-the-gateway.md) describes how the board fetches report data.
 
 The gateway continues enforcing its existing scope for separately authenticated read-only callers. An administrator using a Management Key directly can read history across providers. [Removed users' records](0009-retain-removed-user-usage-in-database.md) are available through SQLite while the ID is unregistered. The board applies the operator's monitoring settings within the board service for deployments that use that key.

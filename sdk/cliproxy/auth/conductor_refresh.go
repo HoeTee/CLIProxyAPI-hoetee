@@ -359,16 +359,25 @@ func authRefreshToken(auth *Auth) string {
 	return authMetadataString(auth, "refreshToken")
 }
 
+// HasRefreshCredential reports whether a silent OAuth exchange is possible.
+func HasRefreshCredential(auth *Auth) bool { return authHasRefreshCredential(auth) }
+
 func authHasRefreshCredential(auth *Auth) bool {
-	if authMetadataString(auth, "refresh_token") != "" {
-		return true
-	}
-	if authMetadataString(auth, "refreshToken") != "" {
+	if authRefreshToken(auth) != "" {
 		return true
 	}
 	// Meta exchanges its device token for a replacement API key after a 401.
 	return auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta") &&
 		(authMetadataString(auth, "dca_token") != "" || strings.TrimSpace(auth.Attributes["dca_token"]) != "")
+}
+
+// OAuthTokensRotated excludes metadata, ID token updates and removal of credentials.
+func OAuthTokensRotated(before, after *Auth) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	access, refresh := authAccessToken(after), authRefreshToken(after)
+	return access != "" && access != authAccessToken(before) || refresh != "" && refresh != authRefreshToken(before)
 }
 
 // CredentialsChanged reports whether authentication credentials (tokens or API keys)
@@ -480,13 +489,18 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 	if isRequestScopedError(execErr) {
 		return auth, false
 	}
-	if !isUnauthorizedError(execErr) || !authHasRefreshCredential(auth) {
+	var rejection interface{ RefreshableUnauthorized() bool }
+	managed := errors.As(execErr, &rejection) && rejection.RefreshableUnauthorized()
+	if (!managed && !isUnauthorizedError(execErr)) || !HasRefreshCredential(auth) {
 		return auth, false
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
 	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, authAccessToken(auth))
 	if errRefresh != nil || refreshed == nil {
 		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
+		return auth, false
+	}
+	if managed && !OAuthTokensRotated(auth, refreshed) {
 		return auth, false
 	}
 	return refreshed, true

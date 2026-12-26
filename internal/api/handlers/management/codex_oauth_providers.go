@@ -285,7 +285,6 @@ func (h *Handler) changeCodexOAuthProvider(c *gin.Context, rename bool) {
 			return
 		}
 		p := config.ProviderQuotaPolicy{CreatedOrder: next.NextProviderCreationOrder(), AccountID: quotaSetupAccount(auth), PoolID: id, BindingNamespace: id, LedgerPath: filepath.Join(next.AuthDir, "managed-quota", id+".ndjson"), Reservation: quotameter.Amount(quotameter.Scale)}
-		p.AccountProtection.StopUsedPercent = 90
 		p.AccountProtection.StateTTLSeconds = 60
 		pools[id] = config.CodexQuotaPool{Name: body.Name, ProviderQuotaPolicy: p}
 		err = next.SetCodexPools(pools)

@@ -3,7 +3,7 @@ const quickStartStrings = [
   ["description", "Choose a model and copy a runnable request for your client.", "选择模型并复制可运行的调用示例。", "選擇模型並複製可執行的呼叫範例。", "Выберите модель и скопируйте готовый запрос."],
   ["steps", "Setup steps", "接入步骤", "接入步驟", "Подключение"],
   ["keyStep", "Get a user API key", "获取用户 API Key", "取得使用者 API Key", "Получите ключ пользователя"],
-  ["quotaStep", "Assign quota", "分配额度", "分配額度", "Назначьте квоту"],
+  ["quotaStep", "Assign {{provider}} quota", "分配 {{provider}} 额度", "分配 {{provider}} 額度", "Назначьте квоту {{provider}}"],
   ["copyStep", "Set the endpoint and run the example", "配置地址并运行示例", "設定網址並執行範例", "Укажите адрес и запустите пример"],
   ["views", "Quick Start views", "快速开始视图", "快速開始檢視", "Разделы быстрого старта"],
   ["api", "API examples", "API 调用示例", "API 呼叫範例", "Примеры API"],
@@ -42,7 +42,11 @@ const quickStartStrings = [
   ["endpointNoteTranscriptions", "POST {{baseURL}}/audio/transcriptions accepts multipart/form-data with a 16 kHz mono WAV upload.", "POST {{baseURL}}/audio/transcriptions 接收 multipart/form-data 表单，上传 16 kHz 单声道 WAV 音频文件。", "POST {{baseURL}}/audio/transcriptions 接收 multipart/form-data 表單，上傳 16 kHz 單聲道 WAV 音訊檔案。", "POST {{baseURL}}/audio/transcriptions принимает multipart/form-data с WAV-файлом 16 кГц моно."],
   ["endpointNoteRealtime", "WebSocket upgrade at GET ws(s)://.../v1/audio/realtime with an Authorization: Bearer header.", "通过 WebSocket 升级连接 GET ws(s)://.../v1/audio/realtime，并携带 Authorization: Bearer 请求头。", "透過 WebSocket 升級連線 GET ws(s)://.../v1/audio/realtime，並攜帶 Authorization: Bearer 請求標頭。", "Подключение WebSocket по GET ws(s)://.../v1/audio/realtime с заголовком Authorization: Bearer."],
   ["modelLoading", "Loading available models…", "正在读取可用模型…", "正在讀取可用模型…", "Загрузка доступных моделей…"],
-  ["modelReadError", "Could not load model suggestions. You can enter a configured model ID.", "无法读取模型建议，可以手动填写已配置的模型 ID。", "無法讀取模型建議，可以手動輸入已設定的模型 ID。", "Не удалось загрузить список моделей. Введите ID настроенной модели."],
+  ["modelReadError", "Could not load the provider list. Retry or enter a configured model ID.", "无法读取供应商列表。请重试，或手动填写已配置的模型 ID。", "無法讀取供應商清單。請重試，或手動輸入已設定的模型 ID。", "Не удалось загрузить список провайдеров. Повторите попытку или введите ID настроенной модели."],
+  ["retry", "Retry", "重试", "重試", "Повторить"],
+  ["noProviders", "No providers connected. Connect a provider, then return here to choose a model and copy an example.", "尚未接入供应商。接入后返回这里，选择模型并复制调用示例。", "尚未接入供應商。接入後回到這裡，選擇模型並複製呼叫範例。", "Провайдеры ещё не подключены. Подключите провайдера и вернитесь сюда, чтобы выбрать модель и скопировать пример."],
+  ["configureUpstream", "Configure an API upstream", "配置 API 上游", "設定 API 上游", "Настроить API провайдера"],
+  ["noModels", "{{provider}} has no available models. Check the connection and model settings.", "{{provider}} 暂无可用模型。请检查连接和模型设置。", "{{provider}} 暫無可用模型。請檢查連線和模型設定。", "У провайдера {{provider}} нет доступных моделей. Проверьте подключение и настройки моделей."],
   ["requiredModel", "Choose or enter the model ID to generate an example.", "选择或填写模型 ID 后生成示例。", "選擇或輸入模型 ID 後產生範例。", "Укажите ID модели, чтобы получить пример."],
   ["invalidModel", "Use a model ID without control characters.", "模型 ID 不能包含控制字符。", "模型 ID 不可包含控制字元。", "ID модели не должен содержать управляющих символов."],
   ["baseHint", "Always enter the shared gateway /v1 Base URL (for example http://127.0.0.1:8317/v1). The Request endpoint below automatically appends the exact path for the selected capability (/chat/completions, /embeddings, /embeddings/multimodal, /images/generations, /video/tasks, /audio/speech, /audio/transcriptions, or /audio/realtime). The prefilled management address is unverified.", "请统一填写网关共享的 /v1 Base URL（例如 http://127.0.0.1:8317/v1）。下方的“请求端点”会根据当前模型的接口类型自动拼接对应路径（/chat/completions、/embeddings、/embeddings/multimodal、/images/generations、/video/tasks、/audio/speech、/audio/transcriptions 或 /audio/realtime）。预填的管理页面地址未经验证。", "請統一填寫閘道共用的 /v1 Base URL（例如 http://127.0.0.1:8317/v1）。下方的「請求端點」會依目前模型的介面類型自動拼接對應路徑（/chat/completions、/embeddings、/embeddings/multimodal、/images/generations、/video/tasks、/audio/speech、/audio/transcriptions 或 /audio/realtime）。預填的管理頁面網址未經驗證。", "Всегда указывайте общий Base URL шлюза /v1 (например, http://127.0.0.1:8317/v1). Поле «Адрес запроса» ниже автоматически добавляет нужный путь для выбранного интерфейса (/chat/completions, /embeddings, /embeddings/multimodal, /images/generations, /video/tasks, /audio/speech, /audio/transcriptions или /audio/realtime). Подставленный адрес панели не проверялся."],
@@ -174,24 +178,9 @@ function quickStartModelOperations(providerRow, model) {
     .filter(cred => !cred.disabled)
     .flatMap(cred => cred.model_routes ?? [])
     .filter(route => route && route.public === target);
-  const upstreams = matchedRoutes.map(route => String(route.upstream || "").trim()).filter(Boolean);
-  const isVisionOrMultimodal = /vision|multimodal/i.test(target) || upstreams.some(id => /vision|multimodal/i.test(id));
-  const explicit = [];
-  const add = op => {
-    const normalized = quickStartNormalizeOperation(op);
-    if (!explicit.includes(normalized)) explicit.push(normalized);
-  };
-  for (const route of matchedRoutes) {
-    for (const rawOp of route.operations ?? []) {
-      const normalized = quickStartNormalizeOperation(rawOp);
-      add(normalized);
-      if (normalized === "embeddings" && isVisionOrMultimodal) {
-        add("multimodal-embeddings");
-      }
-    }
-  }
-  if (explicit.length) return explicit;
-  const probe = [target, ...upstreams].join(" ");
+  const explicit = matchedRoutes.flatMap(route => route.operations ?? []);
+  if (explicit.length) return [...new Set(explicit.map(quickStartNormalizeOperation))];
+  const probe = matchedRoutes.map(route => String(route.upstream || "").trim()).filter(Boolean).join(" ") || target;
   if (/embedding/i.test(probe)) {
     return /vision|multimodal/i.test(probe) ? ["embeddings", "multimodal-embeddings"] : ["embeddings"];
   }
@@ -217,7 +206,7 @@ function quickStartBase(rawBase) {
 
 function quickStartRequest(providerID, rawBase, model, useStream, operation = "chat") {
   const op = quickStartNormalizeOperation(operation);
-  if (!providerID) return {operation: op, error: "requiredModel"};
+  if (!providerID && !model) return {operation: op, error: "requiredModel"};
   const baseURL = quickStartBase(rawBase);
   if (!baseURL) return {operation: op, error: "invalidBase"};
   const wsBaseURL = baseURL.replace(/^http/i, "ws");
@@ -540,7 +529,7 @@ function quickStartExample(language, spec) {
       '  -H "Authorization: Bearer YOUR_API_KEY" \\',
       ...headers.map(([name, value]) => '  -H ' + quote(name + ': ' + value) + ' \\'),
       ...(binaryFile
-        ? ['  -d ' + quote(shellBody) + ' \\', '  -o ' + quote(binaryFile) + ' && printf \'Saved %s\\n\' ' + quote(binaryFile)]
+        ? ['  -d ' + quote(shellBody) + ' \\', '  -o ' + quote(binaryFile) + ' && echo ' + quote("Saved " + binaryFile)]
         : ['  -d ' + quote(shellBody)]),
     ],
     python: () => [
@@ -695,28 +684,26 @@ function PanelQuickStart() {
   const connected = Om(state => state.connectionStatus) === "connected";
   const configuredBase = Om(state => state.apiBase);
   const inventory = usePanelRead(panelOverviewPath, connected);
-  const [selectedProvider, setProviderID] = y.useState("");
+  const location = dr();
+  const navigate = mr();
+  const [selection, setSelection] = y.useState(location.state?.quickStart ?? {});
   const [view, setView] = y.useState("api");
   const [languageID, setLanguageID] = y.useState("curl");
-  const [modelInput, setModel] = y.useState(null);
-  const [customModelMode, setCustomModelMode] = y.useState(false);
-  const [selectedOperation, setOperation] = y.useState("");
   const [stream, setStream] = y.useState(false);
   const [baseInput, setBaseInput] = y.useState(() => {
     const origin = (configuredBase || window.location.origin).replace(/\/v0\/management\/?$/, "");
     return quickStartBase(origin) || origin;
   });
 
-  const providers = Object.fromEntries((inventory.data?.providers ?? [])
-    .filter(provider =>
-      (provider.credentials ?? []).some(item => !item.disabled && (item.models ?? []).length) ||
-      (provider.unavailable_models ?? []).length > 0)
-    .map(provider => [provider.id, provider.name || provider.id]));
-  const providerID = (selectedProvider && Object.prototype.hasOwnProperty.call(providers, selectedProvider))
-    ? selectedProvider
-    : (Object.keys(providers)[0] || "");
-  const providerRow = inventory.data?.providers?.find(row => row.id === providerID);
-  const models = [...new Set((providerRow?.credentials ?? [])
+  const directory = inventory.data?.providers;
+  const providers = Array.isArray(directory) ? directory : [];
+  const providerRow = providers.find(row => row.id === selection.provider) ||
+    providers.find(row => row.credentials?.some(item => !item.disabled && item.models?.length)) || providers[0];
+  const providerID = providerRow?.id || "";
+  const providerName = providerRow?.name || providerID;
+  const credentials = providerRow?.credentials ?? [];
+  const managePath = credentials.length && credentials.every(item => item.kind === "oauth") ? "/auth-files" : "/ai-providers";
+  const models = [...new Set(credentials
     .filter(row => !row.disabled).flatMap(row => row.models ?? []))].sort();
   const unavailableModels = (providerRow?.unavailable_models ?? []).filter(item => item && (item.public || item.upstream));
   const missingRateModels = unavailableModels.filter(item => item.reason === "missing_verified_rate");
@@ -724,21 +711,21 @@ function PanelQuickStart() {
   const missingRatePreview = quickStartFormatUnavailablePreview(missingRateModels);
   const otherUnavailablePreview = quickStartFormatUnavailablePreview(otherUnavailableModels);
   const allUnavailableNames = quickStartFormatUnavailablePreview(unavailableModels).names;
-  const quotaProviderTarget = providerRow?.protocol === "glm-coding-plan" ? "glm-coding-plan" : providerID;
   const hasModelChoices = models.length > 0;
   const modelCatalog = quickStartGroupModels(providerRow, models);
   const defaultModel = quickStartDefaultModel(providerID, models, providerRow);
   const isClient = view === "client";
-  const model = !hasModelChoices || customModelMode
-    ? (modelInput ?? "")
-    : (modelInput !== null && models.includes(modelInput) ? modelInput : defaultModel);
-  const modelSelectValue = customModelMode ? quickStartCustomModelValue : model;
+  const custom = selection.custom;
+  const restored = selection.provider === providerID && models.includes(selection.model);
+  const model = custom?.model ?? (restored ? selection.model : defaultModel);
+  const modelSelectValue = custom ? quickStartCustomModelValue : model;
   const operations = quickStartModelOperations(providerRow, model);
+  const selectedOperation = custom ? custom.operation : restored && selection.operation;
   const operation = operations.includes(selectedOperation) ? selectedOperation : operations[0];
   const spec = quickStartRequest(providerID, baseInput, model, !isClient && stream, operation);
   const language = quickStartLanguages.find(row => row.id === languageID);
   const filename = isClient ? "models.json" : language.filename;
-  const content = isClient ? quickStartClientConfig(spec, providerID, providers[providerID]) : quickStartExample(languageID, spec);
+  const content = isClient ? quickStartClientConfig(spec, providerID, providerName || "CLIProxyAPI") : quickStartExample(languageID, spec);
   const invalidBase = spec.error === "invalidBase";
   const operationMeta = quickStartOperationMeta[spec.operation] || quickStartOperationMeta.chat;
   const formatTag = spec.operation === "realtime" ? "WebSocket"
@@ -770,9 +757,18 @@ function PanelQuickStart() {
     }
   })();
 
-  y.useEffect(() => {
-    if (inventory.error) consoleNotify("quick.modelReadError", {}, "error");
-  }, [inventory.error]);
+  // Only catalog selections belong in history. Keep typed model IDs and addresses local.
+  function select(provider, model, operation) {
+    const quickStart = {provider, model, operation};
+    setSelection(quickStart);
+    navigate(location.pathname + location.search, {
+      replace: true, state: {...location.state, quickStart},
+    });
+  }
+
+  function setCustom(model, operation) {
+    setSelection({provider: providerID, custom: {model, operation}});
+  }
 
   y.useEffect(() => {
     if (!connected || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
@@ -804,22 +800,41 @@ function PanelQuickStart() {
     consoleNotify("quick.downloadReady", {}, "success");
   }
 
+  const oauth = h(Yi, {to: "/oauth", className: "console-button console-connect-oauth"}, consoleText("oauth.connect"));
+  let description = t("description");
+  let action = oauth;
+  if (inventory.pending && !inventory.data) {
+    description = t("modelLoading");
+    action = null;
+  } else if (inventory.error || !Array.isArray(directory)) {
+    description = t("modelReadError");
+    action = h("button", {type: "button", className: "console-button", disabled: !connected || inventory.pending,
+      onClick: () => void inventory.refresh()}, t("retry"));
+  } else if (!providerRow) {
+    description = t("noProviders");
+    action = h("nav", {className: "quick-start-connections", "aria-label": t("settings")}, oauth,
+      h(Yi, {to: "/ai-providers", className: "console-button"}, t("configureUpstream")));
+  } else if (!hasModelChoices) {
+    description = t("noModels", {provider: providerName});
+    action = !unavailableModels.length && h(Yi, {to: managePath, className: "console-button"}, t("manageModels"));
+  }
+
   return h("div", {className: E9.page + " console-page quick-start"},
     h("header", {className: "console-page-header quick-start-header"}, h("div", null,
-      h("h1", null, t("title")), h("p", {className: "console-subtitle"}, t("description"))),
-      h(Yi, {to: "/oauth", className: "console-button console-connect-oauth"}, consoleText("oauth.connect"))),
-    h("ol", {className: "quick-start-steps", "aria-label": t("steps")},
+      h("h1", null, t("title")), h("p", {className: "console-subtitle", role: "status"}, description)), action),
+    hasModelChoices && h("ol", {className: "quick-start-steps", "aria-label": t("steps")},
       h("li", null, h(Yi, {to: "/clients"}, t("keyStep"))),
-      h("li", null, h(Yi, {to: "/quota"}, t("quotaStep"))),
+      providerRow.unit && h("li", null, h(Yi, {to: quotaProviderURL(providerID, {view: "users"})},
+        t("quotaStep", {provider: providerName}))),
       h("li", null, h("span", null, t("copyStep")))),
     h("nav", {className: "console-tabs quick-start-tabs", "aria-label": t("views")},
       ["api", "client"].map(id => h("button", {key: id, type: "button", "aria-pressed": view === id, onClick: () => setView(id)}, t(id)))),
     h("div", {className: "quick-start-grid"},
       h("section", {className: "console-section quick-start-settings", "aria-label": t("settings")},
         h("h2", null, t("settings")),
-        h("label", {className: "console-field"}, t("provider"),
-          h("select", {value: providerID, onChange: event => { setProviderID(event.target.value); setCustomModelMode(false); setModel(null); setOperation(""); }},
-            Object.entries(providers).map(([id, label]) => h("option", {key: id, value: id}, label)))),
+        providerRow && h("label", {className: "console-field"}, t("provider"),
+          h("select", {value: providerID, onChange: event => select(event.target.value)},
+            providers.map(({id, name}) => h("option", {key: id, value: id}, name || id)))),
         hasModelChoices
           ? h("div", {className: "console-field quick-start-model-field"},
             h("label", {htmlFor: "quick-start-model-select"}, t("model")),
@@ -828,14 +843,8 @@ function PanelQuickStart() {
               value: modelSelectValue,
               onChange: event => {
                 const next = event.target.value;
-                if (next === quickStartCustomModelValue) {
-                  setCustomModelMode(true);
-                  setModel("");
-                } else {
-                  setCustomModelMode(false);
-                  setModel(next);
-                }
-                setOperation("");
+                if (next === quickStartCustomModelValue) setCustom("");
+                else select(providerID, next);
               },
             },
               modelCatalog.grouped
@@ -843,7 +852,7 @@ function PanelQuickStart() {
                   group.models.map(id => h("option", {key: id, value: id}, id))))
                 : models.map(id => h("option", {key: id, value: id}, id)),
               h("option", {key: quickStartCustomModelValue, value: quickStartCustomModelValue}, t("customModelOption"))),
-            customModelMode && h("input", {
+            custom && h("input", {
               id: "quick-start-custom-model",
               className: "quick-start-custom-model",
               value: model,
@@ -851,7 +860,7 @@ function PanelQuickStart() {
               "aria-label": t("customModelLabel"),
               spellCheck: false,
               "aria-invalid": spec.error === "invalidModel" || undefined,
-              onChange: event => { setModel(event.target.value); setOperation(""); },
+              onChange: event => setCustom(event.target.value),
             }))
           : h("label", {className: "console-field"}, t("model"),
             h("input", {
@@ -859,7 +868,7 @@ function PanelQuickStart() {
               placeholder: t("customModelPlaceholder"),
               spellCheck: false,
               "aria-invalid": spec.error === "invalidModel" || undefined,
-              onChange: event => { setCustomModelMode(true); setModel(event.target.value); setOperation(""); },
+              onChange: event => setCustom(event.target.value),
             })),
         unavailableModels.length > 0 && h("div", {className: "quick-start-unavailable-models", role: "status"},
           missingRatePreview.names.length > 0 && h("p", {className: "quick-start-unavailable-text"},
@@ -877,13 +886,15 @@ function PanelQuickStart() {
             h("ul", {className: "quick-start-unavailable-list"},
               allUnavailableNames.map(name => h("li", {key: name}, h("code", null, name))))),
           h("div", {className: "quick-start-unavailable-links"},
-            missingRatePreview.names.length > 0 && quotaProviderTarget && h(Yi, {
-              to: "/quota?provider=" + encodeURIComponent(quotaProviderTarget),
+            missingRatePreview.names.length > 0 && h(Yi, {
+              to: quotaProviderURL(providerID),
             }, t("viewOfficialRates")),
-            h(Yi, {to: "/ai-providers"}, t("manageModels")))),
+            h(Yi, {to: managePath}, t("manageModels")))),
         operations.length > 1
           ? h("label", {className: "console-field"}, t("operation"),
-            h("select", {value: operation, onChange: event => setOperation(event.target.value)},
+            h("select", {value: operation, onChange: event => custom
+              ? setCustom(model, event.target.value)
+              : select(providerID, model, event.target.value)},
               operations.map(op => {
                 const meta = quickStartOperationMeta[op] || quickStartOperationMeta.chat;
                 return h("option", {key: op, value: op}, t(meta.labelKey) + " (/v1" + meta.path + ")");
@@ -892,8 +903,6 @@ function PanelQuickStart() {
             h("div", {className: "quick-start-operation-value"},
               h("span", null, t(operationMeta.labelKey)),
               h("code", null, "/v1" + operationMeta.path))),
-        inventory.pending && !inventory.data && h("p", {className: "console-help"}, t("modelLoading")),
-        inventory.error && h("p", {className: "console-help"}, t("modelReadError")),
         h("label", {className: "console-field"}, "API Base URL",
           h("input", {type: "url", value: baseInput, spellCheck: false, "aria-invalid": invalidBase || undefined,
             "aria-describedby": invalidBase ? "quick-base-hint quick-base-error" : "quick-base-hint",

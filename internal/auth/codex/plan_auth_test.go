@@ -20,6 +20,34 @@ import (
 	"time"
 )
 
+func TestPlanCancelConsumesOnlySelectedPendingFlow(t *testing.T) {
+	service := NewPlanService(t.TempDir())
+	service.hostID = "fixture-host"
+	start := func() PlanSignIn {
+		flow, err := service.StartManual(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return flow
+	}
+	first, second := start(), start()
+	if service.Cancel("unknown") || !service.Cancel(first.State) || service.Cancel(first.State) {
+		t.Fatal("cancellation must consume a pending state exactly once")
+	}
+	if _, ok := service.Flow(first.State); ok {
+		t.Fatal("cancelled flow is still visible")
+	}
+	if _, ok := service.pending[first.State]; ok {
+		t.Fatal("cancelled flow retained its verifier")
+	}
+	if _, err := service.CompleteManual(t.Context(), first.State, first.RedirectURI+"?code=test&state="+first.State); err == nil {
+		t.Fatal("cancelled callback accepted")
+	}
+	if flow, ok := service.Flow(second.State); !ok || flow.Status != "waiting" {
+		t.Fatal("unrelated flow lost")
+	}
+}
+
 func TestPlanHTTPClientInjectionKeepsOfficialEndpointsAndCopiesClient(t *testing.T) {
 	redirectError := errors.New("original redirect policy")
 	client := &http.Client{Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return redirectError }}

@@ -10,6 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from decimal import Decimal
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -76,6 +77,19 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("2026-11-20T13:21:36+08:00", text)
         self.assertNotIn("/workspace", text)
 
+    def test_offline_users_reconcile_with_each_period(self):
+        text = server.STATIC_HTML.read_text(encoding="utf-8")
+        reports = json.loads(text.split('id="snapshot">', 1)[1].split("</script>", 1)[0])
+        today = {"heyuling", "panjiawan", "zhuwanting"}
+        for period in server.periods.PERIODS:
+            report = reports[period]
+            users, totals = report["users"], report["totals"]
+            expected = today if period == "today" else today | {"linyang", "sunyushi"}
+            self.assertCountEqual([u["id"] for u in users], expected)
+            self.assertEqual(sum(u["calls"] for u in users), totals["calls"])
+            self.assertEqual(sum(u["tokens"] for u in users), totals["tokens"])
+            self.assertEqual(sum(Decimal(u["points"]) for u in users), Decimal(totals["points"]))
+
 
 class HttpPortableTests(unittest.TestCase):
     @classmethod
@@ -140,11 +154,18 @@ class HttpPortableTests(unittest.TestCase):
                         self.assertIn(f'<span class="build-mark">{expected}</span>', body.decode("utf-8"))
 
     def test_logo_is_served_as_png(self):
-        status, ctype, body = _get(self.base + "/brand-cow.png")
+        for path in ("/brand-cow.png", "/favicon.ico"):
+            status, ctype, body = _get(self.base + path)
+            self.assertEqual(status, 200, path)
+            self.assertEqual(ctype, "image/png", path)
+            self.assertEqual(body, server.BRAND_PNG.read_bytes(), path)
+            self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"), path)
+
+    def test_index_declares_favicon(self):
+        status, _, body = _get(self.base + "/")
         self.assertEqual(status, 200)
-        self.assertEqual(ctype, "image/png")
-        self.assertEqual(body, server.BRAND_PNG.read_bytes())
-        self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
+        html = body.decode("utf-8")
+        self.assertIn('<link rel="icon" type="image/png" href="./brand-cow.png" />', html)
 
     def test_path_allowlist_rejects_traversal_and_other_files(self):
         for path in (

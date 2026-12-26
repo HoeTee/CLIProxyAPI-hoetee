@@ -15,6 +15,49 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/quotameter"
 )
 
+func TestProviderOverviewOAuthAliasesHaveExplicitOperations(t *testing.T) {
+	for _, provider := range []string{"codex", "claude", "gemini-cli", "kimi", "kimi-ai", "antigravity", "devin", "xai", "meta"} {
+		t.Run(provider, func(t *testing.T) {
+			manager := coreauth.NewManager(nil, nil, nil)
+			id := "overview-" + provider + ".json"
+			auth := &coreauth.Auth{ID: id, FileName: id, Provider: provider, Status: coreauth.StatusActive,
+				Metadata: map[string]any{"type": provider, "access_token": "fixture", "auth_kind": "oauth"}}
+			if _, err := manager.Register(t.Context(), auth); err != nil {
+				t.Fatal(err)
+			}
+			reg := registry.GetGlobalRegistry()
+			reg.RegisterClient(id, provider, []*registry.ModelInfo{
+				{ID: "team-tts", MetadataModelID: "writer"}, {ID: "embedding-bot", RouteModelID: "reader"},
+				{ID: "sora-main"}, {ID: "picture", Type: registry.OpenAIImageModelType},
+			})
+			t.Cleanup(func() { reg.UnregisterClient(id) })
+			h := NewHandlerWithoutConfigFilePath(&config.Config{}, manager)
+			router := gin.New()
+			router.GET("/provider-overview", h.GetProviderOverview)
+			result := policyCall(t, router, http.MethodGet, "/provider-overview", "", http.StatusOK)
+			var providers []overviewProvider
+			if err := json.Unmarshal(result["providers"], &providers); err != nil {
+				t.Fatal(err)
+			}
+			var got []overviewModelRoute
+			for _, row := range providers {
+				for _, cred := range row.Credentials {
+					got = append(got, cred.ModelRoutes...)
+				}
+			}
+			want := []overviewModelRoute{
+				{Public: "embedding-bot", Upstream: "reader", Operations: []string{"chat"}},
+				{Public: "picture", Upstream: "picture", Operations: []string{"image-generation"}},
+				{Public: "sora-main", Upstream: "sora-main", Operations: []string{"chat"}},
+				{Public: "team-tts", Upstream: "writer", Operations: []string{"chat"}},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("routes = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestProviderOverviewModelOperations(t *testing.T) {
 	const (
 		arkProviderID    = "openai-compatible-ark-ops"
@@ -59,6 +102,7 @@ func TestProviderOverviewModelOperations(t *testing.T) {
 				ProviderID: compatProviderID,
 				BaseURL:    "https://compat.example.invalid/v1",
 				Models: []config.OpenAICompatibilityModel{
+					{Name: "raw-writer", Alias: "writer"},
 					{Name: "gpt-chat"},
 					{Name: "gpt-image-1", Alias: "legacy-image", Image: true},
 				},
@@ -118,6 +162,7 @@ func TestProviderOverviewModelOperations(t *testing.T) {
 		{ID: "payg-embed"},
 	})
 	reg.RegisterClient(compatAuthID, compatProviderID, []*registry.ModelInfo{
+		{ID: "writer", MetadataModelID: "raw-writer"},
 		{ID: "gpt-chat", MetadataModelID: "gpt-chat"},
 		{ID: "legacy-image", MetadataModelID: "gpt-image-1", Type: registry.OpenAIImageModelType},
 	})
@@ -168,6 +213,7 @@ func TestProviderOverviewModelOperations(t *testing.T) {
 	}
 
 	wantCompat := map[string]overviewModelRoute{
+		"writer":       {Upstream: "raw-writer", Public: "writer"},
 		"gpt-chat":     {Upstream: "gpt-chat", Public: "gpt-chat"},
 		"legacy-image": {Upstream: "gpt-image-1", Public: "legacy-image", Operations: []string{"image-generation"}},
 	}

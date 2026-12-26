@@ -42,10 +42,29 @@ const context = vm.createContext({
   fl, pl: read => read({language: selected}), wc: () => 'console-' + ++notificationID,
   Kc: {setState: update => {notificationState = {...notificationState, ...update(notificationState)};}}
 });
-for (const file of ['console_i18n.js', 'console_feedback.js', 'quota_locale.js', 'quick_start_panel.js']) {
+for (const file of ['console_i18n.js', 'console_feedback.js', 'quota_locale.js', 'quick_start_panel.js', 'client_import_panel.js']) {
   vm.runInContext(fs.readFileSync(file, 'utf8'), context);
 }
+assert.deepEqual(locales.map(locale=>resources[locale]['selection.selectAll']),['Select all','选择全部','選擇全部','Выбрать все']);
+assert.deepEqual(locales.map(locale=>resources[locale]['selection.deselectAll']),['Deselect all','取消全选','取消全選','Снять выбор']);
+assert.deepEqual(['allPermissions','unrestricted','disabledProvider','singleCreate','import','manageExisting'].map(key=>resources['zh-CN']['users.'+key]),
+  ['全部权限','未限制','{{provider}}（已停用）','单个新增','Excel 批量导入','管理现有用户']);
 for (const locale of locales) {
+  for (const key of ["oauth.editPlanSettings","oauth.cancelled","oauth.cancelFailed"]) {
+    assert.ok(resources[locale][key]?.trim(), locale + " " + key);
+    if (locale !== "en") assert.notEqual(resources[locale][key], resources.en[key]);
+  }
+  for (const key of ["oauth.aliasLabel","oauth.aliasHint","oauth.aliasPlaceholder","oauth.aliasInvalid","oauth.aliasDuplicate","providers.finalModelID","providers.upstreamModelID"]) {
+    assert.ok(resources[locale][key]?.trim(), locale + " " + key);
+  }
+  for (const key of ['editConflict','latestUnavailable','reloadUser','keepDraft','discardImportKeys','importControl',
+      'bulkChoicesRemoved','bulkReplaceWarning','bulkAdded','bulkRevoked']) {
+    const message = resources[locale]['users.'+key];
+    assert.ok(message?.trim(), locale+' '+key);
+    if (locale !== 'en') assert.notEqual(message,resources.en['users.'+key],locale+' '+key);
+  }
+  assert.match(resources[locale]['users.importControl'], /{{field}}/);
+  assert.match(resources[locale]['users.discardImportKeys'], /API/);
   assert.deepEqual(Object.keys(resources[locale]).sort(), Object.keys(resources.en).sort());
   for (const [key, text] of Object.entries(resources[locale])) {
     const placeholders = str => Array.from(str.matchAll(/{{(\w+)}}/g), match => match[1]).sort();

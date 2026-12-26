@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/kimi"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/credentialweight"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -419,6 +420,11 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 		authID = name // fallback to filename as ID
 	}
 
+	if strings.EqualFold(strings.TrimSpace(c.Query("source")), "upstream") {
+		h.serveCodexUpstreamModels(c, authID)
+		return
+	}
+
 	// Get models from registry
 	reg := registry.GetGlobalRegistry()
 	models := reg.GetModelsForClient(authID)
@@ -457,6 +463,190 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 	}
 
 	c.JSON(200, gin.H{"models": result})
+}
+
+func (h *Handler) findCodexOAuthByName(name string) (*coreauth.Auth, int, string) {
+	if h == nil || h.authManager == nil {
+		return nil, 503, "core auth manager unavailable"
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, 400, "name is required"
+	}
+	if h.isInternalStateAuthName(name) || strings.HasPrefix(name, "plan:") {
+		return nil, 404, "auth file not found"
+	}
+	var target *coreauth.Auth
+	if auth, ok := h.authManager.GetByID(name); ok && auth != nil {
+		target = auth
+	} else {
+		for _, auth := range h.authManager.List() {
+			if auth != nil && (auth.FileName == name || auth.ID == name) {
+				target = auth
+				break
+			}
+		}
+	}
+	if target == nil || coreauth.IsProtectedPlanAuth(target) || h.isNonCredentialAuth(target) {
+		return nil, 404, "auth file not found"
+	}
+	if !strings.EqualFold(strings.TrimSpace(target.Provider), "codex") || target.AuthKind() == coreauth.AuthKindAPIKey {
+		return nil, 400, "upstream model refresh is only supported for Codex OAuth credentials"
+	}
+	return target, 0, ""
+}
+
+func codexCatalogModelEntries(models []codex.CatalogModel) []gin.H {
+	result := make([]gin.H, 0, len(models))
+	for _, m := range models {
+		entry := gin.H{
+			"id":       m.Slug,
+			"type":     "codex",
+			"owned_by": "openai",
+		}
+		if m.DisplayName != "" {
+			entry["display_name"] = m.DisplayName
+		}
+		if m.Description != "" {
+			entry["description"] = m.Description
+		}
+		if m.ContextWindow > 0 {
+			entry["context_length"] = m.ContextWindow
+		}
+		result = append(result, entry)
+	}
+	return result
+}
+
+func codexStaticFallbackModelEntries(auth *coreauth.Auth) []gin.H {
+	if auth == nil {
+		return []gin.H{}
+	}
+	plan := strings.ToLower(strings.TrimSpace(auth.Attributes["plan_type"]))
+	if plan == "" && auth.Metadata != nil {
+		if pt, ok := auth.Metadata["plan_type"].(string); ok {
+			plan = strings.ToLower(strings.TrimSpace(pt))
+		}
+		if plan == "" {
+			if idToken, ok := auth.Metadata["id_token"].(string); ok && strings.TrimSpace(idToken) != "" {
+				if claims, err := codex.ParseJWTToken(idToken); err == nil && claims != nil {
+					plan = strings.ToLower(strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType))
+				}
+			}
+		}
+	}
+	var staticModels []*registry.ModelInfo
+	switch plan {
+	case "pro", "prolite":
+		staticModels = registry.GetCodexProModels()
+	case "plus":
+		staticModels = registry.GetCodexPlusModels()
+	case "team", "business", "enterprise", "edu", "go":
+		staticModels = registry.GetCodexTeamModels()
+	case "free":
+		staticModels = registry.GetCodexFreeModels()
+	}
+	result := make([]gin.H, 0, len(staticModels))
+	for _, m := range staticModels {
+		if m == nil || strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		entry := gin.H{"id": m.ID, "type": "codex", "owned_by": "openai"}
+		if m.DisplayName != "" {
+			entry["display_name"] = m.DisplayName
+		}
+		if m.Description != "" {
+			entry["description"] = m.Description
+		}
+		if m.ContextLength > 0 {
+			entry["context_length"] = m.ContextLength
+		}
+		result = append(result, entry)
+	}
+	return result
+}
+
+func (h *Handler) serveCodexUpstreamModels(c *gin.Context, authID string) {
+	target, status, msg := h.findCodexOAuthByName(authID)
+	if status != 0 {
+		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+	h.mu.Lock()
+	lookup := h.codexCatalogLookupHook
+	h.mu.Unlock()
+	if lookup != nil {
+		if models, release, fetchedAt, ok := lookup(target.ID); ok && len(models) > 0 {
+			resp := gin.H{
+				"models": codexCatalogModelEntries(models),
+				"source": "upstream",
+			}
+			if release != "" {
+				resp["release_version"] = release
+			}
+			if !fetchedAt.IsZero() {
+				resp["fetched_at"] = fetchedAt.UTC().Format(time.RFC3339)
+			}
+			c.Header("Cache-Control", "no-store")
+			c.JSON(200, resp)
+			return
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, gin.H{
+		"models": codexStaticFallbackModelEntries(target),
+		"source": "static",
+	})
+}
+
+// RefreshAuthFileModels live-fetches upstream models for a single Codex OAuth credential
+// and returns the complete upstream candidate list regardless of local selection filters.
+func (h *Handler) RefreshAuthFileModels(c *gin.Context) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(400, gin.H{"error": "invalid request body"})
+		return
+	}
+	target, status, msg := h.findCodexOAuthByName(body.Name)
+	if status != 0 {
+		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+	if target.Disabled {
+		c.JSON(409, gin.H{"error": "Codex connection is disabled"})
+		return
+	}
+	h.mu.Lock()
+	refresh := h.codexCatalogRefreshHook
+	lookup := h.codexCatalogLookupHook
+	h.mu.Unlock()
+	if refresh == nil {
+		c.JSON(503, gin.H{"error": "Codex model catalog refresh is unavailable"})
+		return
+	}
+	if err := refresh(c.Request.Context(), target.ID); err != nil {
+		c.JSON(502, gin.H{"error": fmt.Sprintf("Codex model refresh failed: %v", err)})
+		return
+	}
+	resp := gin.H{
+		"models": []gin.H{},
+		"source": "upstream",
+	}
+	if lookup != nil {
+		if models, release, fetchedAt, ok := lookup(target.ID); ok {
+			resp["models"] = codexCatalogModelEntries(models)
+			if release != "" {
+				resp["release_version"] = release
+			}
+			if !fetchedAt.IsZero() {
+				resp["fetched_at"] = fetchedAt.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, resp)
 }
 
 // List auth files from disk when the auth manager is unavailable.
@@ -734,6 +924,46 @@ func reconcileAuthFileCooldownState(auth *coreauth.Auth, now time.Time) (unavail
 	return unavailable, status, statusMessage, nextRetry
 }
 
+func oauthProtocol(auth *coreauth.Auth) string {
+	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	if route, err := NormalizeOAuthProvider(provider); err == nil {
+		return route
+	}
+	switch provider {
+	case "kimi", "kimi.com", "kimi.ai", "kimi-ai":
+		if kimi.IsKimiAIAuth(auth) {
+			return "kimi-ai"
+		}
+		return "kimi"
+	case "gemini-cli":
+		return "gemini"
+	}
+	return provider
+}
+
+func (h *Handler) oauthCapabilities(auth *coreauth.Auth) (string, bool) {
+	if coreauth.IsProtectedPlanAuth(auth) || auth.AuthKind() == coreauth.AuthKindAPIKey || auth.AuthSourceKind() == coreauth.AuthSourceConfig || isRuntimeOnlyAuth(auth) {
+		return "", false
+	}
+	route := oauthProtocol(auth)
+	switch route {
+	case "anthropic", "codex", "antigravity", "xai", "meta", "devin", "kimi", "kimi-ai":
+	default:
+		h.mu.Lock()
+		host := h.pluginHost
+		h.mu.Unlock()
+		stored, _ := auth.Metadata["oauth_provider"].(string)
+		route = ""
+		for _, candidate := range []string{stored, auth.Provider, oauthProtocol(auth)} {
+			if normalized, err := NormalizePluginOAuthCallbackProvider(candidate); err == nil && host != nil && host.HasAuthProvider(normalized) {
+				route = normalized
+				break
+			}
+		}
+	}
+	return route, route != "" && route != "devin" && !coreauth.IsPluginVirtualAuth(auth) && coreauth.HasRefreshCredential(auth)
+}
+
 func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quotaSupported ...map[string]struct{}) gin.H {
 	if auth == nil {
 		return nil
@@ -771,6 +1001,18 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quotaSupported .
 	entry["prefix"] = auth.Prefix
 	if auth.AuthKind() == coreauth.AuthKindOAuth || coreauth.IsPluginVirtualAuth(auth) || auth.OAuthProviderID() != "" {
 		entry["excluded_models"] = authFileModelExclusions(auth.Metadata)
+		aliases := coreauth.ExtractModelAliases(auth.Metadata)
+		if aliases == nil {
+			aliases = []config.OAuthModelAlias{}
+		}
+		entry["model_aliases"] = aliases
+		if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") && auth.AuthKind() == coreauth.AuthKindOAuth {
+			selected := coreauth.ExtractSelectedModels(auth.Metadata)
+			if selected == nil {
+				selected = []string{}
+			}
+			entry["selected_models"] = selected
+		}
 	}
 	if coreauth.IsPluginVirtualAuth(auth) {
 		source := strings.TrimSpace(authAttribute(auth, coreauth.AttributeVirtualSource))
@@ -783,7 +1025,9 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quotaSupported .
 			entry["is_plugin_source"] = true
 		}
 	}
-	if route, _ := auth.Metadata["oauth_provider"].(string); route != "" {
+	route, refresh := h.oauthCapabilities(auth)
+	entry["reauthorize_supported"], entry["refresh_supported"] = route != "", refresh
+	if route != "" {
 		entry["oauth_provider"] = route
 	}
 	if id, name := auth.OAuthProviderID(), auth.OAuthProviderName(); id != "" {
@@ -938,6 +1182,9 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quotaSupported .
 	}
 	if requestRetry, ok := auth.RequestRetryOverride(); ok {
 		entry["request_retry"] = requestRetry
+	}
+	if disableCooling, ok := auth.DisableCoolingOverride(); ok {
+		entry["disable_cooling"] = disableCooling
 	}
 	return entry
 }

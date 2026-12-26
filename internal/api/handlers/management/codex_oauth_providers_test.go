@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"gopkg.in/yaml.v3"
@@ -373,5 +375,99 @@ func TestOAuthSetupCommitsVerifiedCycleBeforeReturning(t *testing.T) {
 	namedBudget(t, r, provider.ID, auth.ID, "10")
 	if !helps.MonitoredCodexOAuth(h.cfg, auth) {
 		t.Fatal("successful setup returned before the verified cycle became callable")
+	}
+}
+
+func TestCodexOAuthSelectedModelsPatchRefreshAndNamespaceIsolation(t *testing.T) {
+	h, r := namedCodexFixture(t)
+	r.GET("/auth-files", h.ListAuthFiles)
+	r.GET("/auth-files/models", h.GetAuthFileModels)
+	r.POST("/auth-files/models/refresh", h.RefreshAuthFileModels)
+	r.PATCH("/auth-files/fields", h.PatchAuthFileFields)
+
+	// Wire upstream refresh & lookup hooks simulating chatgpt.com/backend-api/codex/models.
+	refreshedIDs := []string{}
+	catalog := []codex.CatalogModel{
+		{Slug: "gpt-6.1-sol", DisplayName: "GPT-6.1-Sol", Visibility: "list", ContextWindow: 272000},
+		{Slug: "gpt-6.2-sol", DisplayName: "GPT-6.2-Sol", Visibility: "list", ContextWindow: 272000},
+	}
+	fetchedAt := time.Date(2026, 12, 12, 5, 20, 0, 0, time.UTC)
+	h.SetCodexCatalogRefreshHook(func(_ context.Context, authID string) error {
+		refreshedIDs = append(refreshedIDs, authID)
+		return nil
+	})
+	h.SetCodexCatalogLookupHook(func(authID string) ([]codex.CatalogModel, string, time.Time, bool) {
+		if authID == "personal-oauth" && len(refreshedIDs) > 0 {
+			return catalog, "0.114.0", fetchedAt, true
+		}
+		return nil, "", time.Time{}, false
+	})
+
+	// Before refresh, ?source=upstream returns static fallback models for the credential's plan.
+	staticResp := policyCall(t, r, http.MethodGet, "/auth-files/models?name=personal-oauth&source=upstream", "", http.StatusOK)
+	if string(staticResp["source"]) != `"static"` {
+		t.Fatalf("expected static fallback before catalog refresh, got %s", staticResp["source"])
+	}
+
+	// POST /auth-files/models/refresh triggers single-account refresh and returns full upstream catalog.
+	refreshResp := namedChange(t, r, http.MethodPost, "/auth-files/models/refresh", map[string]any{"name": "personal-oauth"}, http.StatusOK)
+	if len(refreshedIDs) != 1 || refreshedIDs[0] != "personal-oauth" {
+		t.Fatalf("expected single-account refresh for personal-oauth, got %v", refreshedIDs)
+	}
+	if string(refreshResp["release_version"]) != `"0.114.0"` {
+		t.Fatalf("expected release_version 0.114.0, got %s", refreshResp["release_version"])
+	}
+	var refreshedModels []map[string]any
+	if err := json.Unmarshal(refreshResp["models"], &refreshedModels); err != nil || len(refreshedModels) != 2 {
+		t.Fatalf("expected 2 refreshed upstream models, got %s err=%v", refreshResp["models"], err)
+	}
+
+	// Reject invalid selected_models payloads (wrong type, nested, commas, spaces, empty entry).
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models":"not-a-list"}`, http.StatusBadRequest)
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models":[123]}`, http.StatusBadRequest)
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models.nested":"bad"}`, http.StatusBadRequest)
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models":["gpt-6.1-sol,gpt-6.2-sol"]}`, http.StatusBadRequest)
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models":["gpt 6.1"]}`, http.StatusBadRequest)
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models":[""]}`, http.StatusBadRequest)
+
+	// Register live models into GlobalRegistry to verify namespace checks evaluate the replacement's NEW selected_models,
+	// not pre-update registry models.
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient("personal-oauth", "codex", []*registry.ModelInfo{{ID: "gpt-6.1-sol"}, {ID: "gpt-6.2-sol"}})
+	reg.RegisterClient("business-oauth", "codex", []*registry.ModelInfo{{ID: "biz-gpt-6.1-sol"}, {ID: "biz-gpt-6.2-sol"}})
+	t.Cleanup(func() {
+		reg.UnregisterClient("personal-oauth")
+		reg.UnregisterClient("business-oauth")
+	})
+
+	// Two prefix-less Codex OAuth providers with disjoint selected_models do not collide in namespace validation.
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"personal-oauth","selected_models":[" gpt-6.1-sol ","GPT-6.1-SOL"]}`, http.StatusOK)
+	reg.RegisterClient("personal-oauth", "codex", []*registry.ModelInfo{{ID: "gpt-6.1-sol"}})
+	namedCreate(t, r, "personal-oauth", "Personal Selected")
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"business-oauth","prefix":"","selected_models":["gpt-6.2-sol"]}`, http.StatusOK)
+	reg.RegisterClient("business-oauth", "codex", []*registry.ModelInfo{{ID: "gpt-6.2-sol"}})
+	namedCreate(t, r, "business-oauth", "Business Selected")
+	conflict := policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"business-oauth","model_aliases":[{"name":"gpt-6.2-sol","alias":"GPT-6.1-SOL"}]}`, http.StatusConflict)
+	if !strings.Contains(string(conflict["error"]), "Personal Selected") {
+		t.Fatalf("wrong owner %s", conflict["error"])
+	}
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"business-oauth","model_aliases":[{"name":"gpt-6.2-sol","alias":"writer"}]}`, http.StatusOK)
+
+	// Updating prefix-less business-oauth to include personal-oauth's gpt-6.1-sol must be rejected as 409 Conflict.
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"business-oauth","selected_models":["gpt-6.1-sol","gpt-6.2-sol"]}`, http.StatusConflict)
+
+	savedPersonal, _ := h.authManager.GetByID("personal-oauth")
+	if savedPersonal.Attributes["selected_models"] != "gpt-6.1-sol" {
+		t.Fatalf("expected normalized attribute selected_models=gpt-6.1-sol, got %q", savedPersonal.Attributes["selected_models"])
+	}
+
+	// Clearing selected_models with empty array deletes metadata & attribute (restores legacy all-upstream default).
+	policyCall(t, r, http.MethodPatch, "/auth-files/fields", `{"name":"business-oauth","prefix":"biz","selected_models":[]}`, http.StatusOK)
+	savedBusiness, _ := h.authManager.GetByID("business-oauth")
+	if _, exists := savedBusiness.Metadata["selected_models"]; exists {
+		t.Fatalf("expected selected_models metadata deleted on empty list, got %#v", savedBusiness.Metadata["selected_models"])
+	}
+	if _, exists := savedBusiness.Attributes["selected_models"]; exists {
+		t.Fatalf("expected selected_models attribute deleted on empty list, got %q", savedBusiness.Attributes["selected_models"])
 	}
 }

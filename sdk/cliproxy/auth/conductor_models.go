@@ -550,6 +550,11 @@ func resolveAttemptAliasResult(routing *apiKeyModelRoutingSnapshot, auth *Auth, 
 	if strings.TrimSpace(result.UpstreamModel) == "" {
 		return fallback
 	}
+	// A single configured rename is exclusive. Pools retain per-upstream mapping flags.
+	if !result.ForceMapping && !strings.EqualFold(requestedModel, upstreamModel) && len(resolveOpenAICompatUpstreamModelPool(routing.config, auth, requestedModel)) <= 1 {
+		result.ForceMapping = true
+		result.OriginalAlias = routeModel
+	}
 	if fallback.ForceMapping && strings.TrimSpace(fallback.OriginalAlias) != "" && (result.ForceMapping || rewriteModelForAuth(routeModel, auth) != routeModel) {
 		result.ForceMapping = true
 		result.OriginalAlias = fallback.OriginalAlias

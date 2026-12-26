@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
@@ -126,5 +127,101 @@ func TestLiveCodexCatalogScopesModelsAndRetainsTheLastVerifiedSnapshot(t *testin
 	teamPath := catalogStatePath(cfg, team, "team")
 	if disk := readCodexCatalog(teamPath, true); len(disk.Models) != 2 || disk.Models[1].Slug != "team-exclusive" {
 		t.Fatalf("conflict replaced last active restart snapshot: %+v", disk)
+	}
+}
+
+func TestCodexOAuthSelectedModelsAllowlistAndLegacyFallback(t *testing.T) {
+	ctx := context.Background()
+	authDir := t.TempDir()
+	const authID = "codex-select-oauth.json"
+	cfg := &config.Config{AuthDir: authDir}
+	if err := cfg.SetCodexPools(map[string]config.CodexQuotaPool{
+		"codex-pool-select": {Name: "Select Pool", ProviderQuotaPolicy: config.ProviderQuotaPolicy{AccountID: authID, CreatedOrder: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager := coreauth.NewManager(nil, nil, nil)
+	defer manager.StopAutoRefresh()
+	auth := &coreauth.Auth{
+		ID:       authID,
+		FileName: authID,
+		Provider: "codex",
+		Prefix:   "sel",
+		Attributes: map[string]string{
+			"excluded_models": "gpt-excluded",
+		},
+		Metadata: map[string]any{
+			"account_id":      "acct-select",
+			"access_token":    "token-select",
+			"excluded_models": []string{"gpt-excluded"},
+		},
+	}
+	if _, err := manager.Register(coreauth.WithSkipPersist(ctx), auth); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(authID) })
+
+	path := catalogStatePath(cfg, authID, "acct-select")
+	snap := codexCatalogSnapshot{
+		Release:   codex.CatalogVersion{Version: "0.114.0", Source: codex.GitHubLatestRelease},
+		FetchedAt: time.Now().UTC(),
+		Models: []codex.CatalogModel{
+			{Slug: "gpt-alpha", DisplayName: "GPT Alpha", Visibility: "list", ContextWindow: 128000},
+			{Slug: "gpt-beta", DisplayName: "GPT Beta", Visibility: "list", ContextWindow: 256000},
+			{Slug: "gpt-excluded", DisplayName: "GPT Excluded", Visibility: "list", ContextWindow: 128000},
+		},
+	}
+	if err := saveCodexCatalog(path, snap); err != nil {
+		t.Fatal(err)
+	}
+
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	s := &Service{cfg: cfg, coreManager: manager, codexCatalog: &codexCatalogRuntime{ctx: stopped, entries: make(map[string]*codexCatalogEntry)}}
+	r := registry.GetGlobalRegistry()
+
+	// Legacy behavior: no selected_models -> publish full upstream catalog minus legacy excluded_models.
+	s.registerModelsForAuth(ctx, auth)
+	if len(r.GetModelsForClient(authID)) != 2 || r.ClientRouteModel(authID, "sel-gpt-alpha") != "gpt-alpha" || r.ClientRouteModel(authID, "sel-gpt-beta") != "gpt-beta" {
+		t.Fatalf("legacy Codex credential did not keep full catalog minus excluded: %+v", r.GetModelsForClient(authID))
+	}
+
+	// Explicit selection: publish only selected models (including previously excluded and custom entries).
+	auth.Attributes["selected_models"] = "gpt-excluded,custom-codex-v1"
+	auth.Metadata["selected_models"] = []string{"gpt-excluded", "custom-codex-v1"}
+	if _, err := manager.Update(coreauth.WithSkipPersist(ctx), auth); err != nil {
+		t.Fatal(err)
+	}
+	s.registerModelsForAuth(ctx, auth)
+	gotModels := r.GetModelsForClient(authID)
+	if len(gotModels) != 2 || r.ClientRouteModel(authID, "sel-gpt-excluded") != "gpt-excluded" || r.ClientRouteModel(authID, "sel-custom-codex-v1") != "custom-codex-v1" || r.ClientRouteModel(authID, "sel-gpt-alpha") != "" {
+		t.Fatalf("selected_models allowlist was not enforced cleanly: %+v", gotModels)
+	}
+
+	// Snapshot lookup still exposes the complete upstream candidate catalog (all 3 models).
+	catalogModels, release, fetchedAt, ok := s.CodexOAuthCatalogSnapshot(authID)
+	if !ok || len(catalogModels) != 3 || release != "0.114.0" || fetchedAt.IsZero() {
+		t.Fatalf("CodexOAuthCatalogSnapshot = (%d models, %q, %v, %v), want 3 models v0.114.0", len(catalogModels), release, fetchedAt, ok)
+	}
+
+	// Clearing selected_models reverts to legacy full-catalog behavior.
+	delete(auth.Attributes, "selected_models")
+	delete(auth.Metadata, "selected_models")
+	if _, err := manager.Update(coreauth.WithSkipPersist(ctx), auth); err != nil {
+		t.Fatal(err)
+	}
+	s.registerModelsForAuth(ctx, auth)
+	if len(r.GetModelsForClient(authID)) != 2 || r.ClientRouteModel(authID, "sel-gpt-alpha") != "gpt-alpha" || r.ClientRouteModel(authID, "sel-gpt-excluded") != "" {
+		t.Fatalf("clearing selected_models did not restore legacy full catalog: %+v", r.GetModelsForClient(authID))
+	}
+}
+
+func TestCodexPublicModelsKeepCanonicalCatalog(t *testing.T) {
+	a := &coreauth.Auth{Provider: "codex", Prefix: "team"}
+	coreauth.SetOAuthModelAliasesAttribute(a, []config.OAuthModelAlias{{Name: "raw", Alias: "writer"}})
+	catalog := codexCatalogModelInfo([]codex.CatalogModel{{Slug: "raw", DisplayName: "raw"}})
+	models := codexPublicModels(&config.Config{}, a, catalog)
+	if len(models) != 1 || models[0].ID != "team-writer" || models[0].MetadataModelID != "raw" || models[0].RouteModelID != "writer" || catalog[0].ID != "raw" {
+		t.Fatalf("catalog routes %+v", models)
 	}
 }
